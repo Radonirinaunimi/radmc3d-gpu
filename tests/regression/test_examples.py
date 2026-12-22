@@ -65,7 +65,7 @@ XFAIL = {
         for m, (c, f) in MODELS.items()
     ],
 )
-def test_example(model, cmds, radmc3d, tmp_path):
+def test_example(model, cmds, radmc3d, tmp_path, request):
     d = prepare(model, tmp_path / model, nphot=NPHOT, nphot_scat=NPHOT)
     if (d / "userdef_module.f90").exists():
         radmc3d = userdef_build(d / "userdef_module.f90", tmp_path / "build")
@@ -78,3 +78,5 @@ def test_example(model, cmds, radmc3d, tmp_path):
         assert ok and (d / OUTPUT[cmd.split()[0]]).is_file(), (
             f"{cmd}:\n{r.stdout[-3000:]}{r.stderr[-3000:]}"
         )
+        backend = request.config.getoption("--backend")
+        assert backend == "fortran" or f"Compute backend: {backend}" in r.stdout

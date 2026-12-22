@@ -12,10 +12,13 @@
 #  Options (pass as -D<name>=<value>):
 #     RADMC_OPENMP        ON   Build the OpenMP-parallel version (-fopenmp).
 #     RADMC_BOUNDS_CHECK  OFF  Enable runtime array bounds checking.
+#     RADMC_CUDA          OFF  Build the engine's CUDA backend (CUDA toolkit).
 #     RADMC_USERDEF_FILE  src/userdef_module.f90
 #                              userdef_module.f90 to compile in. Point it to a
 #                              model directory's own file, e.g.
 #                              -DRADMC_USERDEF_FILE=$PWD/userdef_module.f90
+#     BUILD_TESTING       OFF  Also build the C++ unit tests (downloads
+#                              Catch2); run them with ctest --test-dir build
 # =============================================================================
 cmake_minimum_required(VERSION 3.24)
 
@@ -25,11 +28,26 @@ cmake_minimum_required(VERSION 3.24)
 set(CMAKE_Fortran_FLAGS_RELEASE "-O2" CACHE STRING
     "Fortran compiler flags for Release builds")
 
+# macOS: compile the C++ engine with the g++ of the GCC that gfortran comes
+# from (Homebrew), not Apple Clang: mixing their C++ runtimes breaks C++
+# exceptions in radmc3d, and Apple Clang has no OpenMP. Set CXX to override.
+if(APPLE AND NOT DEFINED CMAKE_CXX_COMPILER AND NOT DEFINED ENV{CXX})
+  find_program(_radmc_gfortran gfortran)
+  if(_radmc_gfortran)
+    file(REAL_PATH "${_radmc_gfortran}" _radmc_gfortran)
+    string(REGEX REPLACE "gfortran(-[0-9]+)?$" "g++\\1" _radmc_gxx
+           "${_radmc_gfortran}")
+    if(EXISTS "${_radmc_gxx}")
+      set(CMAKE_CXX_COMPILER "${_radmc_gxx}")
+    endif()
+  endif()
+endif()
+
 project(RADMC3D
   VERSION 2.0
   DESCRIPTION "RADMC-3D: 3-D radiative transfer code"
   HOMEPAGE_URL "https://github.com/dullemond/radmc3d-2.0"
-  LANGUAGES Fortran)
+  LANGUAGES Fortran CXX)
 
 # Default to Release (-O2), unless the user chose otherwise
 # or uses a multi-config generator.
@@ -45,6 +63,7 @@ endif()
 # -----------------------------------------------------------------------------
 option(RADMC_OPENMP       "Build the OpenMP-parallel version of RADMC-3D" ON)
 option(RADMC_BOUNDS_CHECK "Enable runtime array bounds checking"          OFF)
+option(RADMC_CUDA         "Build the CUDA backend of the engine"          OFF)
 set(RADMC_USERDEF_FILE "${PROJECT_SOURCE_DIR}/src/userdef_module.f90" CACHE FILEPATH
     "userdef_module.f90 to compile into radmc3d (model-specific user hooks)")
 
@@ -77,6 +96,7 @@ set(RADMC_FORTRAN_SOURCES
   src/gascontinuum_module.f90
   src/polarization_module.f90
   src/sources_module.f90
+  src/bridge/engine_bridge.f90
 )
 
 add_executable(radmc3d ${RADMC_FORTRAN_SOURCES} "${_radmc_userdef}")
@@ -108,6 +128,53 @@ if(RADMC_BOUNDS_CHECK)
 endif()
 
 # -----------------------------------------------------------------------------
+#  C++ engine, linked into radmc3d, and its unit tests
+# -----------------------------------------------------------------------------
+add_library(radmc_engine STATIC engine/src/capi.cpp)
+target_include_directories(radmc_engine PUBLIC engine/include)
+target_compile_features(radmc_engine PUBLIC cxx_std_20)
+target_link_libraries(radmc3d PRIVATE radmc_engine)
+if(RADMC_CUDA)
+  # Ampere to Blackwell (A100, RTX 30xx/40xx, H100, B200, RTX 50xx)
+  if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES)
+    set(CMAKE_CUDA_ARCHITECTURES 80 86 89 90 100 120)
+  endif()
+  enable_language(CUDA)
+  find_package(CUDAToolkit REQUIRED)
+  target_link_libraries(radmc_engine PUBLIC CUDA::cudart)
+  target_compile_definitions(radmc_engine PUBLIC RADMC_CUDA)
+  target_compile_features(radmc_engine PUBLIC cuda_std_20)
+  target_compile_options(radmc_engine PUBLIC
+    $<$<COMPILE_LANGUAGE:CUDA>:--extended-lambda>)
+endif()
+# OpenMP for the engine's host loops. Apple Clang has none: they run serially.
+if(RADMC_OPENMP)
+  find_package(OpenMP COMPONENTS CXX)
+  if(OpenMP_CXX_FOUND)
+    target_link_libraries(radmc_engine PUBLIC OpenMP::OpenMP_CXX)
+    target_compile_options(radmc_engine PUBLIC
+      $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=${OpenMP_CXX_FLAGS}>)
+  endif()
+endif()
+
+if(BUILD_TESTING)
+  enable_testing()
+  include(FetchContent)
+  FetchContent_Declare(Catch2
+    URL https://github.com/catchorg/Catch2/archive/refs/tags/v3.16.1.tar.gz
+    URL_HASH SHA256=d16bd1b8b2364918bd472cb216394acb93bde6784890df0d91bccfb3f28d777d)
+  FetchContent_MakeAvailable(Catch2)
+  add_executable(unit_tests tests/unit/test_core.cpp tests/unit/test_philox.cpp
+                            tests/unit/test_buffer.cpp tests/unit/test_launch.cpp)
+  if(RADMC_CUDA)
+    set_source_files_properties(tests/unit/test_launch.cpp PROPERTIES
+                                LANGUAGE CUDA)
+  endif()
+  target_link_libraries(unit_tests PRIVATE radmc_engine Catch2::Catch2WithMain)
+  add_test(NAME unit_tests COMMAND unit_tests)
+endif()
+
+# -----------------------------------------------------------------------------
 #  Install: radmc3d into <prefix>/bin, and the small Python tools into
 #  <prefix>/bin/python/radmc3d_tools, so that with --prefix ~ the manual's
 #  PYTHONPATH=$HOME/bin/python works.
@@ -124,7 +191,10 @@ install(DIRECTORY python/radmc3d_tools
 # -----------------------------------------------------------------------------
 message(STATUS "RADMC-3D configuration:")
 message(STATUS "  Fortran compiler    : ${CMAKE_Fortran_COMPILER_ID} ${CMAKE_Fortran_COMPILER_VERSION}")
+message(STATUS "  C++ compiler        : ${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}")
 message(STATUS "  Build type          : ${CMAKE_BUILD_TYPE}")
 message(STATUS "  RADMC_OPENMP        : ${RADMC_OPENMP}")
 message(STATUS "  RADMC_BOUNDS_CHECK  : ${RADMC_BOUNDS_CHECK}")
+message(STATUS "  RADMC_CUDA          : ${RADMC_CUDA} ${CMAKE_CUDA_ARCHITECTURES}")
+message(STATUS "  Engine host OpenMP  : ${OpenMP_CXX_FOUND}")
 message(STATUS "  RADMC_USERDEF_FILE  : ${_radmc_userdef}")

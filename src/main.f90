@@ -1,4 +1,5 @@
 program radmc3d
+  use engine_bridge
   use amr_module
   use rtglobal_module
   use dust_module
@@ -396,6 +397,7 @@ program radmc3d
   !$		write(*,*) 'ERROR: Minimum number of threads must be 1.'
   !$		STOP 3189
   !$ endif
+  call engine_start()
   !
   ! Do some checks
   !
@@ -2240,6 +2242,7 @@ end program radmc3d
 !                      READ THE RADMC3D.INP FILE
 !-------------------------------------------------------------------------
 subroutine read_radmcinp_file()
+  use engine_bridge
   use montecarlo_module
   use camera_module
   use lines_module
@@ -2453,6 +2456,7 @@ subroutine read_radmcinp_file()
      ! Call the userdef module for any user-defined keywords
      !
      call userdef_parse_main_namelist()
+     call engine_parse_namelist()
      !
      ! Done
      !

@@ -38,6 +38,7 @@ radmc3d
 test*
 !tests/
 !test_*.py
+!test_*.cpp
 .DS_Store
 models/
 !python/radmc3dPy/radmc3dPy/models

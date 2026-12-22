@@ -16,6 +16,8 @@
 #                              userdef_module.f90 to compile in. Point it to a
 #                              model directory's own file, e.g.
 #                              -DRADMC_USERDEF_FILE=$PWD/userdef_module.f90
+#     BUILD_TESTING       OFF  Also build the C++ unit tests (downloads
+#                              Catch2); run them with ctest --test-dir build
 # =============================================================================
 cmake_minimum_required(VERSION 3.24)
 
@@ -29,7 +31,7 @@ project(RADMC3D
   VERSION 2.0
   DESCRIPTION "RADMC-3D: 3-D radiative transfer code"
   HOMEPAGE_URL "https://github.com/dullemond/radmc3d-2.0"
-  LANGUAGES Fortran)
+  LANGUAGES Fortran CXX)
 
 # Default to Release (-O2), unless the user chose otherwise
 # or uses a multi-config generator.
@@ -108,6 +110,25 @@ if(RADMC_BOUNDS_CHECK)
 endif()
 
 # -----------------------------------------------------------------------------
+#  C++ engine (header-only so far) and its unit tests
+# -----------------------------------------------------------------------------
+add_library(radmc_engine INTERFACE)
+target_include_directories(radmc_engine INTERFACE engine/include)
+target_compile_features(radmc_engine INTERFACE cxx_std_20)
+
+if(BUILD_TESTING)
+  enable_testing()
+  include(FetchContent)
+  FetchContent_Declare(Catch2
+    URL https://github.com/catchorg/Catch2/archive/refs/tags/v3.16.1.tar.gz
+    URL_HASH SHA256=d16bd1b8b2364918bd472cb216394acb93bde6784890df0d91bccfb3f28d777d)
+  FetchContent_MakeAvailable(Catch2)
+  add_executable(unit_tests tests/unit/test_core.cpp)
+  target_link_libraries(unit_tests PRIVATE radmc_engine Catch2::Catch2WithMain)
+  add_test(NAME unit_tests COMMAND unit_tests)
+endif()
+
+# -----------------------------------------------------------------------------
 #  Install: radmc3d into <prefix>/bin, and the small Python tools into
 #  <prefix>/bin/python/radmc3d_tools, so that with --prefix ~ the manual's
 #  PYTHONPATH=$HOME/bin/python works.
@@ -124,6 +145,7 @@ install(DIRECTORY python/radmc3d_tools
 # -----------------------------------------------------------------------------
 message(STATUS "RADMC-3D configuration:")
 message(STATUS "  Fortran compiler    : ${CMAKE_Fortran_COMPILER_ID} ${CMAKE_Fortran_COMPILER_VERSION}")
+message(STATUS "  C++ compiler        : ${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}")
 message(STATUS "  Build type          : ${CMAKE_BUILD_TYPE}")
 message(STATUS "  RADMC_OPENMP        : ${RADMC_OPENMP}")
 message(STATUS "  RADMC_BOUNDS_CHECK  : ${RADMC_BOUNDS_CHECK}")

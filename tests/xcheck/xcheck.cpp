@@ -163,3 +163,17 @@ extern "C" void xcheck_ray_step(double pos[3],
     *icross = s.icross;
     *stuck  = s.nudges > radmc::max_corner_nudges;
 }
+
+extern "C" void xcheck_sphere_crossing(const double p[3],
+    const double                                    u[3],
+    const double                                    c[3],
+    double                                          rs,
+    double                                          ds_end,
+    int                                             mirror,
+    double                                         *ds,
+    int                                            *hit) {
+    const radmc::SphereHit h =
+        radmc::sphere_crossing(p, u, c, rs, ds_end, mirror != 0);
+    *ds  = h.ds;
+    *hit = h.hit;
+}

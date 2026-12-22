@@ -330,3 +330,9 @@ def test_rays_tree(name, radmc3d, tmp_path):
     else:
         prepare(name, d)
     xcheck(radmc3d, d, "rays", "ray mismatches:            0")
+
+
+def test_sphere(radmc3d, tmp_path):
+    """The engine's crossing of a ray with a star sphere == Fortran's
+    (amrray_find_crossing_with_sphere): distance and hit flag, bitwise."""
+    xcheck(radmc3d, tmp_path, "sphere", "sphere mismatches:            0")

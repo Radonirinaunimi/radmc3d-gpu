@@ -1,6 +1,7 @@
 // Ray stepping from cell to cell, for regular grids and oct-trees:
-// amrray_find_next_location_cart and _spher (amrray_module). Not yet: stars
-// as spheres.
+// amrray_find_next_location_cart and _spher (amrray_module), and the
+// crossing with a star treated as a sphere. Not yet: the steppers' own
+// checks for star spheres.
 #pragma once
 
 #include <radmc/octree.hpp>
@@ -524,6 +525,52 @@ RADMC_HD RayStep next_crossing_spher(const RegularGrid &g,
     RayState                                           &r,
     double                                              dsend) {
     return next_crossing_spher(RegularNodes{g}, g, f, r, dsend);
+}
+
+// Stars as spheres: amrray_find_crossing_with_sphere. The ray's crossing
+// with the sphere (centre c, radius rs) within ds_end: hit -1 entering, +1
+// leaving, 0 none. Starts farther than 1e3 rs first move that distance
+// along the ray, for precision. With a mirror the sphere's image below the
+// equator is tested too, and as in Fortran its distance replaces ds
+// whenever it has a solution, hit or not.
+struct SphereHit {
+    double ds;
+    int    hit;
+};
+
+RADMC_HD SphereHit sphere_crossing(const double p[3],
+    const double                                u[3],
+    const double                                c[3],
+    double                                      rs,
+    double                                      ds_end,
+    bool                                        mirror) {
+    SphereHit h{1e99, 0};
+    auto      take = [&](double ds, int hit) {
+        h.ds = ds;
+        if (ds > 0 && ds < ds_end) h.hit = hit;
+    };
+    for (int m = 0; m < (mirror ? 2 : 1); ++m) {
+        const double dx = p[0] - c[0], dy = p[1] - c[1];
+        const double dz = m ? p[2] + c[2] : p[2] - c[2];
+        const double rr = std::sqrt(dx * dx + dy * dy + dz * dz);
+        if (rr > 1e3 * rs) { // far: outside, so the nearer solution
+            const double xx = dx + rr * u[0], yy = dy + rr * u[1];
+            const double zz  = dz + rr * u[2];
+            const double xdd = xx * u[0] + yy * u[1] + zz * u[2];
+            const double det =
+                xdd * xdd + rs * rs - (xx * xx + yy * yy + zz * zz);
+            if (det > 0) take(-xdd - std::sqrt(det) + rr, -1);
+            continue;
+        }
+        const double xdd = dx * u[0] + dy * u[1] + dz * u[2];
+        const double det = xdd * xdd + rs * rs - (dx * dx + dy * dy + dz * dz);
+        if (!(det > 0)) continue;
+        if (xdd < -1e-14 * rr) { // inward: leaving if (about) inside
+            if (rr < 1.000000000001 * rs) take(-xdd + std::sqrt(det), 1);
+            else take(-xdd - std::sqrt(det), -1);
+        } else if (rr < 0.999999999999 * rs) take(-xdd + std::sqrt(det), 1);
+    }
+    return h;
 }
 
 RADMC_HD RayStep next_crossing_spher(const Octree &t,

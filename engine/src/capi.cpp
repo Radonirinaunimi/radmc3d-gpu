@@ -156,10 +156,11 @@ int set_table(radmc::Table<T> *t,
     const T                   *a,
     long long                  n0,
     long long                  n1) {
-    if (id < 0 || id >= nt || n0 < 0 || n1 < 0 || (n0 * n1 && !a)) return 1;
+    const long long n = n0 * n1;
+    if (id < 0 || id >= nt || n0 < 0 || n1 < 0 || (n > 0 && !a)) return 1;
     try {
-        t[id].data = radmc::Buffer<T>(n0 * n1);
-        if (n0 * n1) std::memcpy(t[id].data.data(), a, n0 * n1 * sizeof(T));
+        t[id].data = radmc::Buffer<T>(n);
+        if (n > 0) std::memcpy(t[id].data.data(), a, n * sizeof(T));
         t[id].n0 = n0;
         t[id].n1 = n1;
         return 0;

@@ -113,12 +113,36 @@ enum {
     RADMC_TABLE_ALIGN_ORTH,    /* mc_align_orth(munr, mc_nrfreq, nspec) */
     RADMC_TABLE_ALIGN_PARA,    /* mc_align_para(munr, mc_nrfreq, nspec) */
     RADMC_TABLE_ALIGN_OPCUMUL, /* mc_align_opcumul(munr, mc_nrfreq, nspec) */
+    /* Spherical ray stepping, as amrray_initialize leaves them */
+    RADMC_TABLE_RAY_SINTSQ1, /* amrray_finegrid_sintsq1(nxyzfmax, 0:levelmax) */
+    RADMC_TABLE_RAY_SINTSQ2, /* amrray_finegrid_sintsq2, same */
+    RADMC_TABLE_RAY_COSTSQ1, /* amrray_finegrid_costsq1, same */
+    RADMC_TABLE_RAY_COSTSQ2, /* amrray_finegrid_costsq2, same */
+    RADMC_TABLE_RAY_SINP1,   /* amrray_finegrid_sinp1, same */
+    RADMC_TABLE_RAY_SINP2,   /* amrray_finegrid_sinp2, same */
+    RADMC_TABLE_RAY_COSP1,   /* amrray_finegrid_cosp1, same */
+    RADMC_TABLE_RAY_COSP2,   /* amrray_finegrid_cosp2, same */
+    RADMC_TABLE_RAY_EDGES,   /* amrray_sint1, _sint2, _cost1, _cost2, _sinp1,
+                                _sinp2, _cosp1, _cosp2, theta1_sgn,
+                                theta2_sgn, thetagrid_cross_equator (0/1),
+                                amrray_mirror_equator (0/1), amr_ydim,
+                                amr_zdim */
+    RADMC_TABLE_RAY_SPHERES, /* stars as spheres (5, amrray_spheres_nr):
+                                radius, x, y, z, outside the grid (0/1) */
+    /* Tabulated scattering, as montecarlo_init leaves it (scattering_mode
+       >= 3), on the Monte Carlo frequencies */
+    RADMC_TABLE_SCAT_MUI,     /* scat_mui_grid(munr) */
+    RADMC_TABLE_SCAT_ZMATRIX, /* zmatrix(munr, nfreq, 6, nspec) */
+    RADMC_TABLE_SCAT_ZCUMUL,  /* zcumul(munr, nfreq, 2, nspec) */
+    RADMC_TABLE_SCAT_KAPPA_S, /* kappa_s(nfreq, nspec) (montecarlo_module) */
     RADMC_NTABLES
 };
 enum {
     RADMC_ITABLE_CELLINDEX = 0, /* cellindex(ncells): icell -> cell index */
     RADMC_ITABLE_STAR_CELL,     /* star_cellindex(nstars) */
     RADMC_ITABLE_STAR_SPHERE,   /* star_sphere (0/1) */
+    RADMC_ITABLE_RAY_SPHIDX,    /* amrray_spheres_sphidx(nrleafs): spheres
+                                   in the cell, 0 none, isph one, -1 more */
     RADMC_NITABLES
 };
 

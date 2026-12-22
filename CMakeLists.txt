@@ -13,6 +13,12 @@
 #     RADMC_OPENMP        ON   Build the OpenMP-parallel version (-fopenmp).
 #     RADMC_BOUNDS_CHECK  OFF  Enable runtime array bounds checking.
 #     RADMC_CUDA          OFF  Build the engine's CUDA backend (CUDA toolkit).
+#     RADMC_FMA           ON   Fuse multiply-adds (faster). OFF by default
+#                              with BUILD_TESTING: the engine (CPU and GPU)
+#                              then matches the Fortran code bitwise. FMA
+#                              rounds differently, GCC fuses differently in
+#                              Fortran and C++, and it can change the face a
+#                              ray crosses at a cell corner.
 #     RADMC_USERDEF_FILE  src/userdef_module.f90
 #                              userdef_module.f90 to compile in. Point it to a
 #                              model directory's own file, e.g.
@@ -64,6 +70,18 @@ endif()
 option(RADMC_OPENMP       "Build the OpenMP-parallel version of RADMC-3D" ON)
 option(RADMC_BOUNDS_CHECK "Enable runtime array bounds checking"          OFF)
 option(RADMC_CUDA         "Build the CUDA backend of the engine"          OFF)
+if(BUILD_TESTING)
+  option(RADMC_FMA "Fuse multiply-adds" OFF)
+else()
+  option(RADMC_FMA "Fuse multiply-adds" ON)
+endif()
+if(NOT RADMC_FMA)
+  add_compile_options(
+    $<$<COMPILE_LANG_AND_ID:Fortran,GNU>:-ffp-contract=off>
+    $<$<COMPILE_LANG_AND_ID:CXX,GNU,Clang,AppleClang>:-ffp-contract=off>
+    $<$<COMPILE_LANGUAGE:CUDA>:--fmad=false>
+    $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=-ffp-contract=off>)
+endif()
 set(RADMC_USERDEF_FILE "${PROJECT_SOURCE_DIR}/src/userdef_module.f90" CACHE FILEPATH
     "userdef_module.f90 to compile into radmc3d (model-specific user hooks)")
 
@@ -101,6 +119,8 @@ set(RADMC_FORTRAN_SOURCES
   src/bridge/export_sources.f90
   src/bridge/export_emission.f90
   src/bridge/export_align.f90
+  src/bridge/export_scat.f90
+  src/bridge/export_rays.f90
 )
 
 # The modules are compiled once into radmc_fortran, which radmc3d (main.f90)
@@ -174,7 +194,8 @@ if(BUILD_TESTING)
   FetchContent_MakeAvailable(Catch2)
   add_executable(unit_tests tests/unit/test_core.cpp tests/unit/test_philox.cpp
                             tests/unit/test_buffer.cpp tests/unit/test_launch.cpp
-                            tests/unit/test_grid.cpp tests/unit/test_field.cpp)
+                            tests/unit/test_grid.cpp tests/unit/test_field.cpp
+                            tests/unit/test_sample.cpp)
   if(RADMC_CUDA)
     set_source_files_properties(tests/unit/test_launch.cpp PROPERTIES
                                 LANGUAGE CUDA)
@@ -182,7 +203,7 @@ if(BUILD_TESTING)
   target_link_libraries(unit_tests PRIVATE radmc_engine Catch2::Catch2WithMain)
   add_test(NAME unit_tests COMMAND unit_tests)
   # Run in a model directory by tests/regression/test_xcheck.py
-  foreach(x grid fields dust sources emission align)
+  foreach(x grid fields dust sources emission align rays sphere sample)
     add_executable(xcheck_${x} tests/xcheck/xcheck_${x}.f90
                                tests/xcheck/xcheck.cpp)
     target_include_directories(xcheck_${x} PRIVATE engine/src)
@@ -214,5 +235,6 @@ message(STATUS "  Build type          : ${CMAKE_BUILD_TYPE}")
 message(STATUS "  RADMC_OPENMP        : ${RADMC_OPENMP}")
 message(STATUS "  RADMC_BOUNDS_CHECK  : ${RADMC_BOUNDS_CHECK}")
 message(STATUS "  RADMC_CUDA          : ${RADMC_CUDA} ${CMAKE_CUDA_ARCHITECTURES}")
+message(STATUS "  RADMC_FMA           : ${RADMC_FMA}")
 message(STATUS "  Engine host OpenMP  : ${OpenMP_CXX_FOUND}")
 message(STATUS "  RADMC_USERDEF_FILE  : ${_radmc_userdef}")

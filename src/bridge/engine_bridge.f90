@@ -19,7 +19,7 @@ module engine_bridge
   ! sizes; removed if a is not allocated
   !
   interface engine_put
-     module procedure put1, put2, put3
+     module procedure put1, put2, put3, put4
   end interface
   !
   ! 0 = fortran, otherwise RADMC_BACKEND_CPU (1) or RADMC_BACKEND_CUDA (2)
@@ -234,6 +234,14 @@ subroutine put3(id,a)
   if(.not.allocated(a)) call engine_put_table(id,(/0.d0/),0,0)
   if(allocated(a)) call engine_put_table(id,a,size(a,1),size(a)/size(a,1))
 end subroutine put3
+
+subroutine put4(id,a)
+  implicit none
+  integer :: id
+  double precision, allocatable :: a(:,:,:,:)
+  if(.not.allocated(a)) call engine_put_table(id,(/0.d0/),0,0)
+  if(allocated(a)) call engine_put_table(id,a,size(a,1),size(a)/size(a,1))
+end subroutine put4
 
 subroutine put_failed(id)
   implicit none

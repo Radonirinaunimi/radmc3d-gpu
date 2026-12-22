@@ -18,13 +18,22 @@ MODELS = [
 # Odd numbers, so that halving them rounds (bounds are compared bitwise).
 PI = math.pi
 X = [-0.11 + 0.37 * i for i in range(5)]
+Y = [-0.555, -0.185, 0.185, 0.555]
 R = [1.3, 2.9, 5.1, 7.7]
 OCTREES = {
     "cart3d": (0, [X[:4], X, X[:3]]),
     "cart2d": (0, [X[:4], X, X[:2]]),
+    # cell centres at exactly 0 (Fortran's tie offsets matter there)
+    "cart0": (0, [Y, Y, Y[:3]]),
     # mirror symmetry (theta up to pi/2) and cyclic phi
     "spher3d": (100, [R, [0, 0.3, PI / 2], [0, 2.1, 2 * PI]]),
     "spher2d": (100, [R, [0, 0.7, PI / 2, 2.6, PI], [0, 2 * PI]]),
+    "spher1d": (100, [R + [9.4, 11.3], [0, PI], [0, 2 * PI]]),
+    # across the equator (no mirror), cyclic phi; Fortran's phi faces are
+    # lines through the axis, so its phi cells must be narrower than pi
+    "spher3dx": (100, [R, [0, 0.7, PI / 2, 2.6, PI], [0, 2.1, 4.2, 2 * PI]]),
+    # mirror symmetry at the equator (theta ends at pi/2)
+    "spher3dm": (100, [R, [0, 0.7, PI / 2], [0, 2.1, 4.2, 2 * PI]]),
 }
 # Layered grids (amr_style = 10): layers "parent ix iy iz nx ny nz", nested
 # three levels deep, one at the edge of the grid (and of cyclic phi).
@@ -41,6 +50,36 @@ LAYERS = {
         ["0 2 1 2 2 2 1", "1 3 1 1 1 2 2", "2 1 1 1 2 1 1"],
     ),
 }
+
+# Regular Cartesian grids (Fortran wants cubic cells): 0 as an interface,
+# 2-D and 1-D
+Z = [0.37 * i for i in range(-2, 3)]
+CART = {
+    "zero": [Z, Z, Z[:3]],
+    "regular2d": [X, X[1:], X[:2]],
+    "regular1d": [X] + [X[:2]] * 2,
+}
+
+# Regular spherical grids without mirror symmetry: theta and phi edges
+# inside (0, pi) and (0, 2 pi), and the full sphere with cyclic phi
+SPHER = {
+    "wedge": [R, [0.3, 0.9, PI / 2, 2.0, 2.6], [0.4, 1.7, 3.1]],
+    "sphere": [R, [0, 0.7, PI / 2, 2.6, PI], [0, 2.1, 4.0, 2 * PI]],
+    "cap": [R, [0.2, 0.6, 1.1], [0, 1.3, 2.9, 4.4, 2 * PI]],
+    # mirror symmetry at the equator (theta ends at pi/2)
+    "mwedge": [R, [0.3, 0.9, PI / 2], [0.4, 1.7, 3.1]],
+    "msphere": [R, [0, 0.7, 1.2, PI / 2], [0, 2.1, 4.0, 2 * PI]],
+}
+
+
+def write_grid(d, xi, coord=0):
+    """amr_grid.inp of a regular grid with interfaces xi."""
+    lines = [1, 0, coord, 0, " ".join(str(int(len(x) > 2)) for x in xi)]
+    lines += [" ".join(str(len(x) - 1) for x in xi)]
+    lines += [" ".join(map(repr, map(float, x))) for x in xi]
+    d.mkdir()
+    (d / "amr_grid.inp").write_text("\n".join(map(str, lines)) + "\n")
+    return d
 
 
 def write_octree(d, coord, xi, layers=None, levels=3, p=0.4, seed=1):
@@ -73,11 +112,11 @@ def write_octree(d, coord, xi, layers=None, levels=3, p=0.4, seed=1):
     return d
 
 
-def xcheck(radmc3d, d, what="grid", ok="volume mismatches:            0"):
+def xcheck(radmc3d, d, what="grid", ok="volume mismatches:            0", *a):
     exe = radmc3d.parent / f"xcheck_{what}"
     if not exe.is_file():
         pytest.skip(f"{exe.name} not built (configure with -DBUILD_TESTING=ON)")
-    r = run([exe], d)
+    r = run([exe, *a], d)
     if "STOP 8202" in r.stderr:
         # find_dust_alignfact_interpol (dust_module.f90) starts hunt from
         # an uninitialised imu, so mu = 0 stops or not depending on the build
@@ -238,3 +277,128 @@ def test_align(radmc3d, tmp_path):
     (d / "dust_temperature.dat").write_text(f"1\n{n}\n1\n" + "50.\n" * n)
     out = xcheck(radmc3d, d, "align", "align mismatches:            0")
     assert "mu:           20  freq:            4" in out, out
+
+
+@pytest.mark.fortran
+@pytest.mark.parametrize(
+    "name",
+    [
+        "run_simple_1",
+        *CART,
+        "run_spher1d_1",
+        "run_spher2d_1",
+        "run_spher2d_1_nomirror",
+        *SPHER,
+    ],
+)
+def test_rays(name, radmc3d, tmp_path):
+    """The engine's ray stepping on regular grids == Fortran's: the next
+    cell, face crossed, position and (Cartesian) distance of every step."""
+    d = tmp_path / name
+    if name in CART:
+        write_grid(d, CART[name])
+    elif name in SPHER:
+        write_grid(d, SPHER[name], coord=100)
+    else:
+        prepare(name, d)
+    xcheck(radmc3d, d, "rays", "ray mismatches:            0")
+
+
+@pytest.mark.fortran
+@pytest.mark.amr
+@pytest.mark.parametrize(
+    "name",
+    [
+        "cart3d",
+        "cart2d",
+        "cart0",
+        "spher1d",
+        "spher2d",
+        "spher3dx",
+        "spher3dm",
+        "layers",
+        "run_simple_1_layers",
+    ],
+)
+def test_rays_tree(name, radmc3d, tmp_path):
+    """As test_rays, on oct-trees and layered grids."""
+    d = tmp_path / name
+    if name in OCTREES:
+        write_octree(d, *OCTREES[name])
+    elif name == "layers":
+        write_octree(d, *LAYERS["cart3d"])
+    else:
+        prepare(name, d)
+    xcheck(radmc3d, d, "rays", "ray mismatches:            0")
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "run_simple_1",
+        "cart3d",
+        "run_spher1d_1",
+        "run_spher2d_1",
+        "run_spher2d_1_nomirror",
+        "sphere",
+        "spher3dx",
+        "spher3dm",
+    ],
+)
+def test_rays_spheres(name, radmc3d, tmp_path):
+    """As test_rays, with 4 stars as spheres (in, around and outside the
+    grid; in spherical grids one central), rays aimed at them or starting
+    inside them, and the star hit compared too."""
+    d = tmp_path / name
+    if name in OCTREES:
+        write_octree(d, *OCTREES[name])
+    elif name in SPHER:
+        write_grid(d, SPHER[name], coord=100)
+    else:
+        prepare(name, d)
+    xcheck(radmc3d, d, "rays", "ray mismatches:            0", "100000", "4")
+
+
+def test_sphere(radmc3d, tmp_path):
+    """The engine's crossing of a ray with a star sphere == Fortran's
+    (amrray_find_crossing_with_sphere): distance and hit flag, bitwise."""
+    xcheck(radmc3d, tmp_path, "sphere", "sphere mismatches:            0")
+
+
+@pytest.mark.parametrize(
+    "model",
+    [
+        "run_simple_1",
+        "run_simple_1_twodustspec",
+        "run_simple_2_scatmat",
+        "run_spher2d_1",
+    ],
+)
+def test_sample(model, radmc3d, tmp_path):
+    """The engine's sampling primitives == montecarlo_module's on the same
+    random numbers: directions, rotations, Henyey-Greenstein, tabulated
+    phase function (scatmat) and re-emission frequency (two species)."""
+    d = prepare(model, tmp_path / model)
+    xcheck(radmc3d, d, "sample", "sample mismatches:            0")
+
+
+# 1-D plane-parallel and 2-D pencil-parallel grids (coord 10, 20)
+PARALLEL = {
+    "pp1d": (10, [[-1e90, 1e90], [-1e90, 1e90], Z]),
+    "pp2d": (20, [[-1e90, 1e90], Z, Z]),
+}
+
+
+@pytest.mark.parametrize(
+    "name", ["run_simple_1", "run_spher2d_1", *PARALLEL, "cart3d", "spher3dx"]
+)
+def test_sample_pos(name, radmc3d, tmp_path):
+    """Random positions in cells == montecarlo_random_pos_in_cell."""
+    d = tmp_path / name
+    if name in OCTREES:
+        write_octree(d, *OCTREES[name])
+    elif name in PARALLEL:
+        write_grid(d, PARALLEL[name][1], coord=PARALLEL[name][0])
+    else:
+        prepare(name, d)
+    xcheck(radmc3d, d, "sample", "sample mismatches:            0", "pos")

@@ -1,6 +1,6 @@
-// Dust temperature from absorbed energy, by the tables of make_emiss_dbase
-// (montecarlo_module): what the thermal Monte Carlo uses after each
-// absorption event and at the end.
+// Dust temperature from absorbed energy, and the frequency of re-emitted
+// photons, by the tables of make_emiss_dbase (montecarlo_module): what the
+// thermal Monte Carlo uses at each absorption event and at the end.
 #pragma once
 
 #include <cmath>
@@ -13,6 +13,7 @@ struct EmissionDb {
     TableView<double> temp;        // db_temp(ntemp)
     TableView<double> enertemp;    // db_enertemp(ntemp, nspec)
     TableView<double> logenertemp; // db_logenertemp(ntemp, nspec)
+    TableView<double> cumulnorm;   // db_cumulnorm(nfreq + 1, ntemp * nspec)
 
     // compute_dusttemp_energy_bd: temperature of species s that emits
     // ener; -1 above the table, where Fortran stops
@@ -54,6 +55,51 @@ struct EmissionDb {
         double e1 = en(lo - 1), e2 = en(lo);
         double eps = (x - e1) / (e2 - e1);
         return (1 - eps) * temp(lo - 1) + eps * temp(lo);
+    }
+
+    // pick_randomfreq_db: the frequency (0-based) of a photon emitted by
+    // dust at temperatures temp (per species) that emitted enerpart (per
+    // species); interpolate = iranfreqmode 1. -1 where Fortran stops.
+    template <class Rng>
+    RADMC_HD int pick_freq(Rng &rng,
+        const double           *t,
+        const double           *enerpart,
+        bool                    interpolate) const {
+        const int nt = temp.n0, nspec = enertemp.n1, nf = cumulnorm.n0 - 1;
+        int       s = 0;
+        if (nspec > 1) {            // the species, by its energy
+            auto cum = [&](int i) { // enercum(i + 1), summed as Fortran
+                double c = 0;
+                for (int k = 0; k < i; ++k) c = c + enerpart[k];
+                return c;
+            };
+            const double rn = rng.uniform() * cum(nspec);
+            s               = hunt_by(nspec + 1, cum, rn) - 1;
+            if (s < 0 || s >= nspec) return -1;
+        }
+        int    it  = hunt(&temp(0), nt, t[s]); // 1-based
+        double eps = 0;
+        if (it >= nt) return -1; // above the table
+        if (it <= 0) it = 1;
+        else {
+            eps = (t[s] - temp(it - 1)) / (temp(it) - temp(it - 1));
+            if (eps > 1 || eps < 0) return -1;
+        }
+        int inu;
+        if (interpolate) { // db_cumul, computed where hunt looks
+            const double *c1 = &cumulnorm(0, it - 1 + nt * s),
+                         *c2 = c1 + nf + 1;
+            auto cum = [&](int i) { return (1 - eps) * c1[i] + eps * c2[i]; };
+            if (std::fabs(cum(nf) - 1) > 1e-11) return -1;
+            const double rn = rng.uniform();
+            inu             = hunt_by(nf, cum, rn);
+            if (inu < 1 || inu > nf) return -1;
+        } else {
+            if (eps > 0.5 && it < nt - 1) it = it + 1;
+            const double rn = rng.uniform();
+            inu             = hunt(&cumulnorm(0, it - 1 + nt * s), nf, rn);
+        }
+        return inu - 1;
     }
 };
 

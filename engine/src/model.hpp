@@ -7,6 +7,8 @@
 #include <radmc/emission.hpp>
 #include <radmc/field.hpp>
 #include <radmc/octree.hpp>
+#include <radmc/raytrace.hpp>
+#include <radmc/sample.hpp>
 #include <radmc/table.hpp>
 #include <radmc_engine.h>
 
@@ -16,7 +18,7 @@ struct Model {
     Buffer<double> xi[3]; // owns the interfaces that grid points to
     RegularGrid    grid{};
     // Oct-tree, if the grid has one (tree.base == grid)
-    Buffer<int>    child0, cell, level, ixyzf, nbr;
+    Buffer<int>    child0, cell, level, ixyzf, nbr, node;
     Octree         tree{};
     bool           has_tree = false;
     // Cell fields, by RADMC_FIELD_*
@@ -29,10 +31,34 @@ struct Model {
     Table<double>  table[RADMC_NTABLES];
     Table<int>     itable[RADMC_NITABLES];
 
-    EmissionDb     emission() const {
+    Spheres        spheres() const {
+        return {table[RADMC_TABLE_RAY_SPHERES].view(),
+            itable[RADMC_ITABLE_RAY_SPHIDX].view()};
+    }
+    SpherFaces spher_faces() const {
+        auto t = [&](int id) { return table[id].view(); };
+        return {t(RADMC_TABLE_RAY_SINTSQ1),
+            t(RADMC_TABLE_RAY_SINTSQ2),
+            t(RADMC_TABLE_RAY_COSTSQ1),
+            t(RADMC_TABLE_RAY_COSTSQ2),
+            t(RADMC_TABLE_RAY_SINP1),
+            t(RADMC_TABLE_RAY_SINP2),
+            t(RADMC_TABLE_RAY_COSP1),
+            t(RADMC_TABLE_RAY_COSP2),
+            t(RADMC_TABLE_RAY_EDGES)};
+    }
+
+    EmissionDb emission() const {
         return {table[RADMC_TABLE_DB_TEMP].view(),
             table[RADMC_TABLE_DB_ENERTEMP].view(),
-            table[RADMC_TABLE_DB_LOGENERTEMP].view()};
+            table[RADMC_TABLE_DB_LOGENERTEMP].view(),
+            table[RADMC_TABLE_DB_CUMULNORM].view()};
+    }
+    ScatTable scat() const {
+        return {table[RADMC_TABLE_SCAT_MUI].view(),
+            table[RADMC_TABLE_SCAT_ZMATRIX].view(),
+            table[RADMC_TABLE_SCAT_ZCUMUL].view(),
+            table[RADMC_TABLE_SCAT_KAPPA_S].view()};
     }
 };
 

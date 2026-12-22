@@ -12,6 +12,7 @@
 #  Options (pass as -D<name>=<value>):
 #     RADMC_OPENMP        ON   Build the OpenMP-parallel version (-fopenmp).
 #     RADMC_BOUNDS_CHECK  OFF  Enable runtime array bounds checking.
+#     RADMC_CUDA          OFF  Build the engine's CUDA backend (CUDA toolkit).
 #     RADMC_USERDEF_FILE  src/userdef_module.f90
 #                              userdef_module.f90 to compile in. Point it to a
 #                              model directory's own file, e.g.
@@ -47,6 +48,7 @@ endif()
 # -----------------------------------------------------------------------------
 option(RADMC_OPENMP       "Build the OpenMP-parallel version of RADMC-3D" ON)
 option(RADMC_BOUNDS_CHECK "Enable runtime array bounds checking"          OFF)
+option(RADMC_CUDA         "Build the CUDA backend of the engine"          OFF)
 set(RADMC_USERDEF_FILE "${PROJECT_SOURCE_DIR}/src/userdef_module.f90" CACHE FILEPATH
     "userdef_module.f90 to compile into radmc3d (model-specific user hooks)")
 
@@ -115,6 +117,11 @@ endif()
 add_library(radmc_engine INTERFACE)
 target_include_directories(radmc_engine INTERFACE engine/include)
 target_compile_features(radmc_engine INTERFACE cxx_std_20)
+if(RADMC_CUDA)
+  find_package(CUDAToolkit REQUIRED)
+  target_link_libraries(radmc_engine INTERFACE CUDA::cudart)
+  target_compile_definitions(radmc_engine INTERFACE RADMC_CUDA)
+endif()
 
 if(BUILD_TESTING)
   enable_testing()
@@ -123,7 +130,8 @@ if(BUILD_TESTING)
     URL https://github.com/catchorg/Catch2/archive/refs/tags/v3.16.1.tar.gz
     URL_HASH SHA256=d16bd1b8b2364918bd472cb216394acb93bde6784890df0d91bccfb3f28d777d)
   FetchContent_MakeAvailable(Catch2)
-  add_executable(unit_tests tests/unit/test_core.cpp tests/unit/test_philox.cpp)
+  add_executable(unit_tests tests/unit/test_core.cpp tests/unit/test_philox.cpp
+                            tests/unit/test_buffer.cpp)
   target_link_libraries(unit_tests PRIVATE radmc_engine Catch2::Catch2WithMain)
   add_test(NAME unit_tests COMMAND unit_tests)
 endif()
@@ -149,4 +157,5 @@ message(STATUS "  C++ compiler        : ${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COM
 message(STATUS "  Build type          : ${CMAKE_BUILD_TYPE}")
 message(STATUS "  RADMC_OPENMP        : ${RADMC_OPENMP}")
 message(STATUS "  RADMC_BOUNDS_CHECK  : ${RADMC_BOUNDS_CHECK}")
+message(STATUS "  RADMC_CUDA          : ${RADMC_CUDA}")
 message(STATUS "  RADMC_USERDEF_FILE  : ${_radmc_userdef}")

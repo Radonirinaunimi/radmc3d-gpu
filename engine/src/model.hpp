@@ -30,7 +30,11 @@ struct Model {
     Table<double>  table[RADMC_NTABLES];
     Table<int>     itable[RADMC_NITABLES];
 
-    SpherFaces     spher_faces() const {
+    Spheres        spheres() const {
+        return {table[RADMC_TABLE_RAY_SPHERES].view(),
+            itable[RADMC_ITABLE_RAY_SPHIDX].view()};
+    }
+    SpherFaces spher_faces() const {
         auto t = [&](int id) { return table[id].view(); };
         return {t(RADMC_TABLE_RAY_SINTSQ1),
             t(RADMC_TABLE_RAY_SINTSQ2),

@@ -127,12 +127,16 @@ enum {
                                 theta2_sgn, thetagrid_cross_equator (0/1),
                                 amrray_mirror_equator (0/1), amr_ydim,
                                 amr_zdim */
+    RADMC_TABLE_RAY_SPHERES, /* stars as spheres (5, amrray_spheres_nr):
+                                radius, x, y, z, outside the grid (0/1) */
     RADMC_NTABLES
 };
 enum {
     RADMC_ITABLE_CELLINDEX = 0, /* cellindex(ncells): icell -> cell index */
     RADMC_ITABLE_STAR_CELL,     /* star_cellindex(nstars) */
     RADMC_ITABLE_STAR_SPHERE,   /* star_sphere (0/1) */
+    RADMC_ITABLE_RAY_SPHIDX,    /* amrray_spheres_sphidx(nrleafs): spheres
+                                   in the cell, 0 none, isph one, -1 more */
     RADMC_NITABLES
 };
 

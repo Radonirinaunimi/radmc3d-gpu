@@ -1,7 +1,6 @@
 // Ray stepping from cell to cell, for regular grids and oct-trees:
-// amrray_find_next_location_cart and _spher (amrray_module), and the
-// crossing with a star treated as a sphere. Not yet: the steppers' own
-// checks for star spheres.
+// amrray_find_next_location_cart and _spher (amrray_module), with stars
+// as spheres. Not yet: the 2-D scattering mode's maxdeltasina limit.
 #pragma once
 
 #include <radmc/octree.hpp>
@@ -21,6 +20,91 @@ struct RayStep {
     int    icross; // amrray_icross: face crossed, 1..6 = x-, x+, y-, y+, z-, z+
                    // leaving the cell, -1..-6 entering the grid there, 0 none
     int    nudges; // moves off a cell corner (see max_corner_nudges)
+    int    sphere = 0; // amrray_ispherehit: star isph * (-1 entering,
+                       // +1 leaving); the ray then stays where it is
+};
+
+// Stars as spheres: amrray_find_crossing_with_sphere. The ray's crossing
+// with the sphere (centre c, radius rs) within ds_end: hit -1 entering, +1
+// leaving, 0 none. Starts farther than 1e3 rs first move that distance
+// along the ray, for precision. With a mirror the sphere's image below the
+// equator is tested too, and as in Fortran its distance replaces ds
+// whenever it has a solution, hit or not.
+struct SphereHit {
+    double ds;
+    int    hit;
+};
+
+RADMC_HD SphereHit sphere_crossing(const double p[3],
+    const double                                u[3],
+    const double                                c[3],
+    double                                      rs,
+    double                                      ds_end,
+    bool                                        mirror) {
+    SphereHit h{1e99, 0};
+    auto      take = [&](double ds, int hit) {
+        h.ds = ds;
+        if (ds > 0 && ds < ds_end) h.hit = hit;
+    };
+    for (int m = 0; m < (mirror ? 2 : 1); ++m) {
+        const double dx = p[0] - c[0], dy = p[1] - c[1];
+        const double dz = m ? p[2] + c[2] : p[2] - c[2];
+        const double rr = std::sqrt(dx * dx + dy * dy + dz * dz);
+        if (rr > 1e3 * rs) { // far: outside, so the nearer solution
+            const double xx = dx + rr * u[0], yy = dy + rr * u[1];
+            const double zz  = dz + rr * u[2];
+            const double xdd = xx * u[0] + yy * u[1] + zz * u[2];
+            const double det =
+                xdd * xdd + rs * rs - (xx * xx + yy * yy + zz * zz);
+            if (det > 0) take(-xdd - std::sqrt(det) + rr, -1);
+            continue;
+        }
+        const double xdd = dx * u[0] + dy * u[1] + dz * u[2];
+        const double det = xdd * xdd + rs * rs - (dx * dx + dy * dy + dz * dz);
+        if (!(det > 0)) continue;
+        if (xdd < -1e-14 * rr) { // inward: leaving if (about) inside
+            if (rr < 1.000000000001 * rs) take(-xdd + std::sqrt(det), 1);
+            else take(-xdd - std::sqrt(det), -1);
+        } else if (rr < 0.999999999999 * rs) take(-xdd + std::sqrt(det), 1);
+    }
+    return h;
+}
+
+// Stars as spheres, as amrray_install_spheres leaves them (exported):
+// s(0..4, isph) = radius, centre, outside the grid (0/1); idx(cell) = 0 no
+// sphere in the cell, isph (1-based) one, -1 several. idx absent: none in
+// the grid. Default: no spheres.
+struct Spheres {
+    TableView<double> s;
+    TableView<int>    idx;
+    RADMC_HD int      n() const { return int(s.n1); }
+    // Those (partly) outside the grid, for a ray outside it: ds0, the hit
+    RADMC_HD int      outside(const double p[3],
+        const double                  u[3],
+        double                       &ds0,
+        bool                          mirror) const {
+        int hit = 0;
+        for (int k = 0; k < n(); ++k) {
+            if (s(4, k) == 0) continue;
+            const SphereHit h =
+                sphere_crossing(p, u, &s(1, k), s(0, k), ds0, mirror);
+            if (h.hit) hit = (k + 1) * h.hit, ds0 = h.ds;
+        }
+        return hit;
+    }
+    // Those in the cell (no mirror image, as in Fortran), before ds
+    RADMC_HD int
+    in_cell(int cell, const double p[3], const double u[3], double &ds) const {
+        if (idx.a == nullptr || idx(cell) == 0) return 0;
+        const int i = idx(cell), k0 = i > 0 ? i - 1 : 0, k1 = i > 0 ? i : n();
+        int       hit = 0;
+        for (int k = k0; k < k1; ++k) {
+            const SphereHit h =
+                sphere_crossing(p, u, &s(1, k), s(0, k), ds, false);
+            if (h.hit) hit = (k + 1) * h.hit, ds = h.ds;
+        }
+        return hit;
+    }
 };
 
 // On a corner (two faces at the same distance) Fortran moves the ray by
@@ -90,10 +174,14 @@ template <class Nodes>
 RADMC_HD RayStep next_crossing_cart(const Nodes &m,
     const RegularGrid                           &g,
     RayState                                    &r,
-    double                                       dsend) {
+    double                                       dsend,
+    const Spheres                               &sp) {
     double       *p = r.pos;
     const double *u = r.dir;
-    if (r.cell < 0) { // outside: enter through the first face it hits
+    if (r.cell < 0) {      // outside: enter through the first face it hits
+        double ds0 = 1e99; // or hit a star first, before dsend
+        int    sph = sp.outside(p, u, ds0, false);
+        if (ds0 > dsend) sph = 0, ds0 = 1e99;
         for (int d = 0; d < 3; ++d) {
             for (int up = 0; up < 2; ++up) {
                 const double face = g.xi[d][up ? g.n[d] : 0];
@@ -110,7 +198,11 @@ RADMC_HD RayStep next_crossing_cart(const Nodes &m,
                         hits && t[e] >= g.xi[e][0] && t[e] <= g.xi[e][g.n[e]];
                 }
                 if (!hits) continue;
-                if (fact > dsend) {
+                if (sph && fact > ds0 && fact <= dsend) {
+                    for (int e = 0; e < 3; ++e) p[e] = p[e] + ds0 * u[e];
+                    return {ds0, 0, 0, sph};
+                }
+                if (fact > dsend) { // even past a star before dsend
                     for (int e = 0; e < 3; ++e) p[e] = p[e] + dsend * u[e];
                     return {dsend, 0, 0};
                 }
@@ -132,7 +224,7 @@ RADMC_HD RayStep next_crossing_cart(const Nodes &m,
                 return {fact, -(2 * d + 1 + up), 0};
             }
         }
-        return {0, 0, 0}; // misses the grid
+        return {0, 0, 0, sph}; // misses the grid (not moved to a star)
     }
     const int k = m.node(r.cell);
     double    lo[3], hi[3], ds[3];
@@ -161,10 +253,15 @@ RADMC_HD RayStep next_crossing_cart(const Nodes &m,
     }
     const int d =
         ds[0] < ds[1] ? (ds[0] < ds[2] ? 0 : 2) : (ds[1] < ds[2] ? 1 : 2);
-    const double s = ds[d];
-    if (s > dsend) { // stops inside the cell
+    double    s   = ds[d];
+    const int sph = sp.in_cell(r.cell, p, u, s); // a star before the face
+    if (s > dsend) { // stops inside the cell (a star hit stays flagged)
         for (int e = 0; e < 3; ++e) p[e] = p[e] + dsend * u[e];
-        return {dsend, 0, nudges};
+        return {dsend, 0, nudges, sph};
+    }
+    if (sph) {
+        for (int e = 0; e < 3; ++e) p[e] = p[e] + s * u[e];
+        return {s, 0, nudges, sph};
     }
     const bool up = u[d] > 0;
     for (int e = 0; e < 3; ++e)
@@ -182,14 +279,16 @@ RADMC_HD RayStep next_crossing_cart(const Nodes &m,
 
 RADMC_HD RayStep next_crossing_cart(const RegularGrid &g,
     RayState                                          &r,
-    double                                             dsend) {
-    return next_crossing_cart(RegularNodes{g}, g, r, dsend);
+    double                                             dsend,
+    const Spheres                                     &sp = {}) {
+    return next_crossing_cart(RegularNodes{g}, g, r, dsend, sp);
 }
 
 RADMC_HD RayStep next_crossing_cart(const Octree &t,
     RayState                                     &r,
-    double                                        dsend) {
-    return next_crossing_cart(TreeNodes{t}, t.base, r, dsend);
+    double                                        dsend,
+    const Spheres                                &sp = {}) {
+    return next_crossing_cart(TreeNodes{t}, t.base, r, dsend, sp);
 }
 
 // phi of (x, y) in [0, 2 pi], as Fortran computes it everywhere
@@ -228,7 +327,8 @@ RADMC_HD RayStep next_crossing_spher(const Nodes &m,
     const RegularGrid                            &g,
     const SpherFaces                             &f,
     RayState                                     &r,
-    double                                        dsend) {
+    double                                        dsend,
+    const Spheres                                &sp) {
     const double pi = 3.14159265358979323846264338328, pihalf = pi / 2;
     const double twopi = 2 * pi, tiny = 1e-14, small = 1e-12;
     const double shift = 5.0 * 1e-12; // margin * small
@@ -390,7 +490,16 @@ RADMC_HD RayStep next_crossing_spher(const Nodes &m,
         for (int c = 0; c < 6; ++c)
             if (val[c] && (c == 0 || ds[c] < cross))
                 face = c + 1, cross = ds[c];
-        if (face == 0) return {0, 0, 0}; // misses the grid
+        double ds0 = 1e99; // a star first, before the grid and dsend
+        int    sph = sp.outside(p, u, ds0, mirror);
+        if (ds0 > (cross < dsend ? cross : dsend)) sph = 0, ds0 = 1e99;
+        else face = 0;
+        if (face == 0) { // misses the grid, or hits a star
+            if (sph == 0) return {0, 0, 0};
+            at(ds0, p);
+            reflect(nullptr);
+            return {ds0, 0, 0, sph};
+        }
         if (cross > dsend) { // Fortran keeps icross = the face it would hit
             at(dsend, p);
             reflect(nullptr);
@@ -482,6 +591,8 @@ RADMC_HD RayStep next_crossing_spher(const Nodes &m,
             if (t >= 0 && t < cross) face = 5 + s, cross = t;
         }
     }
+    const int sph = sp.in_cell(r.cell, p, u, cross); // a star first
+    if (sph) face = 0;
     at(cross, p);
     if (ydim) {
         if (top ? p[2] < 0 : p[2] > 0) p[2] = 0;
@@ -490,7 +601,7 @@ RADMC_HD RayStep next_crossing_spher(const Nodes &m,
             if (mirror) u[2] = std::fabs(u[2]);
         }
     }
-    if (face == 0) return {cross, 0, 0}; // stops inside the cell
+    if (face == 0) return {cross, 0, 0, sph}; // stops inside the cell
     const int  d  = (face - 1) / 2;
     const bool up = face % 2 == 0;
     // reflected at the mirror: back into the same cell
@@ -523,61 +634,17 @@ RADMC_HD RayStep next_crossing_spher(const Nodes &m,
 RADMC_HD RayStep next_crossing_spher(const RegularGrid &g,
     const SpherFaces                                   &f,
     RayState                                           &r,
-    double                                              dsend) {
-    return next_crossing_spher(RegularNodes{g}, g, f, r, dsend);
-}
-
-// Stars as spheres: amrray_find_crossing_with_sphere. The ray's crossing
-// with the sphere (centre c, radius rs) within ds_end: hit -1 entering, +1
-// leaving, 0 none. Starts farther than 1e3 rs first move that distance
-// along the ray, for precision. With a mirror the sphere's image below the
-// equator is tested too, and as in Fortran its distance replaces ds
-// whenever it has a solution, hit or not.
-struct SphereHit {
-    double ds;
-    int    hit;
-};
-
-RADMC_HD SphereHit sphere_crossing(const double p[3],
-    const double                                u[3],
-    const double                                c[3],
-    double                                      rs,
-    double                                      ds_end,
-    bool                                        mirror) {
-    SphereHit h{1e99, 0};
-    auto      take = [&](double ds, int hit) {
-        h.ds = ds;
-        if (ds > 0 && ds < ds_end) h.hit = hit;
-    };
-    for (int m = 0; m < (mirror ? 2 : 1); ++m) {
-        const double dx = p[0] - c[0], dy = p[1] - c[1];
-        const double dz = m ? p[2] + c[2] : p[2] - c[2];
-        const double rr = std::sqrt(dx * dx + dy * dy + dz * dz);
-        if (rr > 1e3 * rs) { // far: outside, so the nearer solution
-            const double xx = dx + rr * u[0], yy = dy + rr * u[1];
-            const double zz  = dz + rr * u[2];
-            const double xdd = xx * u[0] + yy * u[1] + zz * u[2];
-            const double det =
-                xdd * xdd + rs * rs - (xx * xx + yy * yy + zz * zz);
-            if (det > 0) take(-xdd - std::sqrt(det) + rr, -1);
-            continue;
-        }
-        const double xdd = dx * u[0] + dy * u[1] + dz * u[2];
-        const double det = xdd * xdd + rs * rs - (dx * dx + dy * dy + dz * dz);
-        if (!(det > 0)) continue;
-        if (xdd < -1e-14 * rr) { // inward: leaving if (about) inside
-            if (rr < 1.000000000001 * rs) take(-xdd + std::sqrt(det), 1);
-            else take(-xdd - std::sqrt(det), -1);
-        } else if (rr < 0.999999999999 * rs) take(-xdd + std::sqrt(det), 1);
-    }
-    return h;
+    double                                              dsend,
+    const Spheres                                      &sp = {}) {
+    return next_crossing_spher(RegularNodes{g}, g, f, r, dsend, sp);
 }
 
 RADMC_HD RayStep next_crossing_spher(const Octree &t,
     const SpherFaces                              &f,
     RayState                                      &r,
-    double                                         dsend) {
-    return next_crossing_spher(TreeNodes{t}, t.base, f, r, dsend);
+    double                                         dsend,
+    const Spheres                                 &sp = {}) {
+    return next_crossing_spher(TreeNodes{t}, t.base, f, r, dsend, sp);
 }
 
 } // namespace radmc

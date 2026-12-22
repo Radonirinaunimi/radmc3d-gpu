@@ -112,11 +112,11 @@ def write_octree(d, coord, xi, layers=None, levels=3, p=0.4, seed=1):
     return d
 
 
-def xcheck(radmc3d, d, what="grid", ok="volume mismatches:            0"):
+def xcheck(radmc3d, d, what="grid", ok="volume mismatches:            0", *a):
     exe = radmc3d.parent / f"xcheck_{what}"
     if not exe.is_file():
         pytest.skip(f"{exe.name} not built (configure with -DBUILD_TESTING=ON)")
-    r = run([exe], d)
+    r = run([exe, *a], d)
     if "STOP 8202" in r.stderr:
         # find_dust_alignfact_interpol (dust_module.f90) starts hunt from
         # an uninitialised imu, so mu = 0 stops or not depending on the build
@@ -330,6 +330,33 @@ def test_rays_tree(name, radmc3d, tmp_path):
     else:
         prepare(name, d)
     xcheck(radmc3d, d, "rays", "ray mismatches:            0")
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "run_simple_1",
+        "cart3d",
+        "run_spher1d_1",
+        "run_spher2d_1",
+        "run_spher2d_1_nomirror",
+        "sphere",
+        "spher3dx",
+        "spher3dm",
+    ],
+)
+def test_rays_spheres(name, radmc3d, tmp_path):
+    """As test_rays, with 4 stars as spheres (in, around and outside the
+    grid; in spherical grids one central), rays aimed at them or starting
+    inside them, and the star hit compared too."""
+    d = tmp_path / name
+    if name in OCTREES:
+        write_octree(d, *OCTREES[name])
+    elif name in SPHER:
+        write_grid(d, SPHER[name], coord=100)
+    else:
+        prepare(name, d)
+    xcheck(radmc3d, d, "rays", "ray mismatches:            0", "100000", "4")
 
 
 def test_sphere(radmc3d, tmp_path):

@@ -32,8 +32,14 @@
 !  to its cell's outer sphere lies outside it by round-off: x.u^2 + r^2 -
 !  |x|^2 < 0, Fortran's sqrt gives NaN, it misses that face and its self-
 !  check stops it (1132) when the ray then leaves through another face
-!  (also counted as "fortran would stop"). Argument:
-!  the number of rays (default 10^5). Stops with status 1 on any mismatch.
+!  (also counted as "fortran would stop"), as are rays that Fortran lets
+!  leave through a theta edge of the grid at a point still inside it (a
+!  ray nearly along the cone: the crossing is ill-conditioned), whose next
+!  step its self-check stops (1090). Arguments:
+!  the number of rays (default 10^5), and of stars as spheres (default 0;
+!  then some rays aim at one or start inside it, and every step also
+!  compares the star hit, amrray_ispherehit). Stops with status 1 on any
+!  mismatch.
 !=======================================================================
 program xcheck_rays
   use iso_c_binding
@@ -50,10 +56,11 @@ program xcheck_rays
        import :: c_int, c_double
        real(c_double), value :: x,y,z
      end function xcheck_locate
-     subroutine xcheck_ray_step(pos,dir,cell,dsend,ds,icross,stuck) bind(c)
+     subroutine xcheck_ray_step(pos,dir,cell,dsend,ds,icross,stuck,sphere) &
+          bind(c)
        import :: c_int, c_double
        real(c_double) :: pos(3),dir(3),ds
-       integer(c_int) :: cell,icross,stuck
+       integer(c_int) :: cell,icross,stuck,sphere
        real(c_double), value :: dsend
      end subroutine xcheck_ray_step
   end interface
@@ -63,7 +70,7 @@ program xcheck_rays
   integer, allocatable :: seed(:)
   double precision :: lo(3),hi(3),p(3),u(3),q(3),dsend,ds,es,r,ct,st
   double precision :: b0,t(3),rhi,xu,w(3)
-  integer :: jx,jy,jz
+  integer :: jx,jy,jz,nsph,isph,nsphit
   logical :: spher
   character(len=32) :: arg
   logical :: arrived
@@ -79,6 +86,11 @@ program xcheck_rays
   call amrray_initialize(.true.)
   call engine_export_grid()
   if(amr_coordsystem.ge.100) call engine_export_rays()
+  nsph = 0
+  if(command_argument_count().ge.2) then
+     call get_command_argument(2,arg)
+     read(arg,*) nsph
+  endif
   call random_seed(size=k)
   allocate(seed(k))
   seed = 12345
@@ -88,7 +100,56 @@ program xcheck_rays
   hi = (/amr_grid_xi(amr_grid_nx+1,1),amr_grid_xi(amr_grid_ny+1,2), &
          amr_grid_xi(amr_grid_nz+1,3)/)
   spher = amr_coordsystem.ge.100
-  nbad = 0; nstep = 0; nhang = 0; nstop = 0
+  if(nsph.gt.0) then
+     !
+     ! Stars as spheres: in spherical grids a central one inside r_in, the
+     ! others in, around or outside the grid. Redrawn until they are as
+     ! amrray_install_spheres requires: apart, and in spherical grids not
+     ! around the origin (but the central one), with a mirror above the
+     ! equator (and no central one). The last one is next to the first (not
+     ! central) one, so that some cells have both.
+     !
+     allocate(amrray_spheres_r(nsph),amrray_spheres_pos(3,nsph))
+     amrray_spheres_nr = nsph
+     do k=1,nsph
+        do
+           call random_number(t)
+           if(spher) then
+              b0 = lo(1) + (hi(1)-lo(1))*(1.5d0*t(1)-0.25d0)
+              ct = cos(lo(2) + (hi(2)-lo(2))*t(2))
+              st = sqrt(1-ct*ct)
+              r = lo(3) + (hi(3)-lo(3))*t(3)
+              amrray_spheres_pos(:,k) = b0*(/st*cos(r),st*sin(r),ct/)
+              amrray_spheres_r(k) = 0.15d0*(hi(1)-lo(1))*t(2)
+              if((k.eq.1).and.(.not.amrray_mirror_equator)) then
+                 amrray_spheres_pos(:,k) = 0
+                 amrray_spheres_r(k) = 0.5d0*lo(1)
+              elseif(amrray_spheres_r(k).ge.0.9d0*b0) then
+                 cycle
+              endif
+              if(amrray_mirror_equator.and.(amrray_spheres_pos(3,k).le. &
+                   1.01d0*amrray_spheres_r(k))) cycle
+           else
+              amrray_spheres_pos(:,k) = lo + (hi-lo)*(1.6d0*t-0.3d0)
+              amrray_spheres_r(k) = 0.15d0*maxval(hi-lo)*t(1)
+           endif
+           if((k.eq.nsph).and.(k.ge.3)) then    ! next to the first star
+              jy = merge(2,1,spher.and.(.not.amrray_mirror_equator))
+              amrray_spheres_r(k) = amrray_spheres_r(jy)
+              amrray_spheres_pos(:,k) = amrray_spheres_pos(:,jy) + &
+                   2.2d0*amrray_spheres_r(jy)*t/sqrt(sum(t*t))
+              if(spher.and.(sqrt(sum(amrray_spheres_pos(:,k)**2)).le. &
+                   1.1d0*amrray_spheres_r(k))) cycle
+           endif
+           if(all((/(sqrt(sum((amrray_spheres_pos(:,k)- &
+                amrray_spheres_pos(:,jx))**2)).gt.1.01d0* &
+                (amrray_spheres_r(k)+amrray_spheres_r(jx)),jx=1,k-1)/))) exit
+        enddo
+     enddo
+     call amrray_install_spheres()
+     call engine_export_spheres()
+  endif
+  nbad = 0; nstep = 0; nhang = 0; nstop = 0; nsphit = 0
   do iray=1,nray
      !
      ! Start and direction: 0 random, 1 axis-parallel, 2 diagonal (or, one
@@ -207,6 +268,15 @@ program xcheck_rays
            u = t
         endif
      endif
+     call random_number(r)
+     if((nsph.gt.0).and.(r.lt.0.35d0)) then   ! at a star, or from inside
+        k = 1 + min(int(nsph*r/0.35d0),nsph-1)
+        call random_number(t)
+        t = amrray_spheres_pos(:,k) + amrray_spheres_r(k)*(2.4d0*t-1.2d0)
+        if(r.lt.0.05d0) p = t
+        if(r.ge.0.05d0) u = t - p
+        if(sum(u*u).gt.0.d0) u = u/sqrt(sum(u*u))
+     endif
      if(amrray_mirror_equator) then           ! z >= 0: reflect the ray
         if(p(3).lt.0.d0) then
            p(3) = -p(3)
@@ -221,7 +291,7 @@ program xcheck_rays
         q = p
         w = u
         k = xcheck_locate(p(1),p(2),p(3))
-        call xcheck_ray_step(q,w,k,1d99,es,icross,stuck)
+        call xcheck_ray_step(q,w,k,1d99,es,icross,stuck,isph)
         if(es.gt.0) dsend = es
      endif
      call random_number(r)
@@ -258,7 +328,7 @@ program xcheck_rays
         q = p
         w = u
         k = cell
-        call xcheck_ray_step(q,w,k,dsend,es,icross,stuck)
+        call xcheck_ray_step(q,w,k,dsend,es,icross,stuck,isph)
         if(stuck.ne.0) then
            nhang = nhang + 1
            exit
@@ -284,6 +354,13 @@ program xcheck_rays
               exit
            endif
         endif
+        if(spher.and.(idx.eq.0)) then          ! "outside", but inside?
+           call amr_xyz_to_rthphi(p(1),p(2),p(3),t(1),t(2),t(3))
+           if(all(t.ge.lo).and.all(t.le.hi)) then
+              nstop = nstop + 1
+              exit
+           endif
+        endif
         if(spher) then
            ds = es
            call amrray_find_next_location_spher(dsend,p(1),p(2),p(3),u(1), &
@@ -293,12 +370,14 @@ program xcheck_rays
                 u(2),u(3),idx,idxnext,ds,arrived)
         endif
         nstep = nstep + 1
+        if(amrray_ispherehit.ne.0) nsphit = nsphit + 1
         if((k.ne.idxnext-1).or.(icross.ne.amrray_icross).or. &
-           any(q.ne.p).or.any(w.ne.u).or.((idx.gt.0).and.(es.ne.ds))) then
+           any(q.ne.p).or.any(w.ne.u).or.((idx.gt.0).and.(es.ne.ds)).or. &
+           (isph.ne.amrray_ispherehit)) then
            nbad = nbad + 1
            if(nbad.le.5) write(stdo,*) 'mismatch: ray ',iray,' step ',ns, &
                 ' cell ',idxnext-1,k,' icross ',amrray_icross,icross, &
-                ' ds ',ds,es
+                ' ds ',ds,es,' sphere ',amrray_ispherehit,isph
            exit
         endif
         if(arrived) exit
@@ -307,6 +386,7 @@ program xcheck_rays
      enddo
   enddo
   write(stdo,*) 'rays: ',nray,' steps: ',nstep
+  if(nsph.gt.0) write(stdo,*) 'sphere hits: ',nsphit
   write(stdo,*) 'fortran would hang: ',nhang
   write(stdo,*) 'fortran would stop: ',nstop
   write(stdo,*) 'ray mismatches: ',nbad

@@ -142,7 +142,8 @@ extern "C" void xcheck_ray_step(double pos[3],
     double                             dsend,
     double                            *ds,
     int                               *icross,
-    int                               *stuck) {
+    int                               *stuck,
+    int                               *sphere) {
     radmc::RayState r{
         {pos[0], pos[1], pos[2]},
         {dir[0], dir[1], dir[2]},
@@ -151,17 +152,26 @@ extern "C" void xcheck_ray_step(double pos[3],
     const radmc::Model &m = model();
     radmc::RayStep      s;
     if (m.grid.coord >= 100)
-        s = m.has_tree
-                ? radmc::next_crossing_spher(m.tree, m.spher_faces(), r, dsend)
-                : radmc::next_crossing_spher(m.grid, m.spher_faces(), r, dsend);
+        s = m.has_tree ? radmc::next_crossing_spher(m.tree,
+                             m.spher_faces(),
+                             r,
+                             dsend,
+                             m.spheres())
+                       : radmc::next_crossing_spher(m.grid,
+                             m.spher_faces(),
+                             r,
+                             dsend,
+                             m.spheres());
     else
-        s = m.has_tree ? radmc::next_crossing_cart(m.tree, r, dsend)
-                       : radmc::next_crossing_cart(m.grid, r, dsend);
+        s = m.has_tree
+                ? radmc::next_crossing_cart(m.tree, r, dsend, m.spheres())
+                : radmc::next_crossing_cart(m.grid, r, dsend, m.spheres());
     for (int d = 0; d < 3; ++d) pos[d] = r.pos[d], dir[d] = r.dir[d];
     *cell   = r.cell;
     *ds     = s.ds;
     *icross = s.icross;
     *stuck  = s.nudges > radmc::max_corner_nudges;
+    *sphere = s.sphere;
 }
 
 extern "C" void xcheck_sphere_crossing(const double p[3],

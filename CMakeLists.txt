@@ -119,6 +119,7 @@ set(RADMC_FORTRAN_SOURCES
   src/bridge/export_sources.f90
   src/bridge/export_emission.f90
   src/bridge/export_align.f90
+  src/bridge/export_scat.f90
   src/bridge/export_rays.f90
 )
 
@@ -193,7 +194,8 @@ if(BUILD_TESTING)
   FetchContent_MakeAvailable(Catch2)
   add_executable(unit_tests tests/unit/test_core.cpp tests/unit/test_philox.cpp
                             tests/unit/test_buffer.cpp tests/unit/test_launch.cpp
-                            tests/unit/test_grid.cpp tests/unit/test_field.cpp)
+                            tests/unit/test_grid.cpp tests/unit/test_field.cpp
+                            tests/unit/test_sample.cpp)
   if(RADMC_CUDA)
     set_source_files_properties(tests/unit/test_launch.cpp PROPERTIES
                                 LANGUAGE CUDA)
@@ -201,7 +203,7 @@ if(BUILD_TESTING)
   target_link_libraries(unit_tests PRIVATE radmc_engine Catch2::Catch2WithMain)
   add_test(NAME unit_tests COMMAND unit_tests)
   # Run in a model directory by tests/regression/test_xcheck.py
-  foreach(x grid fields dust sources emission align rays sphere)
+  foreach(x grid fields dust sources emission align rays sphere sample)
     add_executable(xcheck_${x} tests/xcheck/xcheck_${x}.f90
                                tests/xcheck/xcheck.cpp)
     target_include_directories(xcheck_${x} PRIVATE engine/src)

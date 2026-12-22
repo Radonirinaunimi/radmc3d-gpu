@@ -129,6 +129,12 @@ enum {
                                 amr_zdim */
     RADMC_TABLE_RAY_SPHERES, /* stars as spheres (5, amrray_spheres_nr):
                                 radius, x, y, z, outside the grid (0/1) */
+    /* Tabulated scattering, as montecarlo_init leaves it (scattering_mode
+       >= 3), on the Monte Carlo frequencies */
+    RADMC_TABLE_SCAT_MUI,     /* scat_mui_grid(munr) */
+    RADMC_TABLE_SCAT_ZMATRIX, /* zmatrix(munr, nfreq, 6, nspec) */
+    RADMC_TABLE_SCAT_ZCUMUL,  /* zcumul(munr, nfreq, 2, nspec) */
+    RADMC_TABLE_SCAT_KAPPA_S, /* kappa_s(nfreq, nspec) (montecarlo_module) */
     RADMC_NTABLES
 };
 enum {

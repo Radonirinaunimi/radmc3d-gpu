@@ -8,6 +8,7 @@
 #include <radmc/field.hpp>
 #include <radmc/octree.hpp>
 #include <radmc/raytrace.hpp>
+#include <radmc/sample.hpp>
 #include <radmc/table.hpp>
 #include <radmc_engine.h>
 
@@ -50,7 +51,14 @@ struct Model {
     EmissionDb emission() const {
         return {table[RADMC_TABLE_DB_TEMP].view(),
             table[RADMC_TABLE_DB_ENERTEMP].view(),
-            table[RADMC_TABLE_DB_LOGENERTEMP].view()};
+            table[RADMC_TABLE_DB_LOGENERTEMP].view(),
+            table[RADMC_TABLE_DB_CUMULNORM].view()};
+    }
+    ScatTable scat() const {
+        return {table[RADMC_TABLE_SCAT_MUI].view(),
+            table[RADMC_TABLE_SCAT_ZMATRIX].view(),
+            table[RADMC_TABLE_SCAT_ZCUMUL].view(),
+            table[RADMC_TABLE_SCAT_KAPPA_S].view()};
     }
 };
 

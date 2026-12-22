@@ -363,3 +363,42 @@ def test_sphere(radmc3d, tmp_path):
     """The engine's crossing of a ray with a star sphere == Fortran's
     (amrray_find_crossing_with_sphere): distance and hit flag, bitwise."""
     xcheck(radmc3d, tmp_path, "sphere", "sphere mismatches:            0")
+
+
+@pytest.mark.parametrize(
+    "model",
+    [
+        "run_simple_1",
+        "run_simple_1_twodustspec",
+        "run_simple_2_scatmat",
+        "run_spher2d_1",
+    ],
+)
+def test_sample(model, radmc3d, tmp_path):
+    """The engine's sampling primitives == montecarlo_module's on the same
+    random numbers: directions, rotations, Henyey-Greenstein, tabulated
+    phase function (scatmat) and re-emission frequency (two species)."""
+    d = prepare(model, tmp_path / model)
+    xcheck(radmc3d, d, "sample", "sample mismatches:            0")
+
+
+# 1-D plane-parallel and 2-D pencil-parallel grids (coord 10, 20)
+PARALLEL = {
+    "pp1d": (10, [[-1e90, 1e90], [-1e90, 1e90], Z]),
+    "pp2d": (20, [[-1e90, 1e90], Z, Z]),
+}
+
+
+@pytest.mark.parametrize(
+    "name", ["run_simple_1", "run_spher2d_1", *PARALLEL, "cart3d", "spher3dx"]
+)
+def test_sample_pos(name, radmc3d, tmp_path):
+    """Random positions in cells == montecarlo_random_pos_in_cell."""
+    d = tmp_path / name
+    if name in OCTREES:
+        write_octree(d, *OCTREES[name])
+    elif name in PARALLEL:
+        write_grid(d, PARALLEL[name][1], coord=PARALLEL[name][0])
+    else:
+        prepare(name, d)
+    xcheck(radmc3d, d, "sample", "sample mismatches:            0", "pos")

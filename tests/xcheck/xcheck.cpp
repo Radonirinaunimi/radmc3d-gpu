@@ -187,3 +187,60 @@ extern "C" void xcheck_sphere_crossing(const double p[3],
     *ds  = h.ds;
     *hit = h.hit;
 }
+
+// Sampling primitives, on recorded random numbers u: each returns how many
+// it used
+struct Replay {
+    const double *u;
+    int           n = 0;
+    double        uniform() { return u[n++]; }
+};
+
+extern "C" int xcheck_random_dir(const double *u, double d[3]) {
+    Replay r{u};
+    radmc::random_dir(r, d);
+    return r.n;
+}
+
+extern "C" void xcheck_rotate_vec(double v[3], const double d[3]) {
+    radmc::rotate_vec(v, d);
+}
+
+extern "C" int xcheck_random_pos(const double *u, int cell, double x[3]) {
+    const radmc::Model &m = model();
+    double              lo[3], hi[3];
+    if (m.has_tree) m.tree.bounds(node_of(cell), lo, hi);
+    else radmc::RegularNodes{m.grid}.bounds(cell, lo, hi);
+    Replay r{u};
+    radmc::random_pos_in_cell(r, m.grid.coord, lo, hi, x);
+    return r.n;
+}
+
+extern "C" int xcheck_hg_dir(const double *u, double g, double d[3]) {
+    Replay r{u};
+    radmc::hg_random_dir(r, g, d);
+    return r.n;
+}
+
+extern "C" double xcheck_hg_phase(double g, double mu) {
+    return radmc::hg_phasefunc(g, mu);
+}
+
+extern "C" int xcheck_aniso_dir(const double *u, int inu, int s, double d[3]) {
+    Replay r{u};
+    return model().scat().random_dir(r, inu, s, d) ? r.n : -1;
+}
+
+extern "C" double xcheck_aniso_phase(int inu, int s, double mu) {
+    return model().scat().phasefunc(inu, s, mu);
+}
+
+extern "C" int xcheck_pick_freq(const double *u,
+    const double                             *temp,
+    const double                             *enerpart,
+    int                                       interpolate,
+    int                                      *inu) {
+    Replay r{u};
+    *inu = model().emission().pick_freq(r, temp, enerpart, interpolate != 0);
+    return r.n;
+}

@@ -1,5 +1,6 @@
 // The engine's side of the Fortran cross-checks (xcheck_*.f90).
 #include "model.hpp"
+#include <radmc/raytrace.hpp>
 #include <vector>
 
 using radmc::model;
@@ -134,4 +135,25 @@ extern "C" double xcheck_temp_energy(double ener, int s) {
 extern "C" double
 xcheck_temp_coupled(const double *rho, double entotal, double vol) {
     return model().emission().temp_coupled(rho, entotal, vol);
+}
+
+extern "C" void xcheck_ray_step(double pos[3],
+    const double                       dir[3],
+    int                               *cell,
+    double                             dsend,
+    double                            *ds,
+    int                               *icross,
+    int                               *stuck) {
+    radmc::RayState r{
+        {pos[0], pos[1], pos[2]},
+        {dir[0], dir[1], dir[2]},
+        *cell
+    };
+    radmc::RayStep s =
+        radmc::next_crossing_cart_regular(model().grid, r, dsend);
+    for (int d = 0; d < 3; ++d) pos[d] = r.pos[d];
+    *cell   = r.cell;
+    *ds     = s.ds;
+    *icross = s.icross;
+    *stuck  = s.nudges > radmc::max_corner_nudges;
 }

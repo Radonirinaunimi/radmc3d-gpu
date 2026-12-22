@@ -13,6 +13,10 @@
 #     RADMC_OPENMP        ON   Build the OpenMP-parallel version (-fopenmp).
 #     RADMC_BOUNDS_CHECK  OFF  Enable runtime array bounds checking.
 #     RADMC_CUDA          OFF  Build the engine's CUDA backend (CUDA toolkit).
+#     RADMC_CUDA_FMAD     ON   Fuse multiply-adds on the GPU (faster). OFF by
+#                              default with BUILD_TESTING: the GPU then matches
+#                              the CPU bitwise (FMA rounds differently and can
+#                              change the face a ray crosses at a cell corner).
 #     RADMC_USERDEF_FILE  src/userdef_module.f90
 #                              userdef_module.f90 to compile in. Point it to a
 #                              model directory's own file, e.g.
@@ -64,6 +68,11 @@ endif()
 option(RADMC_OPENMP       "Build the OpenMP-parallel version of RADMC-3D" ON)
 option(RADMC_BOUNDS_CHECK "Enable runtime array bounds checking"          OFF)
 option(RADMC_CUDA         "Build the CUDA backend of the engine"          OFF)
+if(BUILD_TESTING)
+  option(RADMC_CUDA_FMAD "Fuse multiply-adds on the GPU" OFF)
+else()
+  option(RADMC_CUDA_FMAD "Fuse multiply-adds on the GPU" ON)
+endif()
 set(RADMC_USERDEF_FILE "${PROJECT_SOURCE_DIR}/src/userdef_module.f90" CACHE FILEPATH
     "userdef_module.f90 to compile into radmc3d (model-specific user hooks)")
 
@@ -153,7 +162,8 @@ if(RADMC_CUDA)
   target_compile_definitions(radmc_engine PUBLIC RADMC_CUDA)
   target_compile_features(radmc_engine PUBLIC cuda_std_20)
   target_compile_options(radmc_engine PUBLIC
-    $<$<COMPILE_LANGUAGE:CUDA>:--extended-lambda>)
+    $<$<COMPILE_LANGUAGE:CUDA>:--extended-lambda>
+    $<$<AND:$<COMPILE_LANGUAGE:CUDA>,$<NOT:$<BOOL:${RADMC_CUDA_FMAD}>>>:--fmad=false>)
 endif()
 # OpenMP for the engine's host loops. Apple Clang has none: they run serially.
 if(RADMC_OPENMP)
@@ -182,7 +192,7 @@ if(BUILD_TESTING)
   target_link_libraries(unit_tests PRIVATE radmc_engine Catch2::Catch2WithMain)
   add_test(NAME unit_tests COMMAND unit_tests)
   # Run in a model directory by tests/regression/test_xcheck.py
-  foreach(x grid fields dust sources emission align)
+  foreach(x grid fields dust sources emission align rays)
     add_executable(xcheck_${x} tests/xcheck/xcheck_${x}.f90
                                tests/xcheck/xcheck.cpp)
     target_include_directories(xcheck_${x} PRIVATE engine/src)
@@ -214,5 +224,6 @@ message(STATUS "  Build type          : ${CMAKE_BUILD_TYPE}")
 message(STATUS "  RADMC_OPENMP        : ${RADMC_OPENMP}")
 message(STATUS "  RADMC_BOUNDS_CHECK  : ${RADMC_BOUNDS_CHECK}")
 message(STATUS "  RADMC_CUDA          : ${RADMC_CUDA} ${CMAKE_CUDA_ARCHITECTURES}")
+message(STATUS "  RADMC_CUDA_FMAD     : ${RADMC_CUDA_FMAD}")
 message(STATUS "  Engine host OpenMP  : ${OpenMP_CXX_FOUND}")
 message(STATUS "  RADMC_USERDEF_FILE  : ${_radmc_userdef}")

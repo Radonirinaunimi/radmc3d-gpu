@@ -42,6 +42,25 @@ LAYERS = {
     ),
 }
 
+# Regular Cartesian grids (Fortran wants cubic cells): 0 as an interface,
+# 2-D and 1-D
+Z = [0.37 * i for i in range(-2, 3)]
+CART = {
+    "zero": [Z, Z, Z[:3]],
+    "cart2d": [X, X[1:], X[:2]],
+    "cart1d": [X] + [X[:2]] * 2,
+}
+
+
+def write_grid(d, xi, coord=0):
+    """amr_grid.inp of a regular grid with interfaces xi."""
+    lines = [1, 0, coord, 0, " ".join(str(int(len(x) > 2)) for x in xi)]
+    lines += [" ".join(str(len(x) - 1) for x in xi)]
+    lines += [" ".join(map(repr, map(float, x))) for x in xi]
+    d.mkdir()
+    (d / "amr_grid.inp").write_text("\n".join(map(str, lines)) + "\n")
+    return d
+
 
 def write_octree(d, coord, xi, layers=None, levels=3, p=0.4, seed=1):
     """amr_grid.inp on the base grid with interfaces xi: the given layers,
@@ -238,3 +257,13 @@ def test_align(radmc3d, tmp_path):
     (d / "dust_temperature.dat").write_text(f"1\n{n}\n1\n" + "50.\n" * n)
     out = xcheck(radmc3d, d, "align", "align mismatches:            0")
     assert "mu:           20  freq:            4" in out, out
+
+
+@pytest.mark.fortran
+@pytest.mark.parametrize("name", ["run_simple_1", *CART])
+def test_rays(name, radmc3d, tmp_path):
+    """The engine's ray stepping on regular Cartesian grids == Fortran's:
+    the next cell, face crossed, position and distance of every step."""
+    d = tmp_path / name
+    d = write_grid(d, CART[name]) if name in CART else prepare(name, d)
+    xcheck(radmc3d, d, "rays", "ray mismatches:            0")

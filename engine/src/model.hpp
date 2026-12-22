@@ -6,6 +6,7 @@
 #include <radmc/dust.hpp>
 #include <radmc/field.hpp>
 #include <radmc/octree.hpp>
+#include <radmc/table.hpp>
 #include <radmc_engine.h>
 
 namespace radmc {
@@ -23,6 +24,9 @@ struct Model {
     Buffer<double> freq, kabs, ksca, g, ofreq, okabs, oksca, og;
     Buffer<int>    own0, nown;
     DustOpacity    dust{};
+    // Tables, by RADMC_TABLE_* and RADMC_ITABLE_*
+    Table<double>  table[RADMC_NTABLES];
+    Table<int>     itable[RADMC_NITABLES];
 };
 
 Model &model();

@@ -147,6 +147,37 @@ extern "C" int radmc_engine_set_dust_opacity(int nspec,
     } catch (const std::exception &) { return 1; }
 }
 
+namespace {
+
+template <class T>
+int set_table(radmc::Table<T> *t,
+    int                        nt,
+    int                        id,
+    const T                   *a,
+    long long                  n0,
+    long long                  n1) {
+    if (id < 0 || id >= nt || n0 < 0 || n1 < 0 || (n0 * n1 && !a)) return 1;
+    try {
+        t[id].data = radmc::Buffer<T>(n0 * n1);
+        if (n0 * n1) std::memcpy(t[id].data.data(), a, n0 * n1 * sizeof(T));
+        t[id].n0 = n0;
+        t[id].n1 = n1;
+        return 0;
+    } catch (const std::exception &) { return 1; }
+}
+
+} // namespace
+
+extern "C" int
+radmc_engine_set_table(int id, const double *a, long long n0, long long n1) {
+    return set_table(radmc::model().table, RADMC_NTABLES, id, a, n0, n1);
+}
+
+extern "C" int
+radmc_engine_set_itable(int id, const int *a, long long n0, long long n1) {
+    return set_table(radmc::model().itable, RADMC_NITABLES, id, a, n0, n1);
+}
+
 extern "C" int radmc_engine_init(int abi, int backend, char *msg, int len) {
     int         status = 1;
     std::string text;

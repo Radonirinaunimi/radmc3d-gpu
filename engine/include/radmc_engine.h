@@ -73,6 +73,45 @@ int radmc_engine_set_dust_opacity(int nspec,
     const double                     *oksca,
     const double                     *og);
 
+/* Tables, Fortran arrays a(n0, n1) with any further dimensions folded into
+   n1. Sources, as montecarlo_compute_total_luminosities leaves them: */
+enum {
+    RADMC_TABLE_SOURCE_TOTALS = 0,  /* starlumtot, extlumtot, heatsourcelumtot,
+                                       stellarsrclumtot, mc_bc_lumall */
+    RADMC_TABLE_CONTSPH,            /* grid_contsph_x, _y, _z, _r */
+    RADMC_TABLE_STAR_POS,           /* star_pos(3, nstars) */
+    RADMC_TABLE_STAR_R,             /* star_r(nstars) */
+    RADMC_TABLE_STAR_LUM,           /* star_lum(nstars) */
+    RADMC_TABLE_STAR_FRACLUM,       /* star_fraclum(nstars) */
+    RADMC_TABLE_STAR_LUMCUM,        /* star_lumcum(nstars + 1) */
+    RADMC_TABLE_STAR_SPEC_CUM,      /* star_spec_cum(nfreq + 1, nstars) */
+    RADMC_TABLE_ILLUM_COSTHETA,     /* illum_costheta(nillum) */
+    RADMC_TABLE_ILLUM_PHI,          /* illum_phi(nillum) */
+    RADMC_TABLE_ILLUM_FLUXTOT,      /* illum_fluxtot(nillum) */
+    RADMC_TABLE_ILLUM_FLUXTOT_CUM,  /* illum_fluxtot_cum(nillum + 1) */
+    RADMC_TABLE_ILLUM_SPEC_CUM,     /* illum_flux_unprojected_cum(nfreq + 1,
+                                       nillum) */
+    RADMC_TABLE_EXTLUM_CUM,         /* extlum_intens_cum(nfreq + 1) */
+    RADMC_TABLE_HEATSOURCE_CUM,     /* heatsource_cum(ncells + 1) */
+    RADMC_TABLE_STELLARSRC_LUMCUM,  /* stellarsrc_lumcum(ncells + 1) */
+    RADMC_TABLE_STELLARSRC_DENS,    /* stellarsrc_dens(ntempl, ncells) */
+    RADMC_TABLE_STELLARSRC_TEMPLUM, /* stellarsrc_templateslum(ntempl) */
+    RADMC_TABLE_STELLARSRC_SPECCUM, /* stellarsrc_speccum(nfreq + 1, ntempl) */
+    RADMC_TABLE_BC_LUMCUM,          /* mc_bc_lumcum(7) */
+    RADMC_TABLE_BC_CUMSPEC,         /* mc_bc_cumspec(nfreq + 1, 2, 3) */
+    RADMC_NTABLES
+};
+enum {
+    RADMC_ITABLE_CELLINDEX = 0, /* cellindex(ncells): icell -> cell index */
+    RADMC_ITABLE_STAR_CELL,     /* star_cellindex(nstars) */
+    RADMC_ITABLE_STAR_SPHERE,   /* star_sphere (0/1) */
+    RADMC_NITABLES
+};
+
+/* Copies table id; n0 = n1 = 0 removes it. Returns 0 on success. */
+int radmc_engine_set_table(int id, const double *a, long long n0, long long n1);
+int radmc_engine_set_itable(int id, const int *a, long long n0, long long n1);
+
 #ifdef __cplusplus
 }
 #endif

@@ -112,3 +112,17 @@ extern "C" int xcheck_uploads(int f) {
 extern "C" double xcheck_kappa(double nu, int s, int abs, int sca, int g) {
     return model().dust.kappa(nu, s, abs, sca, g);
 }
+
+extern "C" double xcheck_table(int id, long long i, long long j) {
+    return model().table[id].view()(i, j);
+}
+
+extern "C" int xcheck_itable(int id, long long i) {
+    return model().itable[id].view()(i);
+}
+
+// n0 (dim 0) or n1 (dim 1) of table id, an integer table if is_int
+extern "C" long long xcheck_table_size(int id, int is_int, int dim) {
+    if (is_int) return dim ? model().itable[id].n1 : model().itable[id].n0;
+    return dim ? model().table[id].n1 : model().table[id].n0;
+}

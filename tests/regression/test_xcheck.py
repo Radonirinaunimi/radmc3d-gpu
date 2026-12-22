@@ -147,3 +147,65 @@ def test_dust(model, radmc3d, tmp_path):
     """The engine's opacities == find_dust_kappa_interpol (abs, scat, g)."""
     d = prepare(model, tmp_path / model)
     xcheck(radmc3d, d, "dust", "kappa mismatches:            0")
+
+
+def add_sources(d, thermbc):
+    """Adds every kind of source to the model in d: an external source,
+    an internal heat source, two stellar-source templates (a blackbody
+    and a spectrum), stars as spheres and, if thermbc, two thermal
+    boundaries."""
+    lam = (d / "wavelength_micron.inp").read_text().split()[1:]
+    ncells = int((d / "dust_density.inp").read_text().split()[1])
+
+    def write(name, *parts):
+        (d / name).write_text("\n".join(map(str, parts)) + "\n")
+
+    spec = [1e-20 * (1 + i % 5) for i in range(len(lam))]
+    write("external_source.inp", 2, len(lam), *lam, *spec)
+    write(
+        "heatsource.inp",
+        1,
+        ncells,
+        *[1e-12 * (1 + i % 7) for i in range(ncells)],
+    )
+    write(
+        "stellarsrc_templates.inp",
+        2,
+        2,
+        len(lam),
+        *lam,
+        -5000,
+        7e10,
+        2e33,
+        *spec,
+    )
+    dens = [1e-30 * (1 + i % 3) for i in range(ncells)]
+    write("stellarsrc_density.inp", 1, ncells, 2, *dens, *dens[::-1])
+    with open(d / "radmc3d.inp", "a") as f:
+        f.write("istar_sphere = 1\n")
+        if thermbc:
+            f.write("thermal_boundary_xl = 50.\nthermal_boundary_zr = 80.\n")
+
+
+@pytest.mark.fortran
+@pytest.mark.parametrize(
+    "model, extra",
+    [
+        ("run_simple_1", False),
+        ("run_simple_1", True),
+        ("run_simple_1_thermbc", False),
+        ("run_spher2d_1", False),
+        ("run_spher2d_1", True),
+        ("run_simple_1_layers", False),
+    ],
+)
+def test_sources(model, extra, radmc3d, tmp_path):
+    """The engine's source tables and totals == Fortran's, after
+    montecarlo_compute_total_luminosities; with extra, all source kinds
+    (thermal boundaries only in Cartesian grids)."""
+    d = prepare(model, tmp_path / model)
+    if extra:
+        add_sources(d, thermbc="spher" not in model)
+    out = xcheck(radmc3d, d, "sources", "table mismatches:            0")
+    if extra:
+        assert "extlum:            1  heatsource:            1" in out, out

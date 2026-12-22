@@ -12,7 +12,7 @@ module engine_bridge
   implicit none
   private
   public :: compute_backend, engine_parse_namelist, engine_start, &
-            engine_export_grid
+            engine_export_grid, engine_put_table, engine_put_itable
   !
   ! 0 = fortran, otherwise RADMC_BACKEND_CPU (1) or RADMC_BACKEND_CUDA (2)
   !
@@ -39,6 +39,18 @@ module engine_bridge
        integer(c_int) :: active(3), child0(*), cell(*), level(*), ixyzf(*)
        integer(c_int) :: nbr(*)
      end function radmc_engine_set_octree
+     integer(c_int) function radmc_engine_set_table(id,a,n0,n1) bind(c)
+       import :: c_int, c_long_long, c_double
+       integer(c_int), value :: id
+       real(c_double) :: a(*)
+       integer(c_long_long), value :: n0, n1
+     end function radmc_engine_set_table
+     integer(c_int) function radmc_engine_set_itable(id,a,n0,n1) bind(c)
+       import :: c_int, c_long_long
+       integer(c_int), value :: id
+       integer(c_int) :: a(*)
+       integer(c_long_long), value :: n0, n1
+     end function radmc_engine_set_itable
   end interface
   !
 contains
@@ -170,5 +182,32 @@ contains
     enddo
   end subroutine number
 end subroutine export_octree
+
+!-----------------------------------------------------------------------
+!  Copy the array a(n0,n1) into engine table id (RADMC_TABLE_* or, for
+!  integers, RADMC_ITABLE_*); n0 = n1 = 0 removes it.
+!-----------------------------------------------------------------------
+subroutine engine_put_table(id,a,n0,n1)
+  implicit none
+  integer :: id,n0,n1
+  double precision :: a(*)
+  if(radmc_engine_set_table(id,a,int(n0,c_long_long), &
+       int(n1,c_long_long)).ne.0) call put_failed(id)
+end subroutine engine_put_table
+
+subroutine engine_put_itable(id,a,n0,n1)
+  implicit none
+  integer :: id,n0,n1
+  integer :: a(*)
+  if(radmc_engine_set_itable(id,a,int(n0,c_long_long), &
+       int(n1,c_long_long)).ne.0) call put_failed(id)
+end subroutine engine_put_itable
+
+subroutine put_failed(id)
+  implicit none
+  integer :: id
+  write(stdo,*) 'ERROR: compute_backend: could not copy table ',id
+  stop
+end subroutine put_failed
 
 end module engine_bridge

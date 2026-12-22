@@ -13,14 +13,17 @@
 
 #ifdef RADMC_CUDA
 #include <cuda_runtime.h>
-// Throws std::runtime_error if a CUDA runtime call fails.
+// Throws std::runtime_error if a CUDA runtime call fails. It also resets
+// CUDA's last error, so that a later cudaGetLastError() does not report it.
 #define RADMC_CUDA_CHECK(call)                                                 \
     do {                                                                       \
         cudaError_t e_ = (call);                                               \
-        if (e_ != cudaSuccess)                                                 \
+        if (e_ != cudaSuccess) {                                               \
+            cudaGetLastError();                                                \
             throw std::runtime_error(std::string(#call) + ": " +               \
                                      cudaGetErrorString(e_) + " at " +         \
                                      __FILE__ ":" + std::to_string(__LINE__)); \
+        }                                                                      \
     } while (0)
 #endif
 

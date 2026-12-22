@@ -1,9 +1,9 @@
 // Ray stepping from cell to cell: amrray_find_next_location_cart
-// (amrray_module), for regular Cartesian grids so far. Stars as spheres are
-// added later.
+// (amrray_module), for Cartesian regular grids and oct-trees. Stars as
+// spheres are added later.
 #pragma once
 
-#include <radmc/grid.hpp>
+#include <radmc/octree.hpp>
 
 namespace radmc {
 
@@ -28,11 +28,55 @@ struct RayStep {
 // cell width instead.
 inline constexpr int max_corner_nudges = 16;
 
+// What the stepper needs of a grid, in nodes: a regular grid's nodes are
+// its cells; an oct-tree's are its tree nodes (base cell i is node i).
+struct RegularNodes {
+    RegularGrid   g;
+    RADMC_HD int  node(int cell) const { return cell; }
+    RADMC_HD int  cell(int k) const { return k; }
+    RADMC_HD void index(int k, int i[3]) const {
+        i[0] = k % g.n[0], i[1] = k / g.n[0] % g.n[1],
+        i[2] = k / (g.n[0] * g.n[1]);
+    }
+    RADMC_HD void bounds(int k, double lo[3], double hi[3]) const {
+        int i[3];
+        index(k, i);
+        for (int d = 0; d < 3; ++d)
+            lo[d] = g.xi[d][i[d]], hi[d] = g.xi[d][i[d] + 1];
+    }
+    RADMC_HD int neighbour(int k, int d, bool up) const {
+        int i[3];
+        index(k, i);
+        i[d] += up ? 1 : -1;
+        return i[d] < 0 || i[d] >= g.n[d]
+                   ? -1
+                   : i[0] + g.n[0] * (i[1] + g.n[1] * i[2]);
+    }
+    RADMC_HD int enter(int k, int, bool, double *) const { return k; }
+};
+
+struct TreeNodes {
+    Octree        t;
+    RADMC_HD int  node(int cell) const { return t.node[cell]; }
+    RADMC_HD int  cell(int k) const { return t.cell[k]; }
+    RADMC_HD void bounds(int k, double lo[3], double hi[3]) const {
+        t.bounds(k, lo, hi);
+    }
+    RADMC_HD int neighbour(int k, int d, bool up) const {
+        return t.nbr[6 * k + 2 * d + up];
+    }
+    RADMC_HD int enter(int k, int d, bool up, double p[3]) const {
+        return t.enter(k, d, up, p);
+    }
+};
+
 // Moves the ray to the next cell face, but at most dsend: one call of
 // amrray_find_next_location_cart, with the same arithmetic.
-RADMC_HD RayStep     next_crossing_cart_regular(const RegularGrid &g,
-    RayState                                                  &r,
-    double                                                     dsend) {
+template <class Nodes>
+RADMC_HD RayStep next_crossing_cart(const Nodes &m,
+    const RegularGrid                           &g,
+    RayState                                    &r,
+    double                                       dsend) {
     double       *p = r.pos;
     const double *u = r.dir;
     if (r.cell < 0) { // outside: enter through the first face it hits
@@ -69,26 +113,22 @@ RADMC_HD RayStep     next_crossing_cart_regular(const RegularGrid &g,
                                                 : i[e];
                     }
                 }
-                r.cell = i[0] + g.n[0] * (i[1] + g.n[1] * i[2]);
+                const int k = i[0] + g.n[0] * (i[1] + g.n[1] * i[2]);
+                r.cell      = m.cell(m.enter(k, d, up, p));
                 return {fact, -(2 * d + 1 + up), 0};
             }
         }
         return {0, 0, 0}; // misses the grid
     }
-    int    i[3] = {r.cell % g.n[0],
-        r.cell / g.n[0] % g.n[1],
-        r.cell / (g.n[0] * g.n[1])};
-    double ds[3];
-    int    side[3];
-    int    nudges = 0;
+    const int k = m.node(r.cell);
+    double    lo[3], hi[3], ds[3];
+    m.bounds(k, lo, hi);
+    int nudges = 0;
     for (;; ++nudges) {
-        for (int d = 0; d < 3; ++d) {
-            const double lo = g.xi[d][i[d]], hi = g.xi[d][i[d] + 1];
-            side[d] = u[d] > 0;
-            ds[d]   = u[d] > 0   ? (hi - p[d]) / u[d]
-                      : u[d] < 0 ? (lo - p[d]) / u[d]
-                                 : 1e99;
-        }
+        for (int d = 0; d < 3; ++d)
+            ds[d] = u[d] > 0   ? (hi[d] - p[d]) / u[d]
+                    : u[d] < 0 ? (lo[d] - p[d]) / u[d]
+                               : 1e99;
         const double tiny = 1e-14;
         int          d    = -1;
         double       eps;
@@ -99,25 +139,43 @@ RADMC_HD RayStep     next_crossing_cart_regular(const RegularGrid &g,
         else if (ds[1] == ds[2] && ds[1] != 1e99 && ds[0] >= ds[1])
             d = 1, eps = 2.55931e-95;
         if (d < 0) break;
-        const double lo = g.xi[d][i[d]], hi = g.xi[d][i[d] + 1];
         const double h = nudges < max_corner_nudges
                              ? tiny * (std::fabs(p[d]) + eps)
-                             : tiny * (hi - lo);
-        p[d] = p[d] < 0.5 * (lo + hi) ? p[d] + h : p[d] - h; // amr_finegrid_xc
+                             : tiny * (hi[d] - lo[d]);
+        p[d] = p[d] < 0.5 * (lo[d] + hi[d]) ? p[d] + h
+                                            : p[d] - h; // amr_finegrid_xc
     }
-    int d = ds[0] < ds[1] ? (ds[0] < ds[2] ? 0 : 2) : (ds[1] < ds[2] ? 1 : 2);
-    double s = ds[d];
+    const int d =
+        ds[0] < ds[1] ? (ds[0] < ds[2] ? 0 : 2) : (ds[1] < ds[2] ? 1 : 2);
+    const double s = ds[d];
     if (s > dsend) { // stops inside the cell
         for (int e = 0; e < 3; ++e) p[e] = p[e] + dsend * u[e];
         return {dsend, 0, nudges};
     }
+    const bool up = u[d] > 0;
     for (int e = 0; e < 3; ++e)
-        p[e] = e == d ? g.xi[e][i[e] + side[e]] : p[e] + s * u[e];
-    i[d]   += side[d] ? 1 : -1;
-    r.cell  = i[d] < 0 || i[d] >= g.n[d]
-                  ? -1
-                  : i[0] + g.n[0] * (i[1] + g.n[1] * i[2]);
-    return {s, 2 * d + 1 + side[d], nudges};
+        p[e] = e == d ? (up ? hi[e] : lo[e]) : p[e] + s * u[e];
+    const int next = m.neighbour(k, d, up);
+    if (next < 0) {
+        r.cell = -1;
+        return {s, 2 * d + 1 + up, nudges};
+    }
+    const int leaf =
+        m.enter(next, d, !up, p); // a finer cell: Fortran's icross < 0
+    r.cell = m.cell(leaf);
+    return {s, leaf == next ? 2 * d + 1 + up : -(2 * d + 2 - up), nudges};
+}
+
+RADMC_HD RayStep next_crossing_cart(const RegularGrid &g,
+    RayState                                          &r,
+    double                                             dsend) {
+    return next_crossing_cart(RegularNodes{g}, g, r, dsend);
+}
+
+RADMC_HD RayStep next_crossing_cart(const Octree &t,
+    RayState                                     &r,
+    double                                        dsend) {
+    return next_crossing_cart(TreeNodes{t}, t.base, r, dsend);
 }
 
 } // namespace radmc

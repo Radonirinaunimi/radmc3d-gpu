@@ -149,8 +149,9 @@ extern "C" void xcheck_ray_step(double pos[3],
         {dir[0], dir[1], dir[2]},
         *cell
     };
-    radmc::RayStep s =
-        radmc::next_crossing_cart_regular(model().grid, r, dsend);
+    radmc::RayStep s = model().has_tree
+                           ? radmc::next_crossing_cart(model().tree, r, dsend)
+                           : radmc::next_crossing_cart(model().grid, r, dsend);
     for (int d = 0; d < 3; ++d) pos[d] = r.pos[d];
     *cell   = r.cell;
     *ds     = s.ds;

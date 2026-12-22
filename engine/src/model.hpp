@@ -16,7 +16,7 @@ struct Model {
     Buffer<double> xi[3]; // owns the interfaces that grid points to
     RegularGrid    grid{};
     // Oct-tree, if the grid has one (tree.base == grid)
-    Buffer<int>    child0, cell, level, ixyzf, nbr;
+    Buffer<int>    child0, cell, level, ixyzf, nbr, node;
     Octree         tree{};
     bool           has_tree = false;
     // Cell fields, by RADMC_FIELD_*

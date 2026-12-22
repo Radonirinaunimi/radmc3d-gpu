@@ -18,10 +18,13 @@ MODELS = [
 # Odd numbers, so that halving them rounds (bounds are compared bitwise).
 PI = math.pi
 X = [-0.11 + 0.37 * i for i in range(5)]
+Y = [-0.555, -0.185, 0.185, 0.555]
 R = [1.3, 2.9, 5.1, 7.7]
 OCTREES = {
     "cart3d": (0, [X[:4], X, X[:3]]),
     "cart2d": (0, [X[:4], X, X[:2]]),
+    # cell centres at exactly 0 (Fortran's tie offsets matter there)
+    "cart0": (0, [Y, Y, Y[:3]]),
     # mirror symmetry (theta up to pi/2) and cyclic phi
     "spher3d": (100, [R, [0, 0.3, PI / 2], [0, 2.1, 2 * PI]]),
     "spher2d": (100, [R, [0, 0.7, PI / 2, 2.6, PI], [0, 2 * PI]]),
@@ -47,8 +50,8 @@ LAYERS = {
 Z = [0.37 * i for i in range(-2, 3)]
 CART = {
     "zero": [Z, Z, Z[:3]],
-    "cart2d": [X, X[1:], X[:2]],
-    "cart1d": [X] + [X[:2]] * 2,
+    "regular2d": [X, X[1:], X[:2]],
+    "regular1d": [X] + [X[:2]] * 2,
 }
 
 
@@ -266,4 +269,21 @@ def test_rays(name, radmc3d, tmp_path):
     the next cell, face crossed, position and distance of every step."""
     d = tmp_path / name
     d = write_grid(d, CART[name]) if name in CART else prepare(name, d)
+    xcheck(radmc3d, d, "rays", "ray mismatches:            0")
+
+
+@pytest.mark.fortran
+@pytest.mark.amr
+@pytest.mark.parametrize(
+    "name", ["cart3d", "cart2d", "cart0", "layers", "run_simple_1_layers"]
+)
+def test_rays_tree(name, radmc3d, tmp_path):
+    """As test_rays, on Cartesian oct-trees and layered grids."""
+    d = tmp_path / name
+    if name in OCTREES:
+        write_octree(d, *OCTREES[name])
+    elif name == "layers":
+        write_octree(d, *LAYERS["cart3d"])
+    else:
+        prepare(name, d)
     xcheck(radmc3d, d, "rays", "ray mismatches:            0")

@@ -89,6 +89,12 @@ extern "C" int radmc_engine_set_octree(int nnodes,
         m.tree.level  = copy(m.level, level, nnodes);
         m.tree.ixyzf  = copy(m.ixyzf, ixyzf, 3 * nnodes);
         m.tree.nbr    = copy(m.nbr, nbr, 6 * nnodes);
+        int ncells    = 0;
+        for (int k = 0; k < nnodes; ++k) ncells += cell[k] >= 0;
+        m.node = radmc::Buffer<int>(ncells);
+        for (int k = 0; k < nnodes; ++k)
+            if (cell[k] >= 0) m.node.data()[cell[k]] = k;
+        m.tree.node = m.node.data();
         for (int d = 0; d < 3; ++d) m.tree.active[d] = active[d] != 0;
         m.has_tree = true;
         return 0;

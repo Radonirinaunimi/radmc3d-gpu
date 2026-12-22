@@ -583,7 +583,7 @@ Python routines delivered with the code (see Chapter
 :ref:`chap-python-analysis-tools` and Section :ref:`sec-install-pythonscripts`).
 
 There is a file ``Makefile`` in the directory. This is here only meant to make
-it easy to clean the directory. Type ``make cleanmodel`` to clean all the output
+it easy to clean the directory (it is not used for compiling). Type ``make cleanmodel`` to clean all the output
 from the radmc3d code. Type ``make cleanall`` to clean the directory back to
 basics.
 
@@ -594,9 +594,9 @@ Let us now do for instance model ``run_simple_1_userdef/``::
 This is the same model as above, but now the grid and the dust density are set
 up *inside* ``radmc3d``, using the file ``userdef_module.f90`` which is
 present in this directory.  See Chapter :ref:`chap-internal-setup` for details
-and follow the directions in the ``README`` file. In short: first edit the
-variable ``SRC`` in the ``Makefile`` to point to the ``src/`` directory. Then
-type ``make``. Then type ``python problem_setup.py`` on the shell command line
+and follow the directions in the ``README`` file. In short: first build a
+local ``radmc3d`` with this ``userdef_module.f90`` compiled in (see Section
+:ref:`sec-special-purpose-compile`). Then type ``python problem_setup.py`` on the shell command line
 (which now only sets up the frequency grid, the star and the ``radmc3d.inp``
 file and some small stuff). Now you can run the model.
 

@@ -9,87 +9,72 @@ written in Fortran-90. The executable is ``radmc3d``. Here
 we explain how to compile the fortran-90 source codes and create 
 the executable ``radmc3d``.
 
-.. _sec-makeing:
+.. _sec-compiling:
 
-Compiling the code with 'make'
-==============================
+Compiling the code with CMake
+=============================
 
-To compile the code, enter the ``src/`` directory in your shell. You now
-*may* need to edit the ``Makefile`` in this directory using your favorite
-text editor and replace the line ::
+RADMC-3D is built with CMake (version 3.24 or newer). Go to the top directory
+of the RADMC-3D package (the one that contains ``src/`` and
+``CMakeLists.txt``) and type::
 
-  FF = gfortran -fopenmp
+  cmake -S . -B build
+  cmake --build build -j
 
-with a line specifying your own compiler (and possibly OpenMP directive,
-if available). If, of course, you use gfortran,
-you can keep this line. But if you use, e.g., ifort, then replace the above
-line by ::
+The first command configures the build in a new directory ``build/``; the
+second compiles the code. If all goes well, you have now created a file
+called ``radmc3d`` in the ``build/`` directory. By default the code is
+optimized (``-O2``) and compiled with OpenMP (see
+Section :ref:`sec-omp-mc`). CMake finds your Fortran compiler by itself. To
+use a different one, give it when configuring, e.g.::
 
-  FF = ifort -openmp
+  FC=ifx cmake -S . -B build
 
-(note the slightly different OpenMP directive here, too). 
-If you save this file, and you are back in the shell, you can compile the
-radmc3d code by typing ::
+You can change the build with options given at configure time as
+``-D<option>=<value>``:
 
-  make
+* ``-DRADMC_OPENMP=OFF`` compiles the code in serial mode, e.g. if, for
+  whatever reason, the OpenMP compilation does not work.
+* ``-DRADMC_BOUNDS_CHECK=ON`` switches on checking of array bounds at
+  runtime, useful for hunting bugs (together with
+  ``-DCMAKE_BUILD_TYPE=Debug``).
+* ``-DRADMC_USERDEF_FILE=...`` compiles in your own ``userdef_module.f90``
+  (see Section :ref:`sec-special-purpose-compile`).
 
-in the shell. If all goes well, you have now created a file called ``radmc3d``
-in the ``src/`` directory.
-
-If, for whatever reason, the OpenMP compilation does not work, you can also
-compile the code in serial mode. Simply remove the ``-fopenmp`` directive.
+If you have the ``ninja`` build tool, add ``-G Ninja`` to the first command
+for faster builds. To start again from scratch, simply remove the ``build/``
+directory.
 
 
-The install.perl script
-=======================
+Installing the code
+===================
 
-If instead of typing just ``make`` you type ::
+To be able to use ``radmc3d`` conveniently in any directory, type (after
+compiling)::
 
-  make install
+  cmake --install build --prefix ~
 
-(or you first type ``make`` and then ``make install``, it is the same), then in
-addition to creating the executable, it also automatically executes a perl
-script called ``install.perl`` (located also in the ``src/`` directory).  This
-PERL script installs the code in such a way that it can be conveniently used in
-any directory. What it does is:
+This copies the executable ``radmc3d`` into the ``bin/`` directory in your
+home directory (i.e. ``$HOME/bin/``), and creates that directory if it does
+not exist. It also copies the Python files of the ``python/radmc3d_tools/``
+directory of the distribution into ``$HOME/bin/python/radmc3d_tools/``. This
+is useful to allow you to make a ``PYTHONPATH`` entry so that Python finds
+these scripts automatically (see Section :ref:`sec-install-pythonscripts`).
 
-* It checks if a ``bin/`` directory is present in your home
-  directory (i.e. a ``$HOME/bin/`` directory). If not, it asks if
-  you want it to automatically make one.
-* It checks if the ``$HOME/bin/`` directory is in the *path* of
-  the currently used shell. This is important to allow the computer to look
-  for the program ``radmc3d`` in the ``$HOME/bin/`` directory. If you
-  use a bash shell, then you can add the following line to your
-  ``$HOME/.bashrc``::
-    
-    export PATH=/myhomedirectory/bin:$PATH
-    
-* It creates a file ``radmc3d`` in this ``$HOME/bin/``
-  directory with the correct executable permissions. This file is merely a
-  dummy executable, that simply redirects everything to the true ``radmc3d``
-  executable located in your current ``src/``
-  directory. When you now open a new shell, the path contains the
-  ``$HOME/bin/`` directory, and the command ``radmc3d`` is
-  recognized. You can also type ``source $HOME/.bashrc`` followed
-  by ``rehash``. This also makes sure that your shell recognizes the
-  ``radmc3d`` command.
-* It checks if a ``python/`` subdirectory exists in the above
-  mentioned ``bin/`` directory, i.e.\ a ``$HOME/bin/python/``
-  directory. If not, it asks if you want it to automatically create one.
-* If yes, then it will copy all the files ending with ``.py`` in
-  the ``python/radmc3d_tools/`` directory of the distribution to that
-  ``$HOME/bin/python/radmc3d_tools/`` directory. This is useful to
-  allow you to make an ``PYTHONPATH`` entry to allow python to find
-  these python scripts automatically.
+Since the executable is *copied*, you must type this command again each time
+you have recompiled the code, otherwise the old version in ``$HOME/bin/``
+stays in use.
 
-Note that this perl script installs the code only for the user that installs
-it. A system-wide installation is not useful, because the code package is not
-very big and it should remain in the control of the user which version of the
-code he/she uses for each particular problem.
+The ``$HOME/bin/`` directory must be in the *path* of your shell, to allow
+the computer to find the program ``radmc3d`` there. If you use a bash shell,
+you can add the following line to your ``$HOME/.bashrc``::
 
-If all went well, then the ``perl.install`` script described here is
-called automatically once you type ``make install`` following the
-procedure in Section :ref:`sec-makeing`.
+  export PATH=$HOME/bin:$PATH
+
+Note that this installs the code only for the user that installs it. A
+system-wide installation is not useful, because the code package is not very
+big and it should remain in the control of the user which version of the code
+he/she uses for each particular problem.
 
 Before the installation is recognized by your shell, you must now either
 type ``rehash`` in the shell or simply open a new shell. 
@@ -136,8 +121,7 @@ proposed procedure to do problem hunting:
 
 #. First, answer the following questions:
 
-   * Did you type ``make install`` in the ``src/``
-     directory? I mean, did you not forget the ``install`` part?
+   * Did you type ``cmake --install build --prefix ~`` after compiling?
    * Did you put ``$HOME/bin/`` in your path (see above)?
    * If you just added ``$HOME/bin/`` to your path, did you
      follow the rest of the procedure (either closing the current shell and
@@ -147,58 +131,54 @@ proposed procedure to do problem hunting:
    If this does not help, then continue:
 
 #. Close the shell, open a new shell.
-#. Go to the RADMC-3D ``src/`` directory.
-#. Type ``./radmc3d``. This should give the above message. If
+#. Go to the top directory of the RADMC-3D package.
+#. Type ``./build/radmc3d``. This should give the above message. If
    not, then make sure that the compilation went right in the first place:
-#. Type ``rm -f radmc3d``, to make sure that any old executable
-   is not still present.
-#. Type ``make clean``. This should return the sentence
-   ``OBJECT and MODULE files removed.``
-#. In case the problem lies with the OpenMP parallellization, you
-   could do ``cp Makefile_normal Makefile``, which switches
-   off the OpenMP compilation.
-#. Then type ``make``. This should produce a set of lines, each
-   representing a compilation of a module, e.g. ``gfortran -c -O2
-   ./amr_module.f90 -o amr_module.o``, etc. The final line should be
-   something like ``gfortran -O2 main.o ..... gascontinuum_module.o -o radmc3d``. If instead there
-   is an error message, then do the following:
+#. Type ``rm -rf build``, to make sure that no old build is still present.
+#. In case the problem lies with the OpenMP parallellization, add
+   ``-DRADMC_OPENMP=OFF`` to the next command, which switches off the
+   OpenMP compilation.
+#. Type ``cmake -S . -B build``. This checks your compilers and
+   should end with a summary of the configuration and the line
+   ``-- Build files have been written to: ...``. If instead there is an
+   error message, check if a Fortran compiler (by default ``gfortran``) is
+   available on your computer system, and if CMake is version 3.24 or
+   newer (``cmake --version``).
+#. Then type ``cmake --build build``. This should produce a set of lines,
+   each representing the compilation of a module, e.g. ``Building Fortran
+   object CMakeFiles/radmc3d.dir/src/amr_module.f90.o``. The final lines
+   should be something like ``Linking Fortran executable radmc3d``. If
+   instead there is an error message, then do the following:
 
-    * Check if the compiler used (by default ``gfortran``) is
-      available on your computer system.
-    * If you use an other compiler, check if the compiler options used
+    * If you use another compiler, check if the compiler options used
       are recognized by your compiler.
-    * Check if the executable ``radmc3d`` is now indeed present.
+    * On MacOS with a compiler from Homebrew: if linking fails with
+      ``ld: library 'System' not found``, type
+      ``export SDKROOT=$(xcrun --show-sdk-path)`` and try again.
+    * Check if the executable ``build/radmc3d`` is now indeed present.
       If it is not present, then something must have gone wrong with the
       compilation. So then please check the compilation and linking stage
-      again carefully. 
+      again carefully.
 
     If you followed all these procedures, but you still cannot get even the
-    executable in the ``src/`` directory to run by typing (in the
-    ``src/`` directory) ``./radmc3d`` (don't forget the dot
-    slash!), then please contact the author.
+    executable in the ``build/`` directory to run by typing
+    ``./build/radmc3d``, then please contact the author.
 #. At this point we assume that the previous point worked. Now go to
    another directory (any one), and type ``radmc3d``.  This should
    also give the above message. If not, but the ``radmc3d`` executable
    was present, then apparently the shell path settings are wrong. Do this:
 
-   * Check if, in the current directory (which is now not ``src/``)
-     there is by some accident another copy of the executable
-     ``radmc3d``. If yes, please remove it. 
+   * Check if, in the current directory (which is now not the RADMC-3D
+     directory) there is by some accident another copy of the executable
+     ``radmc3d``. If yes, please remove it.
    * Type ``which radmc3d`` to find out if it is recognized at all,
-     and if yes, to which location it points. 
+     and if yes, to which location it points.
    * Did you make sure that the shell path includes the ``$HOME/bin/``
-     directory, as it should? Otherwise the shell does not know 
-     where to find the ``$HOME/bin/radmc3d`` executable (which is
-     a perl link to the ``src/radmc3d`` executable).
-   * Does the file ``$HOME/bin/radmc3d`` perl file exist in the
-     first place? If no, check why not. 
-   * Type ``less $HOME/bin/radmc3d`` and you should
-     see a text with first line being ``#!/usr/bin/perl`` and the
-     second line being someting like 
-     ``system("/Users/user1/radmc-3d/version_2.0/src/radmc3d @ARGV");``
-     where the ``/Users/user1`` should of course be the path to
-     your home directory, in fact to the directory in which you installed
-     RADMC-3D.
+     directory, as it should? Otherwise the shell does not know
+     where to find the ``$HOME/bin/radmc3d`` executable.
+   * Does the file ``$HOME/bin/radmc3d`` exist in the first place? If no,
+     check the output of ``cmake --install build --prefix ~``, which
+     lists the files it installs.
 
 If this all brings you no further, please first ask your system administrators
 if they can help. If not, then please contact the author.
@@ -224,13 +204,11 @@ subdirectories) two Python support libraries:
 How to install and use the ``python/radmc3d_tools/``
 ----------------------------------------------------
 
-The installation of the ``python/radmc3d_tools`` should be automatic when you
-type ``make install`` in the ``src/`` code directory (see
-above). It will copy the files to the ``bin/python/radmc3d_tools/``
-directory in your home directory. If this directory does not exist, you
-will be asked if you want it to be created. If you confirm (typing 'y'),
-then the files from the ``python/radmc3d_tools/`` directory will be
-copied into the ``$HOME/bin/python/radmc3d_tools/`` directory.
+The installation of the ``python/radmc3d_tools`` is automatic when you
+type ``cmake --install build --prefix ~`` (see above). It will copy the
+files from the ``python/radmc3d_tools/`` directory into the
+``$HOME/bin/python/radmc3d_tools/`` directory, which it creates if it does
+not exist.
 
 Now you need to make sure that Python knows that these tools are there.
 In Python here are two ways how you can make sure that Python automatically
@@ -263,7 +241,7 @@ and not point PYTHONPATH directly to the ``python/radmc3d_tools`` in your RADMC-
 distribution? The reason is that if you have multiple versions of RADMC-3D on
 your computer system, you always are assured that Python finds the python
 routines belonging to the latest installation of RADMC-3D (note: only assured if
-that latest compilation was done with ``make install``).
+that latest compilation was installed with ``cmake --install``).
 
 Now you should be ready to use the tools. The most important one would be
 the ``simpleread.py`` tool, which contains a set of functions for
@@ -358,49 +336,45 @@ Here is how this problem is solved in RADMC-3D:
   this model you want to make a special-purpose version of the code.
   This is what you do:
 
-  #. Copy the Makefile from the ``src/`` directory into ``run_mymodel``.
-  #. Copy the ``.f90`` file(s) you want to modify from the ``src/``
-     directory into ``run_mymodel``. Usually you only want to modify
-     the ``userdef_module.f90`` file, but you can also copy any other 
-     file if you want.
-  #. In the ``run_mymodel/Makefile`` replace the ``SRC = .`` line with
-     ``SRC = XXXXXX``, where ``XXXXXX`` should
-     be the *full* path to the ``src/`` directory. An example line
-     is given in the Makefile, but is commented out.
-  #. In the ``run_mymodel/Makefile`` make sure that all the
-     ``.f90`` files that should remain as they are have a ``$(SRC)/``
-     in front of the name, and all the ``.f90`` files that
-     you want to modify (and which now have a copy in the ``run_mymodel``
-     directory) have a ``./`` in front of the name. By
-     default all ``.f90`` files have ``$(SRC)/`` in front of
-     the name, except the ``userdef_module.f90`` file, which has a
-     ``./`` in front of the name because that is the file that is
-     usually the one that is going to be edited by you.
-  #. Now edit the local ``.f90`` files in the ``run_mymodel`` directory
-     in the way you want. See Chapter :ref:`chap-internal-setup` for more details.
-  #. Now *inside* the ``run_mymodel`` directory you can now type
-     ``make`` and you will create your own local ``radmc3d`` executable.
-     NOTE: Do not type ``make install`` in this case, because it should
+  #. Copy the ``userdef_module.f90`` file from the ``src/`` directory
+     into ``run_mymodel``.
+  #. Now edit the local ``userdef_module.f90`` in the ``run_mymodel``
+     directory in the way you want. See Chapter :ref:`chap-internal-setup`
+     for more details.
+  #. Now *inside* the ``run_mymodel`` directory, create your own local
+     ``radmc3d`` executable with your ``userdef_module.f90`` compiled in::
+
+       cmake -S /path/to/radmc3d -B build -DRADMC_USERDEF_FILE=$PWD/userdef_module.f90
+       cmake --build build -j
+       ln -sf build/radmc3d radmc3d
+
+     where ``/path/to/radmc3d`` is the top directory of the RADMC-3D package
+     (the one that contains ``CMakeLists.txt``). This builds the code in
+     ``run_mymodel/build/`` and links the executable into ``run_mymodel``.
+     NOTE: Do not use ``cmake --install`` in this case, because it should
      remain a local executable, only inside the ``run_mymodel`` directory.
-  #. If you want (though this is not required) you can clean up all the
-     local ``.o`` and ``.mod`` files by typing ``make
-     clean``, so that your ``run_mymodel`` directory is not filled
-     with junk.
+     After you edit ``userdef_module.f90`` again, only the
+     ``cmake --build build -j`` command needs to be repeated.
   #. You can now use this special purpose version of ``radmc3d``
      by simply calling on the command line: ``./radmc3d``, with any
      command-line options you like. Just beware that, depending on the order
-     in which you have your paths set (in tcsh or bash) typing just 
+     in which you have your paths set (in tcsh or bash) typing just
      ``radmc3d`` *may* instead use the global version (that you
-     may have created in the ``src/`` directory with ``make
-     install``). So to be sure to use the *local* version, just put the
+     may have installed in ``$HOME/bin/`` with ``cmake --install``). So to
+     be sure to use the *local* version, just put the
      ``./`` in front of the ``radmc3d``.
+
+  If you want to modify other source files than ``userdef_module.f90``,
+  make a separate copy of the whole RADMC-3D package and modify and compile
+  that copy instead.
 
 Note: In chapter :ref:`chap-internal-setup` there is more information on how to
 set up models internally in the code using the method described here.
 
-Note: You can use ``make clean`` to remove all the .o and .mod files from your
-model directory, because they can be annoying to have hanging around. By typing
-``make cleanmodel`` you remove, in addition to the .o and .mod files, also all
+Note: In the example model directories there is a ``Makefile`` that is
+only meant for cleaning up. You can use ``make clean`` to remove the local
+``build/`` directory. By typing
+``make cleanmodel`` you remove all
 model input and output files, with the exception of dust opacity or molecular
 data files (because these latter files are usually not created locally by the
 ``problem_setup.py`` script). By typing ``make cleanall`` you remove everything

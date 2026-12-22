@@ -1,0 +1,130 @@
+# =============================================================================
+#  RADMC-3D: CMake build
+#
+#  Builds the `radmc3d` executable. Defaults: Release (-O2), OpenMP on.
+#
+#  Quick start:
+#     cmake -S . -B build                 # configure (Release, OpenMP on)
+#     cmake --build build -j              # build -> build/radmc3d
+#     cmake --install build --prefix ~    # optional: installs ~/bin/radmc3d
+#                                         # and ~/bin/python/radmc3d_tools
+#
+#  Options (pass as -D<name>=<value>):
+#     RADMC_OPENMP        ON   Build the OpenMP-parallel version (-fopenmp).
+#     RADMC_BOUNDS_CHECK  OFF  Enable runtime array bounds checking.
+#     RADMC_USERDEF_FILE  src/userdef_module.f90
+#                              userdef_module.f90 to compile in. Point it to a
+#                              model directory's own file, e.g.
+#                              -DRADMC_USERDEF_FILE=$PWD/userdef_module.f90
+# =============================================================================
+cmake_minimum_required(VERSION 3.24)
+
+# -O2 in Release builds (the level RADMC-3D has always been built and validated
+# with) instead of CMake's default -O3. Set before project() so it seeds the
+# cache; a value given on the command line still takes precedence.
+set(CMAKE_Fortran_FLAGS_RELEASE "-O2" CACHE STRING
+    "Fortran compiler flags for Release builds")
+
+project(RADMC3D
+  VERSION 2.0
+  DESCRIPTION "RADMC-3D: 3-D radiative transfer code"
+  HOMEPAGE_URL "https://github.com/dullemond/radmc3d-2.0"
+  LANGUAGES Fortran)
+
+# Default to Release (-O2), unless the user chose otherwise
+# or uses a multi-config generator.
+get_property(_radmc_multi_config GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
+if(NOT _radmc_multi_config AND NOT CMAKE_BUILD_TYPE)
+  set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+  set_property(CACHE CMAKE_BUILD_TYPE PROPERTY STRINGS
+               Debug Release RelWithDebInfo MinSizeRel)
+endif()
+
+# -----------------------------------------------------------------------------
+#  Options
+# -----------------------------------------------------------------------------
+option(RADMC_OPENMP       "Build the OpenMP-parallel version of RADMC-3D" ON)
+option(RADMC_BOUNDS_CHECK "Enable runtime array bounds checking"          OFF)
+set(RADMC_USERDEF_FILE "${PROJECT_SOURCE_DIR}/src/userdef_module.f90" CACHE FILEPATH
+    "userdef_module.f90 to compile into radmc3d (model-specific user hooks)")
+
+get_filename_component(_radmc_userdef "${RADMC_USERDEF_FILE}" ABSOLUTE
+                       BASE_DIR "${CMAKE_CURRENT_BINARY_DIR}")
+if(NOT EXISTS "${_radmc_userdef}")
+  message(FATAL_ERROR "RADMC_USERDEF_FILE does not exist: ${_radmc_userdef}")
+endif()
+
+# -----------------------------------------------------------------------------
+#  Sources: all of src/ except diffusion_module.f90 and lambdaoper_module.f90,
+#  which have never been part of the radmc3d build. Module build order is
+#  derived automatically by CMake's Fortran dependency scanning.
+# -----------------------------------------------------------------------------
+set(RADMC_FORTRAN_SOURCES
+  src/main.f90
+  src/rtglobal_module.f90
+  src/montecarlo_module.f90
+  src/dust_module.f90
+  src/quantum_module.f90
+  src/mathroutines_module.f90
+  src/ioput_module.f90
+  src/stars_module.f90
+  src/amr_module.f90
+  src/amrray_module.f90
+  src/constants_module.f90
+  src/camera_module.f90
+  src/lines_module.f90
+  src/namelist_module.f90
+  src/gascontinuum_module.f90
+  src/polarization_module.f90
+  src/sources_module.f90
+)
+
+add_executable(radmc3d ${RADMC_FORTRAN_SOURCES} "${_radmc_userdef}")
+
+# Fortran_PREPROCESS OFF: the sources use no C-preprocessor directives and
+# have never been run through cpp; without this, the Ninja generator would
+# pass every .f90 file through `-cpp`.
+set_target_properties(radmc3d PROPERTIES
+  Fortran_PREPROCESS OFF
+  Fortran_MODULE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/fortran_modules"
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+
+if(RADMC_OPENMP)
+  find_package(OpenMP REQUIRED COMPONENTS Fortran)
+  target_link_libraries(radmc3d PRIVATE OpenMP::OpenMP_Fortran)
+endif()
+
+if(RADMC_BOUNDS_CHECK)
+  if(CMAKE_Fortran_COMPILER_ID STREQUAL "GNU")
+    target_compile_options(radmc3d PRIVATE -fbounds-check)
+  elseif(CMAKE_Fortran_COMPILER_ID MATCHES "^(Intel|IntelLLVM)$")
+    target_compile_options(radmc3d PRIVATE -check bounds)
+  elseif(CMAKE_Fortran_COMPILER_ID MATCHES "^(NVHPC|PGI)$")
+    target_compile_options(radmc3d PRIVATE -Mbounds)
+  else()
+    message(WARNING "RADMC_BOUNDS_CHECK: unknown flag for compiler "
+                    "${CMAKE_Fortran_COMPILER_ID}; option ignored")
+  endif()
+endif()
+
+# -----------------------------------------------------------------------------
+#  Install: radmc3d into <prefix>/bin, and the small Python tools into
+#  <prefix>/bin/python/radmc3d_tools, so that with --prefix ~ the manual's
+#  PYTHONPATH=$HOME/bin/python works.
+# -----------------------------------------------------------------------------
+include(GNUInstallDirs)
+install(TARGETS radmc3d RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(DIRECTORY python/radmc3d_tools
+        DESTINATION ${CMAKE_INSTALL_BINDIR}/python
+        PATTERN "__pycache__" EXCLUDE
+        PATTERN "*.pyc" EXCLUDE)
+
+# -----------------------------------------------------------------------------
+#  Summary
+# -----------------------------------------------------------------------------
+message(STATUS "RADMC-3D configuration:")
+message(STATUS "  Fortran compiler    : ${CMAKE_Fortran_COMPILER_ID} ${CMAKE_Fortran_COMPILER_VERSION}")
+message(STATUS "  Build type          : ${CMAKE_BUILD_TYPE}")
+message(STATUS "  RADMC_OPENMP        : ${RADMC_OPENMP}")
+message(STATUS "  RADMC_BOUNDS_CHECK  : ${RADMC_BOUNDS_CHECK}")
+message(STATUS "  RADMC_USERDEF_FILE  : ${_radmc_userdef}")

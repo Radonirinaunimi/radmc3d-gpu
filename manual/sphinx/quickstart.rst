@@ -10,16 +10,15 @@ first example model, this is what you do:
 #. When you read this you have probably already unzipped this package, or
    cloned the git repository.
    You should find, among others, a ``src/`` directory and a
-   ``examples/`` directory. Go into the ``src/`` directory.
-#. Edit the ``src/Makefile`` file, and make sure to set the
-   ``FF`` variable to the Fortran-90 compiler you have installed on
-   your system.
-#. Type ``make``. If all goes well, this should compile the
-   entire code and create an executable called ``radmc3d``.
-#. Type ``make install``. If all goes well this should try to
-   create a link to ``radmc3d`` in your ``$HOME/bin/``
-   directory, where ``$HOME`` is your home directory.
-   If this ``$HOME/bin/`` directory does not exist, it will ask to make one.
+   ``examples/`` directory. Stay in this top directory.
+#. Type ``cmake -S . -B build`` followed by ``cmake --build build -j``
+   (you need CMake 3.24 or newer and a Fortran-90 compiler). If all goes
+   well, this should compile the entire code and create an executable
+   ``build/radmc3d``.
+#. Type ``cmake --install build --prefix ~``. If all goes well this should
+   copy ``radmc3d`` into your ``$HOME/bin/`` directory, where ``$HOME`` is
+   your home directory. If this ``$HOME/bin/`` directory does not exist, it
+   creates one.
 #. Make sure to have the ``$HOME/bin/`` directory in your path.  If
    you use, for instance, the ``bash`` shell, you do this by setting the
    ``PATH`` variable by adding a line like ``export

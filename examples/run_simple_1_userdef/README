@@ -7,7 +7,7 @@ special-purpose compilation of radmc3d.
 This directory should contain the following files: 
 
   README                         (This file)
-  Makefile                       (The local Makefile for the local build)
+  Makefile                       (Only for convenient clean, cleanmodel and cleanall)
   dustkappa_silicate.inp         (some dust opacity file)
   problem_setup.py               (a Python script for setting up some input files)
   userdef_module.f90             (the place where the model and grid are set up)
@@ -22,11 +22,16 @@ This is what the model does:
 
 This is what you should do to run this model:
 
-  1) Edit the Makefile in this directory and make sure that the compiler
-     settings are alright. Also set the SRC variable to the correct 
-     path of the source directory of radmc3d.
-  2) Inside this model directory type 'make'. This will create a local
-     executable radmc3d.
+  1) Inside this model directory, build a local radmc3d with this
+     userdef_module.f90 compiled in, and link it here:
+
+       cmake -S ../.. -B build -DRADMC_USERDEF_FILE=$PWD/userdef_module.f90
+       cmake --build build -j
+       ln -sf build/radmc3d radmc3d
+
+     (See the README.md in the top directory for the build options.)
+  2) From now on call it as ./radmc3d (with the ./), so that you do not
+     accidentally use the general radmc3d installed in ~/bin.
   3) Type 'python problem_setup.py'
   4) Type './radmc3d mctherm' and wait until this is finished
   6) Now you can use the radmc3dPy libraries to plot things in Python.

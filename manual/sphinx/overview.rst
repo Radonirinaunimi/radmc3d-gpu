@@ -31,23 +31,13 @@ The following pre-installed software is required:
    in which we will make use of a bash command-line interface (CLI).* We will
    call this the *shell*. 
 
-#. ``make`` or ``gmake``
-   
-   This is the standard tool for compiling packages on all Unix/Linux/MacOS-based
-   systems.
-  
-#. ``perl``
-   
-   This is a standard scripting language available on most or all
-   Unix/Linux-based systems. If you are in doubt: type ``which perl``
-   to find the location of the ``perl`` executable. See http://www.perl.org/
-   for details on perl, should you have any
-   problems. But on current-day Unix-type operating systems perl is nearly
-   always installed in the ``/usr/bin/`` directory. If you do not
-   have Perl installed, you can also do without. Its sole use is to copy
-   the executables into your home ``$HOME/bin/`` directory for quick
-   access from the Unix/Linux/MacOS command line. You can work around that,
-   if necessary.
+#. ``cmake`` (version 3.24 or newer)
+
+   The tool that compiles the code (see Chapter :ref:`chap-compilation`).
+   It is available from https://cmake.org, from the package manager of
+   most Linux distributions, from Homebrew on MacOS, or via
+   ``pip install cmake``. The ``ninja`` build tool is optional and makes
+   compiling faster.
 
 #. *A fortran-90 compiler*
    

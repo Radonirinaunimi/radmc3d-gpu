@@ -26,11 +26,27 @@ OCTREES = {
     "spher3d": (100, [R, [0, 0.3, PI / 2], [0, 2.1, 2 * PI]]),
     "spher2d": (100, [R, [0, 0.7, PI / 2, 2.6, PI], [0, 2 * PI]]),
 }
+# Layered grids (amr_style = 10): layers "parent ix iy iz nx ny nz", nested
+# three levels deep, one at the edge of the grid (and of cyclic phi).
+# Fortran wants an even number of base cells in each dimension.
+LAYERS = {
+    "cart3d": (
+        0,
+        [X, X, X[:3]],
+        ["0 2 1 1 2 3 2", "1 2 3 2 2 2 1", "0 1 4 1 1 1 1", "2 1 1 1 1 2 2"],
+    ),
+    "spher3d": (
+        100,
+        [R + [9.4], [0, 0.3, PI / 2], [0, 2.1, 2 * PI]],
+        ["0 2 1 2 2 2 1", "1 3 1 1 1 2 2", "2 1 1 1 2 1 1"],
+    ),
+}
 
 
-def write_octree(d, coord, xi, levels=3, p=0.4, seed=1):
-    """amr_grid.inp of an oct-tree on the base grid with interfaces xi,
-    each node refined with probability p, down to `levels` levels."""
+def write_octree(d, coord, xi, layers=None, levels=3, p=0.4, seed=1):
+    """amr_grid.inp on the base grid with interfaces xi: the given layers,
+    or else a random oct-tree, each node refined with probability p, down
+    to `levels` levels."""
     rng = random.Random(seed)
     active = [len(x) > 2 for x in xi]
     flags = []  # depth first: 1 = refined, 0 = leaf
@@ -40,12 +56,18 @@ def write_octree(d, coord, xi, levels=3, p=0.4, seed=1):
         for _ in range(2 ** sum(active) if flags[-1] else 0):
             node(level + 1)
 
-    for _ in range(math.prod(len(x) - 1 for x in xi)):
-        node(0)
-    lines = [1, 1, coord, 0, " ".join(str(int(a)) for a in active)]
+    if not layers:
+        for _ in range(math.prod(len(x) - 1 for x in xi)):
+            node(0)
+    lines = [1, 10 if layers else 1, coord, 0]
+    lines += [" ".join(str(int(a)) for a in active)]
     lines += [" ".join(str(len(x) - 1) for x in xi)]
-    lines += [f"{levels} {flags.count(0)} {len(flags)}"]
-    lines += [" ".join(map(repr, map(float, x))) for x in xi] + flags
+    if layers:
+        lines += [f"{levels} {len(layers)}"]
+    else:
+        lines += [f"{levels} {flags.count(0)} {len(flags)}"]
+    lines += [" ".join(map(repr, map(float, x))) for x in xi]
+    lines += layers or flags
     d.mkdir()
     (d / "amr_grid.inp").write_text("\n".join(map(str, lines)) + "\n")
     return d
@@ -74,4 +96,18 @@ def test_grid(model, radmc3d, tmp_path):
 def test_octree(name, radmc3d, tmp_path):
     """Also leaf bounds and neighbours, on random oct-trees."""
     out = xcheck(radmc3d, write_octree(tmp_path / name, *OCTREES[name]))
+    assert "neighbour mismatches:            0" in out, out[-2000:]
+
+
+@pytest.mark.fortran
+@pytest.mark.layers
+@pytest.mark.parametrize("name", [*LAYERS, "run_simple_1_layers"])
+def test_layers(name, radmc3d, tmp_path):
+    """As test_octree, on layered grids (Fortran turns them into trees)."""
+    d = tmp_path / name
+    if name in LAYERS:
+        write_octree(d, *LAYERS[name])
+    else:
+        prepare(name, d)
+    out = xcheck(radmc3d, d)
     assert "neighbour mismatches:            0" in out, out[-2000:]

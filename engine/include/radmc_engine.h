@@ -43,9 +43,11 @@ int radmc_engine_set_octree(int nnodes,
 
 /* Cell fields, Fortran arrays a(ncomp, ncells) */
 enum {
-    RADMC_FIELD_RHO_DUST = 0, /* dustdens(ispec, icell) */
-    RADMC_FIELD_T_DUST   = 1, /* dusttemp(ispec, icell) */
-    RADMC_FIELD_VOLUME   = 2, /* cellvolume(icell) */
+    RADMC_FIELD_RHO_DUST       = 0, /* dustdens(ispec, icell) */
+    RADMC_FIELD_T_DUST         = 1, /* dusttemp(ispec, icell) */
+    RADMC_FIELD_VOLUME         = 2, /* cellvolume(icell) */
+    RADMC_FIELD_GRAINALIGN_DIR = 3, /* grainalign_dir(3, icell) */
+    RADMC_FIELD_GRAINALIGN_EFF = 4, /* grainalign_eff(icell) */
     RADMC_NFIELDS
 };
 
@@ -106,6 +108,11 @@ enum {
     RADMC_TABLE_DB_CUMULNORM,     /* db_cumulnorm(nfreq + 1, ntemp, nspec) */
     RADMC_TABLE_MRW_TEMP,         /* mrw_db_temp(ntemp) */
     RADMC_TABLE_MRW_KAPPA_PLANCK, /* mrw_db_kappa_abs_planck(ntemp, nspec) */
+    /* Aligned grains, as montecarlo_init leaves them (alignment_mode > 0) */
+    RADMC_TABLE_ALIGN_MU,      /* mc_align_mu(munr) */
+    RADMC_TABLE_ALIGN_ORTH,    /* mc_align_orth(munr, mc_nrfreq, nspec) */
+    RADMC_TABLE_ALIGN_PARA,    /* mc_align_para(munr, mc_nrfreq, nspec) */
+    RADMC_TABLE_ALIGN_OPCUMUL, /* mc_align_opcumul(munr, mc_nrfreq, nspec) */
     RADMC_NTABLES
 };
 enum {

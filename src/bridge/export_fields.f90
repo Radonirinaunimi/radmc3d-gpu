@@ -8,9 +8,11 @@ module export_fields
   use constants_module, only: stdo
   implicit none
   private
-  public :: engine_export_field, field_rho_dust, field_t_dust, field_volume
+  public :: engine_export_field, field_rho_dust, field_t_dust, &
+            field_volume, field_grainalign_dir, field_grainalign_eff
   integer, parameter :: field_rho_dust = 0, field_t_dust = 1, &
-                        field_volume = 2                   ! RADMC_FIELD_*
+                        field_volume = 2, field_grainalign_dir = 3, &
+                        field_grainalign_eff = 4           ! RADMC_FIELD_*
   interface
      integer(c_int) function radmc_engine_set_field(field,a,ncells,ncomp) &
           bind(c)
@@ -23,7 +25,8 @@ module export_fields
 contains
 
 subroutine engine_export_field(ifield)
-  use rtglobal_module, only: dustdens, dusttemp, cellvolume, nrcells
+  use rtglobal_module, only: dustdens, dusttemp, cellvolume, nrcells, &
+       grainalign_dir, grainalign_eff
   use dust_module, only: dust_nr_species
   implicit none
   integer :: ifield, ierr
@@ -36,6 +39,10 @@ subroutine engine_export_field(ifield)
        ierr = radmc_engine_set_field(ifield,dusttemp,n,dust_nr_species)
   if(ifield.eq.field_volume.and.allocated(cellvolume)) &
        ierr = radmc_engine_set_field(ifield,cellvolume,n,1)
+  if(ifield.eq.field_grainalign_dir.and.allocated(grainalign_dir)) &
+       ierr = radmc_engine_set_field(ifield,grainalign_dir,n,3)
+  if(ifield.eq.field_grainalign_eff.and.allocated(grainalign_eff)) &
+       ierr = radmc_engine_set_field(ifield,grainalign_eff,n,1)
   if(ierr.ne.0) then
      write(stdo,*) 'ERROR: compute_backend: could not export cell field ', &
           ifield

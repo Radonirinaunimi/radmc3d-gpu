@@ -221,3 +221,16 @@ def test_emission(model, radmc3d, tmp_path):
     d = prepare(model, tmp_path / model)
     out = xcheck(radmc3d, d, "emission", "temperature mismatches:            0")
     assert "table mismatches:            0" in out, out
+
+
+@pytest.mark.fortran
+def test_align(radmc3d, tmp_path):
+    """The engine's grain alignment fields and the tables montecarlo_init
+    makes for aligned thermal emission == Fortran's. The monochromatic
+    Monte Carlo needs its wavelengths and a dust temperature."""
+    d = prepare("run_simple_1_align", tmp_path / "run_simple_1_align")
+    (d / "mcmono_wavelength_micron.inp").write_text("4\n1.3\n10.\n100.\n850.\n")
+    n = int((d / "dust_density.inp").read_text().split()[1])
+    (d / "dust_temperature.dat").write_text(f"1\n{n}\n1\n" + "50.\n" * n)
+    out = xcheck(radmc3d, d, "align", "align mismatches:            0")
+    assert "mu:           20  freq:            4" in out, out

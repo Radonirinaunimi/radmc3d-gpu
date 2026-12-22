@@ -273,10 +273,9 @@ which means that four threads are used for the thermal Monte Carlo computation.
 For the image or spectrum you can do the same: just add ``setthreads 4`` or so
 on the command line or put ``setthreads = 4`` into the ``radmc3d.inp`` file.
 
-Make sure that you have included the ``-fopenmp`` keyword in the ``Makefile``
-and have compiled the whole ``radmc3d`` source code with this additional command
-before using the OpenMP parallelized thermal Monte Carlo version (cf. Section
-:ref:`sec-makeing`).
+The ``radmc3d`` code is compiled with OpenMP by default; only if you compiled
+it with ``-DRADMC_OPENMP=OFF`` is the OpenMP parallelized Monte Carlo not
+available (cf. Section :ref:`sec-compiling`).
 
 
 Overview of input data for dust radiative transfer

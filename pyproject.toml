@@ -1,0 +1,14 @@
+# Python tooling for the tests only; radmc3dPy keeps its own setup.py.
+# Run the tests with: uv run --group test pytest tests/regression
+
+[dependency-groups]
+test = ["pytest", "numpy", "matplotlib", "scipy"]
+
+[tool.ruff]
+line-length = 80
+# Upstream Python is left as it is
+extend-exclude = ["examples", "manual", "opac", "python", "src"]
+force-exclude = true
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I"]  # pycodestyle, pyflakes, isort

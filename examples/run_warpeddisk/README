@@ -33,16 +33,13 @@ On a shell type
 
 This will simply create some of the input files for RADMC-3D. 
 
-Now compile the code locally. To do this you must edit the Makefile, 
-in particular you must edit the line:
+Now compile the code locally, with this userdef_module.f90 compiled in:
 
-SRC = /Users/cornelisdullemond/science/prog/radmc-3d/version_2.0/src
+ cmake -S ../.. -B build -DRADMC_USERDEF_FILE=$PWD/userdef_module.f90
+ cmake --build build -j
+ ln -sf build/radmc3d radmc3d
 
-to point to the appropriate location of the src directory. Then type
-
- make
-
-This should create a local (!!) copy of radmc3d in the current directory.
+This creates a local (!!) radmc3d, linked into the current directory.
 It is important that from this point on you call radmc3d always as:
 
   ./radmc3d <<ARGUMENTS>>

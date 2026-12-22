@@ -53,15 +53,11 @@ troubles or crash, it is nevertheless possible that it will. There are
 several ways by which one can hunt for bugs, and we list here a few 
 obvious ones:
 
-* In principle the ``Makefile`` should make sure that all dependencies of all
-  modules are correct, so that the most dependent modules are compiled last. But
-  during the further development of the code perhaps this may be not 100\%
-  guaranteed. So try do ``makeclean`` followed by ``make`` (or ``makeinstall``\
-  ) to assure a clean make.
+* To assure a clean build, remove the ``build/`` directory and compile
+  again (see Section :ref:`sec-compiling`).
 
-* In the ``Makefile`` you can add (or uncomment) the line
-  ``BCHECK=-fbounds-check``\ , if you use ``gfortran``\ .  Find the array
-  boundary check switch on your own compiler if it is not ``gfortran``\ .
+* Compile with array boundary checks switched on, by configuring with
+  ``cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DRADMC_BOUNDS_CHECK=ON``\ .
   
 * Make sure that in the ``main.f90`` code the variable ``debug_check_all`` is
   set to 1. This will do some on-the-fly checks in the code.
@@ -88,8 +84,8 @@ develop the code.
    like it is currently organized. This ensures that each model is always
    associated to the version of the code for which it was developed.  If you
    update to a new version of the code, it is recommended to simply copy the
-   models you want to continue with to the new code directory (and edit the
-   ``SRC`` variable in the ``Makefile`` if you use the
+   models you want to continue with to the new code directory (and rebuild
+   the local ``radmc3d`` from the new code directory if you use the
    techniques described in Section :ref:`sec-special-purpose-compile` and
    Chapter :ref:`chap-internal-setup`).
 
@@ -236,12 +232,13 @@ encounter a problem. Here is a list of common issues and tips how to fix them.
 
    * When your model makes a local ``radmc3d`` executable (see Section
      :ref:`sec-special-purpose-compile`), for instance when you use the
-     ``userdef_module.f90`` to set up the model, then you may need to edit the
-     ``SRC`` variable in the ``Makefile`` again to point to the new code
-     directory, and type ``makeclean`` followed by ``make``\ .
+     ``userdef_module.f90`` to set up the model, then you need to remove the
+     local ``build/`` directory and build it again from the new code directory
+     (see Section :ref:`sec-special-purpose-compile`).
      
    * Are you sure to have recompiled ``radmc3d`` again *and* installed it (by
-     going in ``src/`` and typing ``makeinstall``\ )?
+     typing ``cmake --build build -j`` and ``cmake --install build --prefix ~``
+     in the top directory of the code)?
      
    * Try going back to the old version and recheck that the model works well
      there. If that works, and the above tricks don't fix the problem, then it
@@ -249,11 +246,11 @@ encounter a problem. Here is a list of common issues and tips how to fix them.
 
 #. *After updating RADMC-3D to a new version: the new features are not present/working.*
    
-   Maybe again the ``Makefile`` issue above.
+   Maybe again the build and install issue above.
 
 #. *After updating RADMC-3D to a new version: model based on userdef_module fails to compile*
    
-   If you switch to a new version of the code and try to 'make' an earlier model
+   If you switch to a new version of the code and try to compile an earlier model
    that uses the userdef_module.f90, it might sometimes happen that the
    compilation fails because some subroutine ``userdef_***`` is not known (here
    ``***`` is some name). Presumably what happened is that a new user-defined
@@ -279,9 +276,9 @@ encounter a problem. Here is a list of common issues and tips how to fix them.
 
 #. *My changes to the main code do not take effect*
    
-   Did you type, in the ``src/`` directory, the full ``makeinstall``\ ? If you
-   type just ``make``\ , then the code is compiled but not installed as the
-   default code.
+   Did you type ``cmake --install build --prefix ~`` after compiling? If you
+   type just ``cmake --build build``\ , then the code is compiled but not
+   installed as the default code.
 
 #. *My userdef_module.f90 stuff does not work*
    

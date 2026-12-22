@@ -14,6 +14,61 @@ To learn what can be done with RADMC-3D and how to use it, please consult the ex
 
 Simple example models are found in the `examples/` directory. The README files in these directories explain how to run the models.
 
+## Compiling and testing
+
+RADMC-3D needs a Fortran 90 compiler (e.g. `gfortran`), optionally with OpenMP, and CMake ≥ 3.24 (Ninja is recommended but optional). The example models need Python 3 with `numpy` (and `matplotlib` for plotting).
+
+Build outside the source tree, from the top directory of the repository:
+
+```sh
+cmake -S . -B build -G Ninja      # configure: Release (-O2), OpenMP on
+cmake --build build -j            # build: creates build/radmc3d
+cmake --install build --prefix ~  # optional: installs ~/bin/radmc3d and ~/bin/python/radmc3d_tools
+```
+
+`cmake --install` copies the executable, so run it again after rebuilding. Leave out `-G Ninja` if you don't have Ninja.
+
+Options are given at configure time as `-D<option>=<value>`:
+
+| Option | Default | Meaning |
+|---|---|---|
+| `RADMC_OPENMP` | `ON` | Build the OpenMP-parallel version (`OFF`: serial) |
+| `RADMC_BOUNDS_CHECK` | `OFF` | Runtime array bounds checking, useful with `-DCMAKE_BUILD_TYPE=Debug` |
+| `RADMC_USERDEF_FILE` | `src/userdef_module.f90` | The `userdef_module.f90` to compile in (see below) |
+| `CMAKE_BUILD_TYPE` | `Release` | `Release` uses `-O2`. `Debug` uses `-g` |
+
+Models with their own `userdef_module.f90` (e.g. `examples/run_simple_1_userdef/`) need their own build of `radmc3d`. Point `RADMC_USERDEF_FILE` to the model's file, and use a separate build directory per model. The example scripts call `./radmc3d`, so link it into the model directory:
+
+```sh
+cd examples/run_simple_1_userdef
+cmake -S ../.. -B build -DRADMC_USERDEF_FILE=$PWD/userdef_module.f90
+cmake --build build -j
+ln -sf build/radmc3d radmc3d
+./radmc3d mctherm
+```
+
+### Checking a build
+
+The quickest check is to run the simplest example model (this is also the manual's quick start):
+
+```sh
+cd examples/run_simple_1
+python problem_setup.py                      # writes the input files
+radmc3d mctherm                              # thermal Monte Carlo -> dust_temperature.dat
+radmc3d image lambda 1000 incl 60 phi 30     # image at 1 mm -> image.out
+```
+
+`radmc3d` returns exit status 0 even when it stops with an error, so look at its output for lines with `ERROR`, and check that the output files were written. Results of the thermal Monte Carlo run differ slightly between runs with more than one OpenMP thread, because the threads take photons in a different order. With a serial build, the same inputs give identical output files.
+
+### Running the tests
+
+The regression tests run `radmc3d` on 13 of the example models, with fewer photons (about 30 s in total). With [uv](https://docs.astral.sh/uv/), which installs their Python dependencies (`pytest`, `numpy`, `matplotlib`, `scipy`) into `.venv/`:
+
+```sh
+uv run --group test pytest tests/regression          # tests build/radmc3d
+uv run --group test pytest tests/regression --radmc3d path/to/radmc3d -m spherical
+```
+
 ## Branches
 Updates to RADMC-3D are done carefully. A major new features is typically first offered in a branch (git branch, in github, see the button that says 'master'; if you click on it, you will see other branches).
 

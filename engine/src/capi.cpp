@@ -94,6 +94,16 @@ extern "C" int radmc_engine_set_octree(int nnodes,
     } catch (const std::exception &) { return 1; }
 }
 
+extern "C" int radmc_engine_set_field(int field,
+    const double                         *a,
+    long long                             ncells,
+    int                                   ncomp) {
+    if (field < 0 || field >= RADMC_NFIELDS || !a || ncells < 0 || ncomp < 1)
+        return 1;
+    radmc::model().field[field].set(a, ncells, ncomp);
+    return 0;
+}
+
 extern "C" int radmc_engine_init(int abi, int backend, char *msg, int len) {
     int         status = 1;
     std::string text;

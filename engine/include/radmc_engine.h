@@ -41,6 +41,22 @@ int radmc_engine_set_octree(int nnodes,
     const int                  *ixyzf,
     const int                  *nbr);
 
+/* Cell fields, Fortran arrays a(ncomp, ncells) */
+enum {
+    RADMC_FIELD_RHO_DUST = 0, /* dustdens(ispec, icell) */
+    RADMC_FIELD_T_DUST   = 1, /* dusttemp(ispec, icell) */
+    RADMC_FIELD_VOLUME   = 2, /* cellvolume(icell) */
+    RADMC_NFIELDS
+};
+
+/* Lets the engine read the cell field a in place, without a copy. Call it
+   again whenever a changes or is reallocated: the engine then refreshes
+   its device copy, and only then. Returns 0 on success. */
+int radmc_engine_set_field(int field,
+    const double              *a,
+    long long                  ncells,
+    int                        ncomp);
+
 #ifdef __cplusplus
 }
 #endif

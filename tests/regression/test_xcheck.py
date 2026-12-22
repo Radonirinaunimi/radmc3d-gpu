@@ -73,13 +73,13 @@ def write_octree(d, coord, xi, layers=None, levels=3, p=0.4, seed=1):
     return d
 
 
-def xcheck(radmc3d, d):
-    exe = radmc3d.parent / "xcheck_grid"
+def xcheck(radmc3d, d, what="grid", ok="volume mismatches:            0"):
+    exe = radmc3d.parent / f"xcheck_{what}"
     if not exe.is_file():
-        pytest.skip("xcheck_grid not built (configure with -DBUILD_TESTING=ON)")
+        pytest.skip(f"{exe.name} not built (configure with -DBUILD_TESTING=ON)")
     r = run([exe], d)
     assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-2000:]
-    assert "volume mismatches:            0" in r.stdout, r.stdout[-2000:]
+    assert ok in r.stdout, r.stdout[-2000:]
     return r.stdout
 
 
@@ -111,3 +111,21 @@ def test_layers(name, radmc3d, tmp_path):
         prepare(name, d)
     out = xcheck(radmc3d, d)
     assert "neighbour mismatches:            0" in out, out[-2000:]
+
+
+@pytest.mark.fortran
+@pytest.mark.parametrize(
+    "model",
+    [
+        "run_simple_1",
+        "run_simple_1_twodustspec",
+        "run_spher2d_1",
+        "run_ppdisk_simple_1",
+        "run_simple_1_layers",
+    ],
+)
+def test_fields(model, radmc3d, tmp_path):
+    """The engine reads the cell fields in place; device copies are
+    uploaded again only after a change is exported."""
+    d = prepare(model, tmp_path / model)
+    xcheck(radmc3d, d, "fields", "field mismatches:            0")

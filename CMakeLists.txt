@@ -96,6 +96,7 @@ set(RADMC_FORTRAN_SOURCES
   src/polarization_module.f90
   src/sources_module.f90
   src/bridge/engine_bridge.f90
+  src/bridge/export_fields.f90
 )
 
 # The modules are compiled once into radmc_fortran, which radmc3d (main.f90)
@@ -169,7 +170,7 @@ if(BUILD_TESTING)
   FetchContent_MakeAvailable(Catch2)
   add_executable(unit_tests tests/unit/test_core.cpp tests/unit/test_philox.cpp
                             tests/unit/test_buffer.cpp tests/unit/test_launch.cpp
-                            tests/unit/test_grid.cpp)
+                            tests/unit/test_grid.cpp tests/unit/test_field.cpp)
   if(RADMC_CUDA)
     set_source_files_properties(tests/unit/test_launch.cpp PROPERTIES
                                 LANGUAGE CUDA)
@@ -177,11 +178,14 @@ if(BUILD_TESTING)
   target_link_libraries(unit_tests PRIVATE radmc_engine Catch2::Catch2WithMain)
   add_test(NAME unit_tests COMMAND unit_tests)
   # Run in a model directory by tests/regression/test_xcheck.py
-  add_executable(xcheck_grid tests/xcheck/xcheck_grid.f90 tests/xcheck/xcheck.cpp)
-  target_include_directories(xcheck_grid PRIVATE engine/src)
-  target_link_libraries(xcheck_grid PRIVATE radmc_fortran)
-  set_target_properties(xcheck_grid PROPERTIES Fortran_PREPROCESS OFF
-    Fortran_MODULE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/fortran_modules")
+  foreach(x grid fields)
+    add_executable(xcheck_${x} tests/xcheck/xcheck_${x}.f90
+                               tests/xcheck/xcheck.cpp)
+    target_include_directories(xcheck_${x} PRIVATE engine/src)
+    target_link_libraries(xcheck_${x} PRIVATE radmc_fortran)
+    set_target_properties(xcheck_${x} PROPERTIES Fortran_PREPROCESS OFF
+      Fortran_MODULE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/fortran_modules")
+  endforeach()
 endif()
 
 # -----------------------------------------------------------------------------

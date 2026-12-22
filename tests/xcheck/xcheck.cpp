@@ -72,3 +72,39 @@ extern "C" int xcheck_neighbors() {
     }
     return bad;
 }
+
+extern "C" double xcheck_value(int f, int cell, int comp) {
+    return model().field[f].host()(cell, comp);
+}
+
+// 1 if the engine reads field f in place, from the array a
+extern "C" int xcheck_in_place(int f, const double *a) {
+    return model().field[f].host().data == a;
+}
+
+// Number of values of field f whose device copy differs from the host
+// array, -1 without a GPU
+extern "C" int xcheck_device(int f) {
+#ifdef RADMC_CUDA
+    radmc::Field<double> &x = model().field[f];
+    std::size_t           n = x.ncells() * x.host().ncomp;
+    std::vector<double>   d(n);
+    RADMC_CUDA_CHECK(cudaMemcpy(d.data(),
+        x.device().data,
+        n * sizeof(double),
+        cudaMemcpyDeviceToHost));
+    int bad = 0;
+    for (std::size_t i = 0; i < n; ++i) bad += d[i] != x.host().data[i];
+    return bad;
+#else
+    return f < 0 ? f : -1;
+#endif
+}
+
+extern "C" int xcheck_uploads(int f) {
+#ifdef RADMC_CUDA
+    return model().field[f].uploads();
+#else
+    return f < 0 ? f : -1;
+#endif
+}

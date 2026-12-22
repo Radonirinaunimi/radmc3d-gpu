@@ -1,9 +1,11 @@
-// Model data exported from the Fortran code: the engine's own copies, kept
-// for the rest of the process.
+// Model data exported from the Fortran code: the engine's own copies of the
+// grid, kept for the rest of the process, and views of the cell fields.
 #pragma once
 
 #include <radmc/buffer.hpp>
+#include <radmc/field.hpp>
 #include <radmc/octree.hpp>
+#include <radmc_engine.h>
 
 namespace radmc {
 
@@ -14,6 +16,8 @@ struct Model {
     Buffer<int>    child0, cell, level, ixyzf, nbr;
     Octree         tree{};
     bool           has_tree = false;
+    // Cell fields, by RADMC_FIELD_*
+    Field<double>  field[RADMC_NFIELDS];
 };
 
 Model &model();

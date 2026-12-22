@@ -123,7 +123,7 @@ if(BUILD_TESTING)
     URL https://github.com/catchorg/Catch2/archive/refs/tags/v3.16.1.tar.gz
     URL_HASH SHA256=d16bd1b8b2364918bd472cb216394acb93bde6784890df0d91bccfb3f28d777d)
   FetchContent_MakeAvailable(Catch2)
-  add_executable(unit_tests tests/unit/test_core.cpp)
+  add_executable(unit_tests tests/unit/test_core.cpp tests/unit/test_philox.cpp)
   target_link_libraries(unit_tests PRIVATE radmc_engine Catch2::Catch2WithMain)
   add_test(NAME unit_tests COMMAND unit_tests)
 endif()

@@ -113,6 +113,20 @@ enum {
     RADMC_TABLE_ALIGN_ORTH,    /* mc_align_orth(munr, mc_nrfreq, nspec) */
     RADMC_TABLE_ALIGN_PARA,    /* mc_align_para(munr, mc_nrfreq, nspec) */
     RADMC_TABLE_ALIGN_OPCUMUL, /* mc_align_opcumul(munr, mc_nrfreq, nspec) */
+    /* Spherical ray stepping, as amrray_initialize leaves them */
+    RADMC_TABLE_RAY_SINTSQ1, /* amrray_finegrid_sintsq1(nxyzfmax, 0:levelmax) */
+    RADMC_TABLE_RAY_SINTSQ2, /* amrray_finegrid_sintsq2, same */
+    RADMC_TABLE_RAY_COSTSQ1, /* amrray_finegrid_costsq1, same */
+    RADMC_TABLE_RAY_COSTSQ2, /* amrray_finegrid_costsq2, same */
+    RADMC_TABLE_RAY_SINP1,   /* amrray_finegrid_sinp1, same */
+    RADMC_TABLE_RAY_SINP2,   /* amrray_finegrid_sinp2, same */
+    RADMC_TABLE_RAY_COSP1,   /* amrray_finegrid_cosp1, same */
+    RADMC_TABLE_RAY_COSP2,   /* amrray_finegrid_cosp2, same */
+    RADMC_TABLE_RAY_EDGES,   /* amrray_sint1, _sint2, _cost1, _cost2, _sinp1,
+                                _sinp2, _cosp1, _cosp2, theta1_sgn,
+                                theta2_sgn, thetagrid_cross_equator (0/1),
+                                amrray_mirror_equator (0/1), amr_ydim,
+                                amr_zdim */
     RADMC_NTABLES
 };
 enum {

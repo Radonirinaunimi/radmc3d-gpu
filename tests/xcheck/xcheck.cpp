@@ -1,6 +1,5 @@
 // The engine's side of the Fortran cross-checks (xcheck_*.f90).
 #include "model.hpp"
-#include <radmc/raytrace.hpp>
 #include <vector>
 
 using radmc::model;
@@ -152,8 +151,9 @@ extern "C" void xcheck_ray_step(double pos[3],
     const radmc::Model &m = model();
     radmc::RayStep      s;
     if (m.grid.coord >= 100)
-        s = m.has_tree ? radmc::next_crossing_spher(m.tree, r, dsend)
-                       : radmc::next_crossing_spher(m.grid, r, dsend);
+        s = m.has_tree
+                ? radmc::next_crossing_spher(m.tree, m.spher_faces(), r, dsend)
+                : radmc::next_crossing_spher(m.grid, m.spher_faces(), r, dsend);
     else
         s = m.has_tree ? radmc::next_crossing_cart(m.tree, r, dsend)
                        : radmc::next_crossing_cart(m.grid, r, dsend);

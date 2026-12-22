@@ -7,6 +7,7 @@
 #include <radmc/emission.hpp>
 #include <radmc/field.hpp>
 #include <radmc/octree.hpp>
+#include <radmc/raytrace.hpp>
 #include <radmc/table.hpp>
 #include <radmc_engine.h>
 
@@ -29,7 +30,20 @@ struct Model {
     Table<double>  table[RADMC_NTABLES];
     Table<int>     itable[RADMC_NITABLES];
 
-    EmissionDb     emission() const {
+    SpherFaces     spher_faces() const {
+        auto t = [&](int id) { return table[id].view(); };
+        return {t(RADMC_TABLE_RAY_SINTSQ1),
+            t(RADMC_TABLE_RAY_SINTSQ2),
+            t(RADMC_TABLE_RAY_COSTSQ1),
+            t(RADMC_TABLE_RAY_COSTSQ2),
+            t(RADMC_TABLE_RAY_SINP1),
+            t(RADMC_TABLE_RAY_SINP2),
+            t(RADMC_TABLE_RAY_COSP1),
+            t(RADMC_TABLE_RAY_COSP2),
+            t(RADMC_TABLE_RAY_EDGES)};
+    }
+
+    EmissionDb emission() const {
         return {table[RADMC_TABLE_DB_TEMP].view(),
             table[RADMC_TABLE_DB_ENERTEMP].view(),
             table[RADMC_TABLE_DB_LOGENERTEMP].view()};

@@ -8,8 +8,15 @@
 !  or exactly that of the first step. Not along the grid's edge: there
 !  amrhunt's uninitialised guess makes Fortran stop (6203) or not.
 !  Spherical: random rays, radial ones, ones tangent to a radial interface
-!  (mostly r_in), their impact parameter on it or an ulp off, and ones from
-!  an axis, outside r_out or inside r_in, perpendicular to it (x.u = 0).
+!  (mostly r_in), their impact parameter on it or an ulp off, ones from an
+!  axis, outside r_out or inside r_in, perpendicular to it (x.u = 0), ones
+!  in the plane of a phi interface, and pole rays: along the z axis (from
+!  outside the grid: theta = 0 inside it is outside for Fortran's cell
+!  search, STOP 1090), 1e-5 r_out off it, or past it horizontally 1e-3
+!  r_out off it. Not closer: a phi face crossed near the axis gives a phi
+!  whose round-off exceeds Fortran's self-check tolerance (STOP 1132). Not
+!  entering in the equator plane: theta = pi/2 is an interface, and
+!  amrhunt's uninitialised guess picks the hemisphere.
 !  Every step starts both codes from Fortran's state and compares the next
 !  cell, the face crossed, the new position and (Cartesian only: the
 !  spherical routine does not return it) the distance, all bitwise (the
@@ -18,7 +25,11 @@
 !  there (counted as "fortran would hang"), and where it enters an oct-tree
 !  through the upper face of an inactive dimension: amrray_find_subcell
 !  then looks for a second child that does not exist (STOP 7203, counted as
-!  "fortran would stop"). Argument:
+!  "fortran would stop"), and in spherical grids where a ray nearly tangent
+!  to its cell's outer sphere lies outside it by round-off: x.u^2 + r^2 -
+!  |x|^2 < 0, Fortran's sqrt gives NaN, it misses that face and its self-
+!  check stops it (1132) when the ray then leaves through another face
+!  (also counted as "fortran would stop"). Argument:
 !  the number of rays (default 10^5). Stops with status 1 on any mismatch.
 !=======================================================================
 program xcheck_rays
@@ -29,6 +40,7 @@ program xcheck_rays
   use rtglobal_module
   use ioput_module
   use engine_bridge
+  use export_rays
   implicit none
   interface
      integer(c_int) function xcheck_locate(x,y,z) bind(c)
@@ -47,7 +59,8 @@ program xcheck_rays
   type(amr_branch), pointer :: b
   integer, allocatable :: seed(:)
   double precision :: lo(3),hi(3),p(3),u(3),q(3),dsend,ds,es,r,ct,st
-  double precision :: b0,t(3)
+  double precision :: b0,t(3),rhi,xu
+  integer :: jx,jy,jz
   logical :: spher
   character(len=32) :: arg
   logical :: arrived
@@ -62,6 +75,7 @@ program xcheck_rays
   call postprocess_grid_for_use()
   call amrray_initialize(.true.)
   call engine_export_grid()
+  if(amr_coordsystem.ge.100) call engine_export_rays()
   call random_seed(size=k)
   allocate(seed(k))
   seed = 12345
@@ -154,9 +168,40 @@ program xcheck_rays
               b0 = merge(lo(1)*0.5d0,hi(1)*1.1d0,r.lt.0.875d0)
               p = 0
               p(k) = merge(b0,-b0,u(1).gt.0)
+              call random_number(ct)            ! a fresh direction, not
+              ct = 2*ct-1                       ! in the equator plane
+              st = sqrt(1-ct*ct)
+              u = (/st*cos(twopi*r*5),st*sin(twopi*r*5),ct/)
               u(k) = 0
               u = u/sqrt(sum(u*u))
            endif
+        endif
+        call random_number(r)
+        if(r.lt.0.15d0) then                    ! on or near the z axis
+           p(1:2) = merge(0.d0,1d-5*hi(1),r.lt.0.05d0)*(/1.d0,-0.7d0/)
+           ! exactly on it only from outside the grid: theta = 0 inside it
+           ! is outside for Fortran's cell search, which then stops (1090)
+           if(r.lt.0.05d0) p(3) = sign(merge(0.5d0*lo(1),1.2d0*hi(1), &
+                abs(p(3)).lt.hi(1)),p(3))
+           call random_number(ct)                ! a fresh direction: not
+           ct = 2*ct-1                           ! in a coordinate plane
+           st = sqrt(1-ct*ct)
+           u = (/st*cos(twopi*r*7),st*sin(twopi*r*7),ct/)
+           if(r.ge.0.1d0) u = (/0.d0,0.d0,merge(1.d0,-1.d0,u(3).gt.0)/)
+        elseif((r.lt.0.25d0).and.(amr_zdim.ne.0)) then ! in a phi face's plane
+           k = 1 + min(int(20*(r-0.2d0)*(amr_grid_nz+1)),amr_grid_nz)
+           do jx=1,3                            ! from anywhere: not from
+              call random_number(ct)            ! the axis (it would cross
+              p(jx) = hi(1)*(2.6d0*ct-1.3d0)    ! it exactly)
+           enddo
+           st = sqrt(1-u(3)*u(3))
+           u(1:2) = st*(/cos(amr_grid_xi(k,3)),sin(amr_grid_xi(k,3))/)
+        elseif(r.lt.0.2d0) then                 ! across it, horizontally
+           t = (/u(1),u(2),0.d0/)
+           t = t/sqrt(sum(t*t))
+           p = (/-t(2),t(1),0.d0/)*1d-3*hi(1) - 1.5d0*hi(1)*t + &
+               (/0.d0,0.d0,merge(p(3),0.3d0*hi(1),p(3).ne.0.d0)/)
+           u = t
         endif
      endif
      call random_number(r)
@@ -184,6 +229,20 @@ program xcheck_rays
         if(amr_tree_present.and.(.not.spher).and.(icross.lt.0).and. &
            (mod(icross,2).eq.0)) then
            if(amr_xyzdim(-icross/2).eq.0) then
+              nstop = nstop + 1
+              exit
+           endif
+        endif
+        if(spher.and.(idx.gt.0)) then
+           if(amr_tree_present) then
+              b => amr_index_to_leaf(idx)%link
+              rhi = amr_finegrid_xi(b%ixyzf(1)+1,1,b%level)
+           else
+              call amr_regular_get_ixyz(idx,jx,jy,jz)
+              rhi = amr_grid_xi(jx+1,1)
+           endif
+           xu = p(1)*u(1) + p(2)*u(2) + p(3)*u(3)
+           if(xu*xu + rhi**2 - (p(1)*p(1) + p(2)*p(2) + p(3)*p(3)).lt.0.d0) then
               nstop = nstop + 1
               exit
            endif

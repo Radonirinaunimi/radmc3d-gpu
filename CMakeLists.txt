@@ -119,6 +119,7 @@ set(RADMC_FORTRAN_SOURCES
   src/bridge/export_sources.f90
   src/bridge/export_emission.f90
   src/bridge/export_align.f90
+  src/bridge/export_rays.f90
 )
 
 # The modules are compiled once into radmc_fortran, which radmc3d (main.f90)

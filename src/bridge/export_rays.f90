@@ -1,0 +1,39 @@
+!=======================================================================
+!  Spherical ray-stepping tables for the C++ engine, as amrray_initialize
+!  leaves them (so call this after it): sines and cosines of the theta and
+!  phi interfaces at each level, and of the grid's edges.
+!=======================================================================
+module export_rays
+  use engine_bridge, only: engine_put, engine_put_table
+  implicit none
+  private
+  public :: engine_export_rays
+  ! RADMC_TABLE_RAY_* of radmc_engine.h
+  integer, parameter :: t_sintsq1=31, t_sintsq2=32, t_costsq1=33, &
+       t_costsq2=34, t_sinp1=35, t_sinp2=36, t_cosp1=37, t_cosp2=38, &
+       t_edges=39
+contains
+
+subroutine engine_export_rays()
+  use amr_module, only: amr_ydim, amr_zdim
+  use amrray_module
+  implicit none
+  doubleprecision :: edges(14)
+  call engine_put(t_sintsq1,amrray_finegrid_sintsq1)
+  call engine_put(t_sintsq2,amrray_finegrid_sintsq2)
+  call engine_put(t_costsq1,amrray_finegrid_costsq1)
+  call engine_put(t_costsq2,amrray_finegrid_costsq2)
+  call engine_put(t_sinp1,amrray_finegrid_sinp1)
+  call engine_put(t_sinp2,amrray_finegrid_sinp2)
+  call engine_put(t_cosp1,amrray_finegrid_cosp1)
+  call engine_put(t_cosp2,amrray_finegrid_cosp2)
+  edges = (/amrray_sint1,amrray_sint2,amrray_cost1,amrray_cost2,    &
+            amrray_sinp1,amrray_sinp2,amrray_cosp1,amrray_cosp2,    &
+            dble(theta1_sgn),dble(theta2_sgn),                      &
+            merge(1.d0,0.d0,thetagrid_cross_equator),               &
+            merge(1.d0,0.d0,amrray_mirror_equator),                 &
+            dble(amr_ydim),dble(amr_zdim)/)
+  call engine_put_table(t_edges,edges,14,1)
+end subroutine engine_export_rays
+
+end module export_rays

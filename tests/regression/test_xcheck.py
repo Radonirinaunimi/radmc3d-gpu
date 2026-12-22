@@ -29,6 +29,9 @@ OCTREES = {
     "spher3d": (100, [R, [0, 0.3, PI / 2], [0, 2.1, 2 * PI]]),
     "spher2d": (100, [R, [0, 0.7, PI / 2, 2.6, PI], [0, 2 * PI]]),
     "spher1d": (100, [R + [9.4, 11.3], [0, PI], [0, 2 * PI]]),
+    # across the equator (no mirror), cyclic phi; Fortran's phi faces are
+    # lines through the axis, so its phi cells must be narrower than pi
+    "spher3dx": (100, [R, [0, 0.7, PI / 2, 2.6, PI], [0, 2.1, 4.2, 2 * PI]]),
 }
 # Layered grids (amr_style = 10): layers "parent ix iy iz nx ny nz", nested
 # three levels deep, one at the edge of the grid (and of cyclic phi).
@@ -53,6 +56,14 @@ CART = {
     "zero": [Z, Z, Z[:3]],
     "regular2d": [X, X[1:], X[:2]],
     "regular1d": [X] + [X[:2]] * 2,
+}
+
+# Regular spherical grids without mirror symmetry: theta and phi edges
+# inside (0, pi) and (0, 2 pi), and the full sphere with cyclic phi
+SPHER = {
+    "wedge": [R, [0.3, 0.9, PI / 2, 2.0, 2.6], [0.4, 1.7, 3.1]],
+    "sphere": [R, [0, 0.7, PI / 2, 2.6, PI], [0, 2.1, 4.0, 2 * PI]],
+    "cap": [R, [0.2, 0.6, 1.1], [0, 1.3, 2.9, 4.4, 2 * PI]],
 }
 
 
@@ -264,12 +275,20 @@ def test_align(radmc3d, tmp_path):
 
 
 @pytest.mark.fortran
-@pytest.mark.parametrize("name", ["run_simple_1", *CART, "run_spher1d_1"])
+@pytest.mark.parametrize(
+    "name",
+    ["run_simple_1", *CART, "run_spher1d_1", "run_spher2d_1_nomirror", *SPHER],
+)
 def test_rays(name, radmc3d, tmp_path):
     """The engine's ray stepping on regular grids == Fortran's: the next
     cell, face crossed, position and (Cartesian) distance of every step."""
     d = tmp_path / name
-    d = write_grid(d, CART[name]) if name in CART else prepare(name, d)
+    if name in CART:
+        write_grid(d, CART[name])
+    elif name in SPHER:
+        write_grid(d, SPHER[name], coord=100)
+    else:
+        prepare(name, d)
     xcheck(radmc3d, d, "rays", "ray mismatches:            0")
 
 
@@ -277,7 +296,16 @@ def test_rays(name, radmc3d, tmp_path):
 @pytest.mark.amr
 @pytest.mark.parametrize(
     "name",
-    ["cart3d", "cart2d", "cart0", "spher1d", "layers", "run_simple_1_layers"],
+    [
+        "cart3d",
+        "cart2d",
+        "cart0",
+        "spher1d",
+        "spher2d",
+        "spher3dx",
+        "layers",
+        "run_simple_1_layers",
+    ],
 )
 def test_rays_tree(name, radmc3d, tmp_path):
     """As test_rays, on oct-trees and layered grids."""

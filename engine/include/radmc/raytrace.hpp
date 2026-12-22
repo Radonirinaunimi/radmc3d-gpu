@@ -1,9 +1,10 @@
 // Ray stepping from cell to cell, for regular grids and oct-trees:
-// amrray_find_next_location_cart and _spher (amrray_module). Spherical
-// grids: radial faces only so far (1-D). Stars as spheres are added later.
+// amrray_find_next_location_cart and _spher (amrray_module). Not yet: mirror
+// symmetry at the equator, and stars as spheres.
 #pragma once
 
 #include <radmc/octree.hpp>
+#include <radmc/table.hpp>
 
 namespace radmc {
 
@@ -48,11 +49,19 @@ struct RegularNodes {
         int i[3];
         index(k, i);
         i[d] += up ? 1 : -1;
+        if (g.cyclic[d]) i[d] = (i[d] + g.n[d]) % g.n[d]; // phi
         return i[d] < 0 || i[d] >= g.n[d]
                    ? -1
                    : i[0] + g.n[0] * (i[1] + g.n[1] * i[2]);
     }
     RADMC_HD int enter(int k, int, bool, double *) const { return k; }
+    // Index along d at the node's level (0-based) and the level
+    RADMC_HD int fine(int k, int d, int &level) const {
+        int i[3];
+        index(k, i);
+        level = 0;
+        return i[d];
+    }
 };
 
 struct TreeNodes {
@@ -67,6 +76,10 @@ struct TreeNodes {
     }
     RADMC_HD int enter(int k, int d, bool up, double p[3]) const {
         return t.enter(k, d, up, p);
+    }
+    RADMC_HD int fine(int k, int d, int &level) const {
+        level = t.level[k];
+        return t.ixyzf[3 * k + d] - 1;
     }
 };
 
@@ -178,18 +191,33 @@ RADMC_HD RayStep next_crossing_cart(const Octree &t,
     return next_crossing_cart(TreeNodes{t}, t.base, r, dsend);
 }
 
+// phi of (x, y) in [0, 2 pi], as Fortran computes it everywhere
+RADMC_HD double phi_of(double x, double y) {
+    const double pi = 3.14159265358979323846264338328, pihalf = pi / 2;
+    if (x == 0) return y >= 0 ? pihalf : 3 * pihalf;
+    double f = std::atan(y / x);
+    if (x > 0) return y < 0 ? f + 2 * pi : f;
+    return f + pi;
+}
+
 // r, theta, phi of a Cartesian point: amr_xyz_to_rthphi
 RADMC_HD void rthphi(const double x[3], double q[3]) {
-    const double pi = 3.14159265358979323846264338328, pihalf = pi / 2;
-    q[0] = std::sqrt(x[0] * x[0] + x[1] * x[1] + x[2] * x[2]);
+    const double pihalf = 3.14159265358979323846264338328 / 2;
+    q[0]                = std::sqrt(x[0] * x[0] + x[1] * x[1] + x[2] * x[2]);
     q[1] = x[2] == 0 ? pihalf : std::acos(x[2] / (q[0] + 1e-199));
-    if (x[0] == 0) q[2] = x[1] >= 0 ? pihalf : 3 * pihalf;
-    else {
-        q[2] = std::atan(x[1] / x[0]);
-        if (x[0] < 0) q[2] += pi;
-        else if (x[1] < 0) q[2] += 2 * pi;
-    }
+    q[2] = phi_of(x[0], x[1]);
 }
+
+// What the spherical stepper needs beyond the grid, as amrray_initialize
+// leaves it (exported, so that host and device use the same bits): sin^2
+// and cos^2 of the theta interfaces (1: nearer the pole, 2: nearer the
+// equator) and sin, cos of the phi interfaces, as (fine index, level), and
+// the same for the edges of the grid.
+struct SpherFaces {
+    TableView<double> sintsq1, sintsq2, costsq1, costsq2;
+    TableView<double> sinp1, sinp2, cosp1, cosp2;
+    TableView<double> edges; // RADMC_TABLE_RAY_EDGES (amr_ydim, amr_zdim last)
+};
 
 // Spherical grids: one call of amrray_find_next_location_spher, with the
 // same arithmetic. Fortran does not return the distance (its callers take
@@ -197,50 +225,183 @@ RADMC_HD void rthphi(const double x[3], double q[3]) {
 template <class Nodes>
 RADMC_HD RayStep next_crossing_spher(const Nodes &m,
     const RegularGrid                            &g,
+    const SpherFaces                             &f,
     RayState                                     &r,
     double                                        dsend) {
-    double       *p        = r.pos;
-    const double *u        = r.dir;
-    const double  shift    = 5.0 * 1e-12; // margin * small
+    const double  pi = 3.14159265358979323846264338328, pihalf = pi / 2;
+    const double  twopi = 2 * pi, tiny = 1e-14, small = 1e-12;
+    const double  shift = 5.0 * 1e-12; // margin * small
+    double       *p     = r.pos;
+    const double *u     = r.dir;
+    const bool    ydim = f.edges(12) != 0, zdim = f.edges(13) != 0;
+    const double *xr = g.xi[0], *xt = g.xi[1], *xp = g.xi[2];
+    const int     nr = g.n[0], nt = g.n[1], np = g.n[2];
     const double  r02      = p[0] * p[0] + p[1] * p[1] + p[2] * p[2];
+    const double  r0       = std::sqrt(r02);
     const double  x0dotdir = p[0] * u[0] + p[1] * u[1] + p[2] * u[2];
-    if (r.cell < 0) { // outside or inside r_in: the first radial face hit
-        const double s00 = x0dotdir >= 0 ? 0 : std::sqrt(r02);
+    auto          at       = [&](double s, double x[3]) {
+        for (int e = 0; e < 3; ++e) x[e] = p[e] + s * u[e];
+    };
+    auto cell_of = [&](int d, double x) { // amrhunt, clamped (cyclic phi)
+        int i = find_cell(g.xi[d], g.n[d], x);
+        if (i >= g.n[d]) return g.cyclic[d] ? 0 : g.n[d] - 1;
+        if (i < 0) return g.cyclic[d] ? g.n[d] - 1 : 0;
+        return i;
+    };
+    auto series = [](double pb, double pabc, double pa, double s00) {
+        const double p2 = pabc * pabc;
+        return -0.5 * pb *
+                   (0.5 * pabc + 0.125 * pabc * pabc + 0.0625 * (p2 * pabc) +
+                       0.0390625 * (p2 * p2)) /
+                   pa +
+               s00;
+    };
+    if (r.cell < 0) { // outside the grid: the first of its faces hit
+        const double s00 = x0dotdir >= 0 ? 0 : r0;
         double       x00[3];
         for (int e = 0; e < 3; ++e)
             x00[e] = x0dotdir >= 0 ? p[e] : p[e] + s00 * u[e];
         const double x00dotdir = x00[0] * u[0] + x00[1] * u[1] + x00[2] * u[2];
         const double r002 = x00[0] * x00[0] + x00[1] * x00[1] + x00[2] * x00[2];
-        const double rin = g.xi[0][0], rout = g.xi[0][g.n[0]];
-        double       det = x00dotdir * x00dotdir + rin * rin - r002;
-        const double ds1 = det <= 0 ? -1e99 : -x00dotdir + std::sqrt(det) + s00;
-        det              = x00dotdir * x00dotdir + rout * rout - r002;
-        const double ds2 = det > 0 && x0dotdir < 0 && rout * rout <= r02
-                               ? -x00dotdir - std::sqrt(det) + s00
-                               : -1e99;
-        int          face  = 0; // 1: r_in from inside, 2: r_out from outside
-        double       cross = 1e99;
-        if (ds1 > 0) face = 1, cross = ds1;
-        if (ds2 >= 0 && ds2 < cross) face = 2, cross = ds2;
+        const double r00  = std::sqrt(r002);
+        bool         val_t = ydim, val_p = zdim && !g.cyclic[2];
+        double dv[3] = {p[0] - r0 * u[0], p[1] - r0 * u[1], p[2] - r0 * u[2]};
+        if (r00 < tiny * r0 || dv[0] * dv[0] + dv[1] * dv[1] + dv[2] * dv[2] <
+                                   (tiny * r0) * (tiny * r0))
+            val_t = val_p = false; // through the origin, or radial
+        // Each face: distance, entry point, its r, theta, phi
+        bool   val[6] = {true, true, val_t, val_t, val_p, val_p};
+        double ds[6], x[6][3], q[6][3];
+        auto   theta_ok = [&](double th) {
+            return !(th <= xt[0] - tiny || th >= xt[nt] + tiny);
+        };
+        auto phi_ok = [&](double ph) {
+            return !zdim || g.cyclic[2] ||
+                   !(ph < xp[0] - tiny || ph > xp[np] + tiny);
+        };
+        auto r_ok = [&](double rr) {
+            return !(rr < xr[0] * 0.99999999999999 ||
+                     rr > xr[nr] * 1.00000000000001);
+        };
+        for (int s = 0; s < 2; ++s) { // r_in from inside, r_out from outside
+            const double rr = xr[s ? nr : 0], r2 = rr * rr;
+            const double det = x00dotdir * x00dotdir + r2 - r002;
+            if (s == 0)
+                ds[0] = det <= 0 ? -1e99 : -x00dotdir + std::sqrt(det) + s00;
+            else
+                ds[1] = det > 0 && x0dotdir < 0 && r2 <= r02
+                            ? -x00dotdir - std::sqrt(det) + s00
+                            : -1e99;
+            if (s == 0 ? ds[0] <= 0 : ds[1] < 0) {
+                val[s] = false;
+                continue;
+            }
+            at(ds[s], x[s]);
+            q[s][0] = rr;
+            q[s][1] = std::acos(x[s][2] / rr);
+            q[s][2] = phi_of(x[s][0], x[s][1]);
+            val[s]  = theta_ok(q[s][1]) && phi_ok(q[s][2]);
+        }
+        for (int s = 0; s < 2; ++s) { // theta: the cones of the grid's edges
+            const int c = 2 + s;
+            if (!val[c]) continue;
+            const double sn = f.edges(s), cs = f.edges(2 + s);
+            const double sgn = f.edges(8 + s), st2 = sn * sn, ct2 = cs * cs;
+            const double pa =
+                ct2 * (u[0] * u[0] + u[1] * u[1]) - st2 * (u[2] * u[2]);
+            const double pb  = 2 * ct2 * (u[0] * x00[0] + u[1] * x00[1]) -
+                               2 * st2 * u[2] * x00[2];
+            const double pc  = ct2 * (x00[0] * x00[0] + x00[1] * x00[1]) -
+                               st2 * (x00[2] * x00[2]);
+            const double det = pb * pb - 4 * pa * pc;
+            if (det <= 0) {
+                val[c] = false;
+                continue;
+            }
+            const double sdet = std::sqrt(det), pabc = 4 * pa * pc / (pb * pb);
+            auto         minus = [&] { // root -(pb - sdet) / 2pa
+                return std::fabs(pabc) > 1e-4 || pb < 0
+                           ? -0.5 * (pb - sdet) / pa + s00
+                           : series(pb, pabc, pa, s00);
+            };
+            auto plus = [&] {
+                return std::fabs(pabc) > 1e-4 || pb > 0
+                           ? -0.5 * (pb + sdet) / pa + s00
+                           : series(pb, pabc, pa, s00);
+            };
+            auto bad = [&](double t) {
+                return t <= 0 || (p[2] + t * u[2]) * sgn < 0;
+            };
+            const bool inward = u[0] * p[0] + u[1] * p[1] <= 0;
+            if ((s == 0 || f.edges(10) != 0) && inward) {
+                ds[c]  = minus();
+                val[c] = !bad(ds[c]);
+            } else {
+                ds[c] = plus();
+                if (bad(ds[c])) {
+                    ds[c]  = minus();
+                    val[c] = !bad(ds[c]);
+                }
+            }
+            if (!val[c]) continue;
+            at(ds[c], x[c]);
+            q[c][0] = std::sqrt(
+                x[c][0] * x[c][0] + x[c][1] * x[c][1] + x[c][2] * x[c][2]);
+            q[c][1] = xt[s ? nt : 0];
+            q[c][2] = phi_of(x[c][0], x[c][1]);
+            val[c]  = r_ok(q[c][0]) && phi_ok(q[c][2]);
+        }
+        for (int s = 0; s < 2; ++s) { // phi: the half-planes of the edges
+            const int c = 4 + s;
+            if (!val[c]) continue;
+            const double sn = f.edges(4 + s), cs = f.edges(6 + s);
+            const double dum1 = p[0] * sn - p[1] * cs;
+            const double dum2 = u[1] * cs - u[0] * sn;
+            ds[c]             = dum2 == 0 ? -1e99 : dum1 / dum2;
+            if (ds[c] <= 0) val[c] = false;
+            at(ds[c], x[c]);
+            q[c][0] = std::sqrt(
+                x[c][0] * x[c][0] + x[c][1] * x[c][1] + x[c][2] * x[c][2]);
+            q[c][1]           = std::acos(x[c][2] / q[c][0]);
+            q[c][2]           = phi_of(x[c][0], x[c][1]);
+            const double edge = xp[s ? np : 0];
+            if (std::fabs(q[c][2] - edge) < 1e-4 ||
+                std::fabs(s ? q[c][2] + twopi - edge : q[c][2] - twopi - edge) <
+                    1e-4)
+                q[c][2] = edge;
+            else val[c] = false;
+            val[c] = val[c] && r_ok(q[c][0]) && theta_ok(q[c][1]);
+        }
+        int    face  = 0;
+        double cross = 1e99;
+        for (int c = 0; c < 6; ++c)
+            if (val[c] && (c == 0 || ds[c] < cross))
+                face = c + 1, cross = ds[c];
         if (face == 0) return {0, 0, 0}; // misses the grid
         if (cross > dsend) { // Fortran keeps icross = the face it would hit
-            for (int e = 0; e < 3; ++e) p[e] = p[e] + dsend * u[e];
+            at(dsend, p);
             return {dsend, face, 0};
         }
-        for (int e = 0; e < 3; ++e) p[e] = p[e] + cross * u[e];
+        const int c = face - 1, d = c / 2;
+        for (int e = 0; e < 3; ++e) p[e] = x[c][e];
         if (face == 1) { // back onto r_in (only there, as in Fortran)
-            const double f =
-                rin / std::sqrt(p[0] * p[0] + p[1] * p[1] + p[2] * p[2]);
-            for (int e = 0; e < 3; ++e) p[e] = p[e] * f;
+            const double s =
+                q[0][0] / std::sqrt(p[0] * p[0] + p[1] * p[1] + p[2] * p[2]);
+            for (int e = 0; e < 3; ++e) p[e] = p[e] * s;
         }
-        double q[3] = {face == 1 ? rin : rout, 0, 0}; // 1-D: theta, phi unused
-        r.cell = m.cell(m.enter(face == 1 ? 0 : g.n[0] - 1, 0, face == 2, q));
+        int i[3];
+        for (int e = 0; e < 3; ++e)
+            i[e] = e == d ? (c % 2 ? g.n[e] - 1 : 0) : cell_of(e, q[c][e]);
+        const int k = i[0] + nr * (i[1] + nt * i[2]);
+        r.cell      = m.cell(m.enter(k, d, c % 2, q[c]));
         return {cross, -face, 0};
     }
+    // Inside a cell: the nearest of its faces, or dsend
     const int k = m.node(r.cell);
     double    lo[3], hi[3];
     m.bounds(k, lo, hi);
-    int    face  = 0; // 1: inner sphere, 2: outer sphere
+    int    face  = 0; // 1, 2: inner, outer sphere; 3, 4: theta (pole side,
+                      // equator side above the equator); 5, 6: phi lo, hi
     double cross = dsend;
     if (x0dotdir < 0) {
         const double det = x0dotdir * x0dotdir + lo[0] * lo[0] - r02;
@@ -250,37 +411,107 @@ RADMC_HD RayStep next_crossing_spher(const Nodes &m,
             if (t < cross) face = 1, cross = t;
         }
     }
-    const double det = x0dotdir * x0dotdir + hi[0] * hi[0] - r02;
-    double       t   = -x0dotdir + std::sqrt(det);
-    if (t < 0) t = 0;
-    if (t < cross) face = 2, cross = t;
-    for (int e = 0; e < 3; ++e) p[e] = p[e] + cross * u[e];
+    {
+        const double det = x0dotdir * x0dotdir + hi[0] * hi[0] - r02;
+        double       t   = -x0dotdir + std::sqrt(det);
+        if (t < 0) t = 0;
+        if (t < cross) face = 2, cross = t;
+    }
+    bool top = true, crossequator = false;
+    if (ydim) {
+        top = lo[1] < pihalf;
+        int          lev;
+        const int    it = m.fine(k, 1, lev);
+        const double c2 = f.costsq2(it, lev);
+        if (c2 == 0 && u[2] != 0) { // the equator
+            const double t = -p[2] / u[2];
+            if (t > 0 && t < cross)
+                face = p[2] < 0 ? 3 : 4, cross = t, crossequator = true;
+        }
+        for (int s = 0; s < 2; ++s) { // cone 1 (pole side), cone 2
+            const double st2 = s ? f.sintsq2(it, lev) : f.sintsq1(it, lev);
+            const double ct2 = s ? c2 : f.costsq1(it, lev);
+            if (s ? ct2 == 0 : !(st2 > 0)) continue;
+            const double pa =
+                ct2 * (u[0] * u[0] + u[1] * u[1]) - st2 * (u[2] * u[2]);
+            const double pb = 2.0 * ct2 * (u[0] * p[0] + u[1] * p[1]) -
+                              2.0 * st2 * u[2] * p[2];
+            const double pc =
+                ct2 * (p[0] * p[0] + p[1] * p[1]) - st2 * (p[2] * p[2]);
+            const double eps = 4.0 * pa * pc / (pb * pb + 1e-99);
+            const double det = pb * pb - 4.0 * pa * pc;
+            if (!(det > 0)) continue;
+            const double e2 = eps * eps;
+            const double sr =
+                1.0 + 0.25 * eps + 0.125 * e2 + 0.078125 * (e2 * eps);
+            double t = -1;
+            if (std::fabs(eps) < 1e-4 && (s ? pb > 0 : pb < 0))
+                t = s ? -(pc / pb) * sr : (pc / std::fabs(pb)) * sr;
+            else if (pa != 0)
+                t = s ? -0.5 * (pb - std::sqrt(det)) / pa
+                      : -0.5 * (pb + std::sqrt(det)) / pa;
+            else continue;
+            if (t > 0 && t < cross) face = (top == (s == 0)) ? 3 : 4, cross = t;
+        }
+    }
+    if (zdim) {
+        int       lev;
+        const int ip = m.fine(k, 2, lev);
+        for (int s = 0; s < 2; ++s) { // only outgoing: dum2 < 0 or > 0
+            const double sn   = s ? f.sinp2(ip, lev) : f.sinp1(ip, lev);
+            const double cs   = s ? f.cosp2(ip, lev) : f.cosp1(ip, lev);
+            const double dum1 = p[0] * sn - p[1] * cs;
+            const double dum2 = u[1] * cs - u[0] * sn;
+            const double t =
+                (s ? dum2 > small : dum2 < -small) ? dum1 / dum2 : -1.0;
+            if (t >= 0 && t < cross) face = 5 + s, cross = t;
+        }
+    }
+    at(cross, p);
+    if (ydim) {
+        if (top ? p[2] < 0 : p[2] > 0) p[2] = 0;
+        if (crossequator && face == (top ? 4 : 3)) p[2] = 0;
+    }
     if (face == 0) return {cross, 0, 0}; // stops inside the cell
-    const bool up   = face == 2;
-    const int  next = m.neighbour(k, 0, up);
+    const int  d    = (face - 1) / 2;
+    const bool up   = face % 2 == 0;
+    const int  next = m.neighbour(k, d, up);
     if (next < 0) { // leaves the grid: a little further, off the face
-        const double f = up ? 1.0 + shift : 1.0 - shift;
-        for (int e = 0; e < 3; ++e) p[e] = p[e] * f;
+        if (d == 0) {
+            const double s = up ? 1.0 + shift : 1.0 - shift;
+            for (int e = 0; e < 3; ++e) p[e] = p[e] * s;
+        } else if (d == 1) {
+            const double rcyl = std::sqrt(p[0] * p[0] + p[1] * p[1]);
+            const double dum  = shift * p[2] / rcyl;
+            p[0]              = up ? p[0] + p[0] * dum : p[0] - p[0] * dum;
+            p[1]              = up ? p[1] + p[1] * dum : p[1] - p[1] * dum;
+            p[2]              = up ? p[2] - shift * rcyl : p[2] + shift * rcyl;
+        } else {
+            p[0] = up ? p[0] - shift * p[1] : p[0] + shift * p[1];
+            p[1] = up ? p[1] + shift * p[0] : p[1] - shift * p[0];
+        }
         r.cell = -1;
         return {cross, face, 0};
     }
     double q[3];
     rthphi(p, q); // a copy: find_subcell's tie moves do not move the ray
-    const int leaf = m.enter(next, 0, !up, q);
+    const int leaf = m.enter(next, d, !up, q);
     r.cell         = m.cell(leaf);
-    return {cross, leaf == next ? face : -(2 - up), 0};
+    return {cross, leaf == next ? face : -(2 * d + 2 - up), 0};
 }
 
 RADMC_HD RayStep next_crossing_spher(const RegularGrid &g,
+    const SpherFaces                                   &f,
     RayState                                           &r,
     double                                              dsend) {
-    return next_crossing_spher(RegularNodes{g}, g, r, dsend);
+    return next_crossing_spher(RegularNodes{g}, g, f, r, dsend);
 }
 
 RADMC_HD RayStep next_crossing_spher(const Octree &t,
+    const SpherFaces                              &f,
     RayState                                      &r,
     double                                         dsend) {
-    return next_crossing_spher(TreeNodes{t}, t.base, r, dsend);
+    return next_crossing_spher(TreeNodes{t}, t.base, f, r, dsend);
 }
 
 } // namespace radmc

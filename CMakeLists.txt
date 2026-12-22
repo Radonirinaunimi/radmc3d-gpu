@@ -13,10 +13,12 @@
 #     RADMC_OPENMP        ON   Build the OpenMP-parallel version (-fopenmp).
 #     RADMC_BOUNDS_CHECK  OFF  Enable runtime array bounds checking.
 #     RADMC_CUDA          OFF  Build the engine's CUDA backend (CUDA toolkit).
-#     RADMC_CUDA_FMAD     ON   Fuse multiply-adds on the GPU (faster). OFF by
-#                              default with BUILD_TESTING: the GPU then matches
-#                              the CPU bitwise (FMA rounds differently and can
-#                              change the face a ray crosses at a cell corner).
+#     RADMC_FMA           ON   Fuse multiply-adds (faster). OFF by default
+#                              with BUILD_TESTING: the engine (CPU and GPU)
+#                              then matches the Fortran code bitwise. FMA
+#                              rounds differently, GCC fuses differently in
+#                              Fortran and C++, and it can change the face a
+#                              ray crosses at a cell corner.
 #     RADMC_USERDEF_FILE  src/userdef_module.f90
 #                              userdef_module.f90 to compile in. Point it to a
 #                              model directory's own file, e.g.
@@ -69,9 +71,16 @@ option(RADMC_OPENMP       "Build the OpenMP-parallel version of RADMC-3D" ON)
 option(RADMC_BOUNDS_CHECK "Enable runtime array bounds checking"          OFF)
 option(RADMC_CUDA         "Build the CUDA backend of the engine"          OFF)
 if(BUILD_TESTING)
-  option(RADMC_CUDA_FMAD "Fuse multiply-adds on the GPU" OFF)
+  option(RADMC_FMA "Fuse multiply-adds" OFF)
 else()
-  option(RADMC_CUDA_FMAD "Fuse multiply-adds on the GPU" ON)
+  option(RADMC_FMA "Fuse multiply-adds" ON)
+endif()
+if(NOT RADMC_FMA)
+  add_compile_options(
+    $<$<COMPILE_LANG_AND_ID:Fortran,GNU>:-ffp-contract=off>
+    $<$<COMPILE_LANG_AND_ID:CXX,GNU,Clang,AppleClang>:-ffp-contract=off>
+    $<$<COMPILE_LANGUAGE:CUDA>:--fmad=false>
+    $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=-ffp-contract=off>)
 endif()
 set(RADMC_USERDEF_FILE "${PROJECT_SOURCE_DIR}/src/userdef_module.f90" CACHE FILEPATH
     "userdef_module.f90 to compile into radmc3d (model-specific user hooks)")
@@ -162,8 +171,7 @@ if(RADMC_CUDA)
   target_compile_definitions(radmc_engine PUBLIC RADMC_CUDA)
   target_compile_features(radmc_engine PUBLIC cuda_std_20)
   target_compile_options(radmc_engine PUBLIC
-    $<$<COMPILE_LANGUAGE:CUDA>:--extended-lambda>
-    $<$<AND:$<COMPILE_LANGUAGE:CUDA>,$<NOT:$<BOOL:${RADMC_CUDA_FMAD}>>>:--fmad=false>)
+    $<$<COMPILE_LANGUAGE:CUDA>:--extended-lambda>)
 endif()
 # OpenMP for the engine's host loops. Apple Clang has none: they run serially.
 if(RADMC_OPENMP)
@@ -224,6 +232,6 @@ message(STATUS "  Build type          : ${CMAKE_BUILD_TYPE}")
 message(STATUS "  RADMC_OPENMP        : ${RADMC_OPENMP}")
 message(STATUS "  RADMC_BOUNDS_CHECK  : ${RADMC_BOUNDS_CHECK}")
 message(STATUS "  RADMC_CUDA          : ${RADMC_CUDA} ${CMAKE_CUDA_ARCHITECTURES}")
-message(STATUS "  RADMC_CUDA_FMAD     : ${RADMC_CUDA_FMAD}")
+message(STATUS "  RADMC_FMA           : ${RADMC_FMA}")
 message(STATUS "  Engine host OpenMP  : ${OpenMP_CXX_FOUND}")
 message(STATUS "  RADMC_USERDEF_FILE  : ${_radmc_userdef}")

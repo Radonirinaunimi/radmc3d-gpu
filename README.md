@@ -60,6 +60,15 @@ radmc3d image lambda 1000 incl 60 phi 30     # image at 1 mm -> image.out
 
 `radmc3d` returns exit status 0 even when it stops with an error, so look at its output for lines with `ERROR`, and check that the output files were written. Results of the thermal Monte Carlo run differ slightly between runs with more than one OpenMP thread, because the threads take photons in a different order. With a serial build, the same inputs give identical output files.
 
+### Running the tests
+
+The regression tests run `radmc3d` on 13 of the example models, with fewer photons (about 30 s in total). With [uv](https://docs.astral.sh/uv/), which installs their Python dependencies (`pytest`, `numpy`, `matplotlib`, `scipy`) into `.venv/`:
+
+```sh
+uv run --group test pytest tests/regression          # tests build/radmc3d
+uv run --group test pytest tests/regression --radmc3d path/to/radmc3d -m spherical
+```
+
 ## Branches
 Updates to RADMC-3D are done carefully. A major new features is typically first offered in a branch (git branch, in github, see the button that says 'master'; if you click on it, you will see other branches).
 

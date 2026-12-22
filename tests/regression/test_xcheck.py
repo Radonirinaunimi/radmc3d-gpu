@@ -209,3 +209,15 @@ def test_sources(model, extra, radmc3d, tmp_path):
     out = xcheck(radmc3d, d, "sources", "table mismatches:            0")
     if extra:
         assert "extlum:            1  heatsource:            1" in out, out
+
+
+@pytest.mark.fortran
+@pytest.mark.parametrize(
+    "model", ["run_simple_1", "run_simple_1_twodustspec", "run_ppdisk_simple_1"]
+)
+def test_emission(model, radmc3d, tmp_path):
+    """The engine's emission tables, and dust temperature from energy ==
+    compute_dusttemp_energy_bd and compute_dusttemp_coupled_bd."""
+    d = prepare(model, tmp_path / model)
+    out = xcheck(radmc3d, d, "emission", "temperature mismatches:            0")
+    assert "table mismatches:            0" in out, out

@@ -12,7 +12,15 @@ module engine_bridge
   implicit none
   private
   public :: compute_backend, engine_parse_namelist, engine_start, &
-            engine_export_grid, engine_put_table, engine_put_itable
+            engine_export_grid, engine_put_table, engine_put_itable, &
+            engine_put
+  !
+  ! engine_put(id,a): table id from the allocatable array a, with its
+  ! sizes; removed if a is not allocated
+  !
+  interface engine_put
+     module procedure put1, put2, put3
+  end interface
   !
   ! 0 = fortran, otherwise RADMC_BACKEND_CPU (1) or RADMC_BACKEND_CUDA (2)
   !
@@ -202,6 +210,30 @@ subroutine engine_put_itable(id,a,n0,n1)
   if(radmc_engine_set_itable(id,a,int(n0,c_long_long), &
        int(n1,c_long_long)).ne.0) call put_failed(id)
 end subroutine engine_put_itable
+
+subroutine put1(id,a)
+  implicit none
+  integer :: id
+  double precision, allocatable :: a(:)
+  if(.not.allocated(a)) call engine_put_table(id,(/0.d0/),0,0)
+  if(allocated(a)) call engine_put_table(id,a,size(a),1)
+end subroutine put1
+
+subroutine put2(id,a)
+  implicit none
+  integer :: id
+  double precision, allocatable :: a(:,:)
+  if(.not.allocated(a)) call engine_put_table(id,(/0.d0/),0,0)
+  if(allocated(a)) call engine_put_table(id,a,size(a,1),size(a,2))
+end subroutine put2
+
+subroutine put3(id,a)
+  implicit none
+  integer :: id
+  double precision, allocatable :: a(:,:,:)
+  if(.not.allocated(a)) call engine_put_table(id,(/0.d0/),0,0)
+  if(allocated(a)) call engine_put_table(id,a,size(a,1),size(a)/size(a,1))
+end subroutine put3
 
 subroutine put_failed(id)
   implicit none

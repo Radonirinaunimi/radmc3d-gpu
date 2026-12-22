@@ -99,6 +99,7 @@ set(RADMC_FORTRAN_SOURCES
   src/bridge/export_fields.f90
   src/bridge/export_dust.f90
   src/bridge/export_sources.f90
+  src/bridge/export_emission.f90
 )
 
 # The modules are compiled once into radmc_fortran, which radmc3d (main.f90)
@@ -180,7 +181,7 @@ if(BUILD_TESTING)
   target_link_libraries(unit_tests PRIVATE radmc_engine Catch2::Catch2WithMain)
   add_test(NAME unit_tests COMMAND unit_tests)
   # Run in a model directory by tests/regression/test_xcheck.py
-  foreach(x grid fields dust sources)
+  foreach(x grid fields dust sources emission)
     add_executable(xcheck_${x} tests/xcheck/xcheck_${x}.f90
                                tests/xcheck/xcheck.cpp)
     target_include_directories(xcheck_${x} PRIVATE engine/src)

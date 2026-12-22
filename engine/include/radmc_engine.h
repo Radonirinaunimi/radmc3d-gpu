@@ -99,6 +99,13 @@ enum {
     RADMC_TABLE_STELLARSRC_SPECCUM, /* stellarsrc_speccum(nfreq + 1, ntempl) */
     RADMC_TABLE_BC_LUMCUM,          /* mc_bc_lumcum(7) */
     RADMC_TABLE_BC_CUMSPEC,         /* mc_bc_cumspec(nfreq + 1, 2, 3) */
+    /* Emission, as make_emiss_dbase and mrw_make_planckopac_dbase leave it */
+    RADMC_TABLE_DB_TEMP,          /* db_temp(ntemp) */
+    RADMC_TABLE_DB_ENERTEMP,      /* db_enertemp(ntemp, nspec) */
+    RADMC_TABLE_DB_LOGENERTEMP,   /* db_logenertemp(ntemp, nspec) */
+    RADMC_TABLE_DB_CUMULNORM,     /* db_cumulnorm(nfreq + 1, ntemp, nspec) */
+    RADMC_TABLE_MRW_TEMP,         /* mrw_db_temp(ntemp) */
+    RADMC_TABLE_MRW_KAPPA_PLANCK, /* mrw_db_kappa_abs_planck(ntemp, nspec) */
     RADMC_NTABLES
 };
 enum {

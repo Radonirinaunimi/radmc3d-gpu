@@ -126,3 +126,12 @@ extern "C" long long xcheck_table_size(int id, int is_int, int dim) {
     if (is_int) return dim ? model().itable[id].n1 : model().itable[id].n0;
     return dim ? model().table[id].n1 : model().table[id].n0;
 }
+
+extern "C" double xcheck_temp_energy(double ener, int s) {
+    return model().emission().temp_energy(ener, s);
+}
+
+extern "C" double
+xcheck_temp_coupled(const double *rho, double entotal, double vol) {
+    return model().emission().temp_coupled(rho, entotal, vol);
+}

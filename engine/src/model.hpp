@@ -4,6 +4,7 @@
 
 #include <radmc/buffer.hpp>
 #include <radmc/dust.hpp>
+#include <radmc/emission.hpp>
 #include <radmc/field.hpp>
 #include <radmc/octree.hpp>
 #include <radmc/table.hpp>
@@ -27,6 +28,12 @@ struct Model {
     // Tables, by RADMC_TABLE_* and RADMC_ITABLE_*
     Table<double>  table[RADMC_NTABLES];
     Table<int>     itable[RADMC_NITABLES];
+
+    EmissionDb     emission() const {
+        return {table[RADMC_TABLE_DB_TEMP].view(),
+            table[RADMC_TABLE_DB_ENERTEMP].view(),
+            table[RADMC_TABLE_DB_LOGENERTEMP].view()};
+    }
 };
 
 Model &model();

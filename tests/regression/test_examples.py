@@ -1,13 +1,7 @@
 """Run radmc3d on copies of the examples/ models, with fewer photons."""
 
-import os
-import re
-import shutil
-import subprocess
-import sys
-
 import pytest
-from conftest import ROOT
+from conftest import prepare, run, userdef_build
 
 NPHOT = 10_000
 OUTPUT = {
@@ -57,25 +51,6 @@ XFAIL = {
 }
 
 
-def run(args, cwd, check=False, **kw):
-    r = subprocess.run(args, cwd=cwd, capture_output=True, text=True, **kw)
-    assert not check or r.returncode == 0, (
-        f"{r.stdout[-3000:]}{r.stderr[-3000:]}"
-    )
-    return r
-
-
-def userdef_build(src, build):
-    """radmc3d with the model's own userdef_module.f90 compiled in."""
-    run(
-        ["cmake", "-S", ROOT, "-B", build, f"-DRADMC_USERDEF_FILE={src}"],
-        ROOT,
-        check=True,
-    )
-    run(["cmake", "--build", build, "-j"], ROOT, check=True)
-    return build / "radmc3d"
-
-
 @pytest.mark.fortran
 @pytest.mark.parametrize(
     "model,cmds",
@@ -91,21 +66,9 @@ def userdef_build(src, build):
     ],
 )
 def test_example(model, cmds, radmc3d, tmp_path):
-    d = shutil.copytree(ROOT / "examples" / model, tmp_path / model)
+    d = prepare(model, tmp_path / model, nphot=NPHOT, nphot_scat=NPHOT)
     if (d / "userdef_module.f90").exists():
         radmc3d = userdef_build(d / "userdef_module.f90", tmp_path / "build")
-    env = {**os.environ, "PYTHONPATH": str(ROOT / "python" / "radmc3dPy")}
-    run([sys.executable, "problem_setup.py"], d, env=env, check=True)
-
-    inp = d / "radmc3d.inp"
-    keep = [
-        line
-        for line in inp.read_text().splitlines()
-        if not re.match(r"\s*nphot(_scat)?\s*=", line)
-    ]
-    inp.write_text(
-        "\n".join(keep + [f"nphot = {NPHOT}", f"nphot_scat = {NPHOT}"]) + "\n"
-    )
 
     for cmd in cmds:
         r = run([radmc3d, *cmd.split()], d)

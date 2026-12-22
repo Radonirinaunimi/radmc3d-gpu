@@ -1,4 +1,7 @@
 import os
+import shutil
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -16,7 +19,7 @@ def pytest_addoption(parser):
 
 def pytest_configure(config):
     markers = (
-        "fortran mctherm image sed lines scattering polarization "
+        "fortran stats mctherm image sed lines scattering polarization "
         "multispecies spherical amr layers thermbc userdef"
     )
     for m in markers.split():
@@ -29,3 +32,39 @@ def radmc3d(request):
     if not exe.is_file():
         pytest.exit(f"radmc3d not found: {exe} (build it or pass --radmc3d)")
     return exe
+
+
+def run(args, cwd, check=False, **kw):
+    r = subprocess.run(args, cwd=cwd, capture_output=True, text=True, **kw)
+    assert not check or r.returncode == 0, (
+        f"{r.stdout[-3000:]}{r.stderr[-3000:]}"
+    )
+    return r
+
+
+def prepare(model, d, **inp):
+    """Copy an examples/ model to d, run its setup, then override keys of
+    radmc3d.inp, e.g. prepare(model, d, nphot=10_000, iseed=-1)."""
+    shutil.copytree(ROOT / "examples" / model, d)
+    env = {**os.environ, "PYTHONPATH": str(ROOT / "python" / "radmc3dPy")}
+    run([sys.executable, "problem_setup.py"], d, check=True, env=env)
+    f = d / "radmc3d.inp"
+    lines = [
+        line
+        for line in f.read_text().splitlines()
+        if line.split("=")[0].strip() not in inp
+    ]
+    lines += [f"{k} = {v}" for k, v in inp.items()]
+    f.write_text("\n".join(lines) + "\n")
+    return d
+
+
+def userdef_build(src, build):
+    """radmc3d with the model's own userdef_module.f90 compiled in."""
+    run(
+        ["cmake", "-S", ROOT, "-B", build, f"-DRADMC_USERDEF_FILE={src}"],
+        ROOT,
+        check=True,
+    )
+    run(["cmake", "--build", build, "-j"], ROOT, check=True)
+    return build / "radmc3d"

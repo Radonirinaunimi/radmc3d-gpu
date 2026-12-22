@@ -1,14 +1,19 @@
 !=======================================================================
 !  Checks the engine's ray stepping against amrray_find_next_location_cart
-!  for the model in the current directory: rays from random points in and
+!  or _spher for the model in the current directory. Cartesian: rays from
+!  random points in and
 !  around the grid, also axis-parallel, and diagonal or axis-parallel from
 !  cell centres (which hit cell corners, and the child boundaries of finer
 !  neighbours, exactly), each with no end distance, a random one
 !  or exactly that of the first step. Not along the grid's edge: there
 !  amrhunt's uninitialised guess makes Fortran stop (6203) or not.
+!  Spherical: random rays, radial ones, ones tangent to a radial interface
+!  (mostly r_in), their impact parameter on it or an ulp off, and ones from
+!  an axis, outside r_out or inside r_in, perpendicular to it (x.u = 0).
 !  Every step starts both codes from Fortran's state and compares the next
-!  cell, the face crossed, the new position and the distance, all bitwise
-!  (the engine does the same arithmetic). A ray stops
+!  cell, the face crossed, the new position and (Cartesian only: the
+!  spherical routine does not return it) the distance, all bitwise (the
+!  engine does the same arithmetic). A ray stops
 !  where the engine needs its corner fallback: Fortran would loop forever
 !  there (counted as "fortran would hang"), and where it enters an oct-tree
 !  through the upper face of an inactive dimension: amrray_find_subcell
@@ -42,6 +47,8 @@ program xcheck_rays
   type(amr_branch), pointer :: b
   integer, allocatable :: seed(:)
   double precision :: lo(3),hi(3),p(3),u(3),q(3),dsend,ds,es,r,ct,st
+  double precision :: b0,t(3)
+  logical :: spher
   character(len=32) :: arg
   logical :: arrived
   !
@@ -63,6 +70,7 @@ program xcheck_rays
   lo = (/amr_grid_xi(1,1),amr_grid_xi(1,2),amr_grid_xi(1,3)/)
   hi = (/amr_grid_xi(amr_grid_nx+1,1),amr_grid_xi(amr_grid_ny+1,2), &
          amr_grid_xi(amr_grid_nz+1,3)/)
+  spher = amr_coordsystem.ge.100
   nbad = 0; nstep = 0; nhang = 0; nstop = 0
   do iray=1,nray
      !
@@ -113,8 +121,47 @@ program xcheck_rays
         endif
         u = u/sqrt(sum(u*u))
      endif
+     if(spher) then
+        do k=1,3
+           call random_number(r)
+           p(k) = hi(1)*(2.6d0*r-1.3d0)
+        enddo
+        call random_number(r)
+        ct = 2*r-1
+        st = sqrt(1-ct*ct)
+        call random_number(r)
+        u = (/st*cos(twopi*r),st*sin(twopi*r),ct/)
+        call random_number(r)
+        if((r.ge.0.6d0).and.(r.lt.0.8d0)) then  ! radial
+           u = merge(1.d0,-1.d0,r.lt.0.7d0)*p/sqrt(sum(p*p))
+        elseif(r.ge.0.8d0) then                 ! tangent to a sphere
+           b0 = amr_grid_xi(1,1)
+           call random_number(r)
+           if(r.lt.0.3d0) b0 = amr_grid_xi(1+int(r*amr_grid_nx/0.3d0),1)
+           call random_number(r)
+           if(r.lt.0.25d0) then
+              b0 = nearest(b0,1.d0)
+           elseif(r.lt.0.5d0) then
+              b0 = nearest(b0,-1.d0)
+           endif
+           p = u                                ! n: closest approach
+           t = (/u(2),-u(1),0.d0/)              ! t perpendicular to n
+           t = t/sqrt(sum(t*t))
+           p = b0*p - 1.5d0*hi(1)*t
+           u = t
+           if(r.ge.0.75d0) then                 ! from an axis, x.u = 0
+              k = 1 + int(12*(r-0.75d0))
+              b0 = merge(lo(1)*0.5d0,hi(1)*1.1d0,r.lt.0.875d0)
+              p = 0
+              p(k) = merge(b0,-b0,u(1).gt.0)
+              u(k) = 0
+              u = u/sqrt(sum(u*u))
+           endif
+        endif
+     endif
      call random_number(r)
      dsend = merge(1d99,r*2*maxval(hi-lo),r.lt.0.4d0)
+     if(spher) dsend = merge(1d99,r*4*hi(1),r.lt.0.4d0)
      if(r.ge.0.8d0) then
         q = p
         k = xcheck_locate(p(1),p(2),p(3))
@@ -134,14 +181,21 @@ program xcheck_rays
            nhang = nhang + 1
            exit
         endif
-        if(amr_tree_present.and.(icross.lt.0).and.(mod(icross,2).eq.0)) then
+        if(amr_tree_present.and.(.not.spher).and.(icross.lt.0).and. &
+           (mod(icross,2).eq.0)) then
            if(amr_xyzdim(-icross/2).eq.0) then
               nstop = nstop + 1
               exit
            endif
         endif
-        call amrray_find_next_location_cart(dsend,p(1),p(2),p(3),u(1), &
-             u(2),u(3),idx,idxnext,ds,arrived)
+        if(spher) then
+           ds = es
+           call amrray_find_next_location_spher(dsend,p(1),p(2),p(3),u(1), &
+                u(2),u(3),idx,idxnext,ds,arrived)
+        else
+           call amrray_find_next_location_cart(dsend,p(1),p(2),p(3),u(1), &
+                u(2),u(3),idx,idxnext,ds,arrived)
+        endif
         nstep = nstep + 1
         if((k.ne.idxnext-1).or.(icross.ne.amrray_icross).or. &
            any(q.ne.p).or.((idx.gt.0).and.(es.ne.ds))) then

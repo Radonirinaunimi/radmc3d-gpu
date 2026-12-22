@@ -17,8 +17,11 @@
 !  whose round-off exceeds Fortran's self-check tolerance (STOP 1132). Not
 !  entering in the equator plane: theta = pi/2 is an interface, and
 !  amrhunt's uninitialised guess picks the hemisphere.
-!  Every step starts both codes from Fortran's state and compares the next
-!  cell, the face crossed, the new position and (Cartesian only: the
+!  With mirror symmetry rays start at z >= 0, and some go down onto the
+!  mirror from a midplane cell (or from in or outside the grid at its
+!  theta), ending before, exactly at or after it. Every step starts both codes from Fortran's state and compares the
+!  next cell, the face crossed, the new position and direction (reflected
+!  at the mirror) and (Cartesian only: the
 !  spherical routine does not return it) the distance, all bitwise (the
 !  engine does the same arithmetic). A ray stops
 !  where the engine needs its corner fallback: Fortran would loop forever
@@ -59,7 +62,7 @@ program xcheck_rays
   type(amr_branch), pointer :: b
   integer, allocatable :: seed(:)
   double precision :: lo(3),hi(3),p(3),u(3),q(3),dsend,ds,es,r,ct,st
-  double precision :: b0,t(3),rhi,xu
+  double precision :: b0,t(3),rhi,xu,w(3)
   integer :: jx,jy,jz
   logical :: spher
   character(len=32) :: arg
@@ -204,14 +207,47 @@ program xcheck_rays
            u = t
         endif
      endif
+     if(amrray_mirror_equator) then           ! z >= 0: reflect the ray
+        if(p(3).lt.0.d0) then
+           p(3) = -p(3)
+           u(3) = -u(3)
+        endif
+        if((p(3).eq.0.d0).and.(u(3).lt.0.d0)) u(3) = -u(3)
+     endif
      call random_number(r)
      dsend = merge(1d99,r*2*maxval(hi-lo),r.lt.0.4d0)
      if(spher) dsend = merge(1d99,r*4*hi(1),r.lt.0.4d0)
      if(r.ge.0.8d0) then
         q = p
+        w = u
         k = xcheck_locate(p(1),p(2),p(3))
-        call xcheck_ray_step(q,u,k,1d99,es,icross,stuck)
+        call xcheck_ray_step(q,w,k,1d99,es,icross,stuck)
         if(es.gt.0) dsend = es
+     endif
+     call random_number(r)
+     if(amrray_mirror_equator.and.(r.lt.0.2d0)) then
+        !
+        ! Down onto the mirror from a midplane cell (or at its theta from
+        ! inside r_in or outside r_out), ending before, exactly at
+        ! (Fortran's own distance) or after it: the stepper reflects u only
+        ! when the ray gets there (the transport undoes it if the photon is
+        ! scattered on the way)
+        !
+        call random_number(t)
+        p = (/(0.5d0*lo(1) + (1.3d0*hi(1)-0.5d0*lo(1))*t(1)), &
+             amr_grid_xi(amr_grid_ny,2) + &
+             (hi(2)-amr_grid_xi(amr_grid_ny,2))*t(2), &
+             lo(3) + (hi(3)-lo(3))*t(3)/)
+        if(amr_zdim.eq.0) p(3) = 0.3d0
+        p = p(1)*(/sin(p(2))*cos(p(3)),sin(p(2))*sin(p(3)),cos(p(2))/)
+        call random_number(ct)
+        u(3) = -ct
+        st = sqrt(1-ct*ct)
+        call random_number(ct)
+        u(1:2) = st*(/cos(twopi*ct),sin(twopi*ct)/)
+        dsend = -p(3)/u(3)*merge(0.5d0,merge(1.d0,1.5d0,r.lt.0.1d0), &
+             r.lt.0.05d0)
+        if(r.ge.0.15d0) dsend = 1d99
      endif
      !
      ! Walk: Fortran from its own state, the engine from the same state
@@ -220,8 +256,9 @@ program xcheck_rays
      cell = xcheck_locate(p(1),p(2),p(3))
      do ns=1,100000
         q = p
+        w = u
         k = cell
-        call xcheck_ray_step(q,u,k,dsend,es,icross,stuck)
+        call xcheck_ray_step(q,w,k,dsend,es,icross,stuck)
         if(stuck.ne.0) then
            nhang = nhang + 1
            exit
@@ -257,7 +294,7 @@ program xcheck_rays
         endif
         nstep = nstep + 1
         if((k.ne.idxnext-1).or.(icross.ne.amrray_icross).or. &
-           any(q.ne.p).or.((idx.gt.0).and.(es.ne.ds))) then
+           any(q.ne.p).or.any(w.ne.u).or.((idx.gt.0).and.(es.ne.ds))) then
            nbad = nbad + 1
            if(nbad.le.5) write(stdo,*) 'mismatch: ray ',iray,' step ',ns, &
                 ' cell ',idxnext-1,k,' icross ',amrray_icross,icross, &

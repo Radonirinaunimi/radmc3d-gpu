@@ -1,6 +1,6 @@
 // Ray stepping from cell to cell, for regular grids and oct-trees:
-// amrray_find_next_location_cart and _spher (amrray_module). Not yet: mirror
-// symmetry at the equator, and stars as spheres.
+// amrray_find_next_location_cart and _spher (amrray_module). Not yet: stars
+// as spheres.
 #pragma once
 
 #include <radmc/octree.hpp>
@@ -228,12 +228,22 @@ RADMC_HD RayStep next_crossing_spher(const Nodes &m,
     const SpherFaces                             &f,
     RayState                                     &r,
     double                                        dsend) {
-    const double  pi = 3.14159265358979323846264338328, pihalf = pi / 2;
-    const double  twopi = 2 * pi, tiny = 1e-14, small = 1e-12;
-    const double  shift = 5.0 * 1e-12; // margin * small
-    double       *p     = r.pos;
-    const double *u     = r.dir;
-    const bool    ydim = f.edges(12) != 0, zdim = f.edges(13) != 0;
+    const double pi = 3.14159265358979323846264338328, pihalf = pi / 2;
+    const double twopi = 2 * pi, tiny = 1e-14, small = 1e-12;
+    const double shift = 5.0 * 1e-12; // margin * small
+    double      *p = r.pos, *u = r.dir;
+    const bool   ydim = f.edges(12) != 0, zdim = f.edges(13) != 0;
+    // Mirror at the equator: rays stay at z >= 0 (at z = 0 going up), so a
+    // ray below it is reflected, its theta too
+    const bool   mirror  = f.edges(11) != 0;
+    auto         reflect = [&](double *th) {
+        if (!mirror) return;
+        if (p[2] == 0) u[2] = std::fabs(u[2]);
+        else if (p[2] < 0) {
+            p[2] = -p[2], u[2] = -u[2];
+            if (th) *th = pi - *th;
+        }
+    };
     const double *xr = g.xi[0], *xt = g.xi[1], *xp = g.xi[2];
     const int     nr = g.n[0], nt = g.n[1], np = g.n[2];
     const double  r02      = p[0] * p[0] + p[1] * p[1] + p[2] * p[2];
@@ -270,10 +280,12 @@ RADMC_HD RayStep next_crossing_spher(const Nodes &m,
                                    (tiny * r0) * (tiny * r0))
             val_t = val_p = false; // through the origin, or radial
         // Each face: distance, entry point, its r, theta, phi
-        bool   val[6] = {true, true, val_t, val_t, val_p, val_p};
+        // with a mirror the lower theta edge is the reflected upper one
+        bool   val[6] = {true, true, val_t, val_t && !mirror, val_p, val_p};
         double ds[6], x[6][3], q[6][3];
-        auto   theta_ok = [&](double th) {
-            return !(th <= xt[0] - tiny || th >= xt[nt] + tiny);
+        const double tmax     = mirror ? pi - xt[0] : xt[nt];
+        auto         theta_ok = [&](double th) {
+            return !(th <= xt[0] - tiny || th >= tmax + tiny);
         };
         auto phi_ok = [&](double ph) {
             return !zdim || g.cyclic[2] ||
@@ -380,10 +392,12 @@ RADMC_HD RayStep next_crossing_spher(const Nodes &m,
         if (face == 0) return {0, 0, 0}; // misses the grid
         if (cross > dsend) { // Fortran keeps icross = the face it would hit
             at(dsend, p);
+            reflect(nullptr);
             return {dsend, face, 0};
         }
         const int c = face - 1, d = c / 2;
         for (int e = 0; e < 3; ++e) p[e] = x[c][e];
+        if (face != 3) reflect(&q[c][1]); // not for theta1 (as in Fortran)
         if (face == 1) { // back onto r_in (only there, as in Fortran)
             const double s =
                 q[0][0] / std::sqrt(p[0] * p[0] + p[1] * p[1] + p[2] * p[2]);
@@ -470,12 +484,17 @@ RADMC_HD RayStep next_crossing_spher(const Nodes &m,
     at(cross, p);
     if (ydim) {
         if (top ? p[2] < 0 : p[2] > 0) p[2] = 0;
-        if (crossequator && face == (top ? 4 : 3)) p[2] = 0;
+        if (crossequator && face == (top ? 4 : 3)) {
+            p[2] = 0;
+            if (mirror) u[2] = std::fabs(u[2]);
+        }
     }
     if (face == 0) return {cross, 0, 0}; // stops inside the cell
-    const int  d    = (face - 1) / 2;
-    const bool up   = face % 2 == 0;
-    const int  next = m.neighbour(k, d, up);
+    const int  d  = (face - 1) / 2;
+    const bool up = face % 2 == 0;
+    // reflected at the mirror: back into the same cell
+    const int  next =
+        crossequator && mirror && face == 4 ? k : m.neighbour(k, d, up);
     if (next < 0) { // leaves the grid: a little further, off the face
         if (d == 0) {
             const double s = up ? 1.0 + shift : 1.0 - shift;

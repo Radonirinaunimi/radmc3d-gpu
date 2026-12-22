@@ -137,7 +137,7 @@ xcheck_temp_coupled(const double *rho, double entotal, double vol) {
 }
 
 extern "C" void xcheck_ray_step(double pos[3],
-    const double                       dir[3],
+    double                             dir[3],
     int                               *cell,
     double                             dsend,
     double                            *ds,
@@ -157,7 +157,7 @@ extern "C" void xcheck_ray_step(double pos[3],
     else
         s = m.has_tree ? radmc::next_crossing_cart(m.tree, r, dsend)
                        : radmc::next_crossing_cart(m.grid, r, dsend);
-    for (int d = 0; d < 3; ++d) pos[d] = r.pos[d];
+    for (int d = 0; d < 3; ++d) pos[d] = r.pos[d], dir[d] = r.dir[d];
     *cell   = r.cell;
     *ds     = s.ds;
     *icross = s.icross;

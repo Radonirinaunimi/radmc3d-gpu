@@ -1,5 +1,6 @@
+#include "model.hpp"
 #include <cstdio>
-#include <radmc/buffer.hpp>
+#include <cstring>
 #include <radmc_engine.h>
 #include <stdexcept>
 #include <string>
@@ -39,6 +40,32 @@ std::string describe(int backend) {
 }
 
 } // namespace
+
+radmc::Model &radmc::model() {
+    static Model m;
+    return m;
+}
+
+extern "C" int radmc_engine_set_regular_grid(int coord,
+    const int                                    n[3],
+    const int                                    cyclic[3],
+    const double                                *xi0,
+    const double                                *xi1,
+    const double                                *xi2) {
+    try {
+        radmc::Model &m     = radmc::model();
+        const double *xi[3] = {xi0, xi1, xi2};
+        m.grid.coord        = coord;
+        for (int d = 0; d < 3; ++d) {
+            m.xi[d] = radmc::Buffer<double>(n[d] + 1);
+            std::memcpy(m.xi[d].data(), xi[d], (n[d] + 1) * sizeof(double));
+            m.grid.n[d]      = n[d];
+            m.grid.cyclic[d] = cyclic[d] != 0;
+            m.grid.xi[d]     = m.xi[d].data();
+        }
+        return 0;
+    } catch (const std::exception &) { return 1; }
+}
 
 extern "C" int radmc_engine_init(int abi, int backend, char *msg, int len) {
     int         status = 1;

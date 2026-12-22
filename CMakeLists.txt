@@ -79,7 +79,6 @@ endif()
 #  derived automatically by CMake's Fortran dependency scanning.
 # -----------------------------------------------------------------------------
 set(RADMC_FORTRAN_SOURCES
-  src/main.f90
   src/rtglobal_module.f90
   src/montecarlo_module.f90
   src/dust_module.f90
@@ -99,28 +98,32 @@ set(RADMC_FORTRAN_SOURCES
   src/bridge/engine_bridge.f90
 )
 
-add_executable(radmc3d ${RADMC_FORTRAN_SOURCES} "${_radmc_userdef}")
+# The modules are compiled once into radmc_fortran, which radmc3d (main.f90)
+# and the cross-check tests (tests/xcheck) link.
+add_library(radmc_fortran OBJECT ${RADMC_FORTRAN_SOURCES} "${_radmc_userdef}")
+add_executable(radmc3d src/main.f90)
+target_link_libraries(radmc3d PRIVATE radmc_fortran)
 
 # Fortran_PREPROCESS OFF: the sources use no C-preprocessor directives and
 # have never been run through cpp; without this, the Ninja generator would
 # pass every .f90 file through `-cpp`.
-set_target_properties(radmc3d PROPERTIES
+set_target_properties(radmc_fortran radmc3d PROPERTIES
   Fortran_PREPROCESS OFF
   Fortran_MODULE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/fortran_modules"
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
 
 if(RADMC_OPENMP)
   find_package(OpenMP REQUIRED COMPONENTS Fortran)
-  target_link_libraries(radmc3d PRIVATE OpenMP::OpenMP_Fortran)
+  target_link_libraries(radmc_fortran PUBLIC OpenMP::OpenMP_Fortran)
 endif()
 
 if(RADMC_BOUNDS_CHECK)
   if(CMAKE_Fortran_COMPILER_ID STREQUAL "GNU")
-    target_compile_options(radmc3d PRIVATE -fbounds-check)
+    target_compile_options(radmc_fortran PUBLIC -fbounds-check)
   elseif(CMAKE_Fortran_COMPILER_ID MATCHES "^(Intel|IntelLLVM)$")
-    target_compile_options(radmc3d PRIVATE -check bounds)
+    target_compile_options(radmc_fortran PUBLIC -check bounds)
   elseif(CMAKE_Fortran_COMPILER_ID MATCHES "^(NVHPC|PGI)$")
-    target_compile_options(radmc3d PRIVATE -Mbounds)
+    target_compile_options(radmc_fortran PUBLIC -Mbounds)
   else()
     message(WARNING "RADMC_BOUNDS_CHECK: unknown flag for compiler "
                     "${CMAKE_Fortran_COMPILER_ID}; option ignored")
@@ -133,7 +136,7 @@ endif()
 add_library(radmc_engine STATIC engine/src/capi.cpp)
 target_include_directories(radmc_engine PUBLIC engine/include)
 target_compile_features(radmc_engine PUBLIC cxx_std_20)
-target_link_libraries(radmc3d PRIVATE radmc_engine)
+target_link_libraries(radmc_fortran PUBLIC radmc_engine)
 if(RADMC_CUDA)
   # Ampere to Blackwell (A100, RTX 30xx/40xx, H100, B200, RTX 50xx)
   if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES)
@@ -165,13 +168,20 @@ if(BUILD_TESTING)
     URL_HASH SHA256=d16bd1b8b2364918bd472cb216394acb93bde6784890df0d91bccfb3f28d777d)
   FetchContent_MakeAvailable(Catch2)
   add_executable(unit_tests tests/unit/test_core.cpp tests/unit/test_philox.cpp
-                            tests/unit/test_buffer.cpp tests/unit/test_launch.cpp)
+                            tests/unit/test_buffer.cpp tests/unit/test_launch.cpp
+                            tests/unit/test_grid.cpp)
   if(RADMC_CUDA)
     set_source_files_properties(tests/unit/test_launch.cpp PROPERTIES
                                 LANGUAGE CUDA)
   endif()
   target_link_libraries(unit_tests PRIVATE radmc_engine Catch2::Catch2WithMain)
   add_test(NAME unit_tests COMMAND unit_tests)
+  # Run in a model directory by tests/regression/test_xcheck.py
+  add_executable(xcheck_grid tests/xcheck/xcheck_grid.f90 tests/xcheck/xcheck.cpp)
+  target_include_directories(xcheck_grid PRIVATE engine/src)
+  target_link_libraries(xcheck_grid PRIVATE radmc_fortran)
+  set_target_properties(xcheck_grid PROPERTIES Fortran_PREPROCESS OFF
+    Fortran_MODULE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/fortran_modules")
 endif()
 
 # -----------------------------------------------------------------------------

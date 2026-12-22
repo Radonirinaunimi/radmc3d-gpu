@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
+BACKEND = "fortran"  # compute_backend of every model, set by --backend
 
 
 def pytest_addoption(parser):
@@ -15,9 +16,17 @@ def pytest_addoption(parser):
         default=os.environ.get("RADMC3D", ROOT / "build" / "radmc3d"),
         help="radmc3d executable to test (default: $RADMC3D or build/radmc3d)",
     )
+    parser.addoption(
+        "--backend",
+        default="fortran",
+        choices=["fortran", "cpu", "cuda"],
+        help="compute_backend to run all models with (default: fortran)",
+    )
 
 
 def pytest_configure(config):
+    global BACKEND
+    BACKEND = config.getoption("--backend")
     markers = (
         "fortran stats mctherm image sed lines scattering polarization "
         "multispecies spherical amr layers thermbc userdef"
@@ -45,6 +54,8 @@ def run(args, cwd, check=False, **kw):
 def prepare(model, d, **inp):
     """Copy an examples/ model to d, run its setup, then override keys of
     radmc3d.inp, e.g. prepare(model, d, nphot=10_000, iseed=-1)."""
+    if BACKEND != "fortran":
+        inp = {"compute_backend": BACKEND, **inp}
     shutil.copytree(ROOT / "examples" / model, d)
     env = {**os.environ, "PYTHONPATH": str(ROOT / "python" / "radmc3dPy")}
     run([sys.executable, "problem_setup.py"], d, check=True, env=env)
@@ -61,8 +72,9 @@ def prepare(model, d, **inp):
 
 def userdef_build(src, build):
     """radmc3d with the model's own userdef_module.f90 compiled in."""
+    cuda = f"-DRADMC_CUDA={'ON' if BACKEND == 'cuda' else 'OFF'}"
     run(
-        ["cmake", "-S", ROOT, "-B", build, f"-DRADMC_USERDEF_FILE={src}"],
+        ["cmake", "-S", ROOT, "-B", build, f"-DRADMC_USERDEF_FILE={src}", cuda],
         ROOT,
         check=True,
     )

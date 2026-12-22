@@ -28,6 +28,21 @@ cmake_minimum_required(VERSION 3.24)
 set(CMAKE_Fortran_FLAGS_RELEASE "-O2" CACHE STRING
     "Fortran compiler flags for Release builds")
 
+# macOS: compile the C++ engine with the g++ of the GCC that gfortran comes
+# from (Homebrew), not Apple Clang: mixing their C++ runtimes breaks C++
+# exceptions in radmc3d, and Apple Clang has no OpenMP. Set CXX to override.
+if(APPLE AND NOT DEFINED CMAKE_CXX_COMPILER AND NOT DEFINED ENV{CXX})
+  find_program(_radmc_gfortran gfortran)
+  if(_radmc_gfortran)
+    file(REAL_PATH "${_radmc_gfortran}" _radmc_gfortran)
+    string(REGEX REPLACE "gfortran(-[0-9]+)?$" "g++\\1" _radmc_gxx
+           "${_radmc_gfortran}")
+    if(EXISTS "${_radmc_gxx}")
+      set(CMAKE_CXX_COMPILER "${_radmc_gxx}")
+    endif()
+  endif()
+endif()
+
 project(RADMC3D
   VERSION 2.0
   DESCRIPTION "RADMC-3D: 3-D radiative transfer code"
@@ -81,6 +96,7 @@ set(RADMC_FORTRAN_SOURCES
   src/gascontinuum_module.f90
   src/polarization_module.f90
   src/sources_module.f90
+  src/bridge/engine_bridge.f90
 )
 
 add_executable(radmc3d ${RADMC_FORTRAN_SOURCES} "${_radmc_userdef}")
@@ -112,11 +128,12 @@ if(RADMC_BOUNDS_CHECK)
 endif()
 
 # -----------------------------------------------------------------------------
-#  C++ engine (header-only so far) and its unit tests
+#  C++ engine, linked into radmc3d, and its unit tests
 # -----------------------------------------------------------------------------
-add_library(radmc_engine INTERFACE)
-target_include_directories(radmc_engine INTERFACE engine/include)
-target_compile_features(radmc_engine INTERFACE cxx_std_20)
+add_library(radmc_engine STATIC engine/src/capi.cpp)
+target_include_directories(radmc_engine PUBLIC engine/include)
+target_compile_features(radmc_engine PUBLIC cxx_std_20)
+target_link_libraries(radmc3d PRIVATE radmc_engine)
 if(RADMC_CUDA)
   # Ampere to Blackwell (A100, RTX 30xx/40xx, H100, B200, RTX 50xx)
   if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES)
@@ -124,18 +141,18 @@ if(RADMC_CUDA)
   endif()
   enable_language(CUDA)
   find_package(CUDAToolkit REQUIRED)
-  target_link_libraries(radmc_engine INTERFACE CUDA::cudart)
-  target_compile_definitions(radmc_engine INTERFACE RADMC_CUDA)
-  target_compile_features(radmc_engine INTERFACE cuda_std_20)
-  target_compile_options(radmc_engine INTERFACE
+  target_link_libraries(radmc_engine PUBLIC CUDA::cudart)
+  target_compile_definitions(radmc_engine PUBLIC RADMC_CUDA)
+  target_compile_features(radmc_engine PUBLIC cuda_std_20)
+  target_compile_options(radmc_engine PUBLIC
     $<$<COMPILE_LANGUAGE:CUDA>:--extended-lambda>)
 endif()
 # OpenMP for the engine's host loops. Apple Clang has none: they run serially.
 if(RADMC_OPENMP)
   find_package(OpenMP COMPONENTS CXX)
   if(OpenMP_CXX_FOUND)
-    target_link_libraries(radmc_engine INTERFACE OpenMP::OpenMP_CXX)
-    target_compile_options(radmc_engine INTERFACE
+    target_link_libraries(radmc_engine PUBLIC OpenMP::OpenMP_CXX)
+    target_compile_options(radmc_engine PUBLIC
       $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=${OpenMP_CXX_FLAGS}>)
   endif()
 endif()

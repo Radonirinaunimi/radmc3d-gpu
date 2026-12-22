@@ -32,6 +32,13 @@ module engine_bridge
        integer(c_int) :: n(3), cyclic(3)
        real(c_double) :: xi0(*), xi1(*), xi2(*)
      end function radmc_engine_set_regular_grid
+     integer(c_int) function radmc_engine_set_octree(nnodes,active,child0, &
+          cell,level,ixyzf,nbr) bind(c)
+       import :: c_int
+       integer(c_int), value :: nnodes
+       integer(c_int) :: active(3), child0(*), cell(*), level(*), ixyzf(*)
+       integer(c_int) :: nbr(*)
+     end function radmc_engine_set_octree
   end interface
   !
 contains
@@ -79,17 +86,14 @@ subroutine engine_start()
 end subroutine engine_start
 
 !-----------------------------------------------------------------------
-!  Copy the grid into the engine. Only regular grids so far.
+!  Copy the grid into the engine: the regular (base) grid, and the
+!  oct-tree if there is one, flattened into arrays.
 !-----------------------------------------------------------------------
 subroutine engine_export_grid()
   use amr_module
   use rtglobal_module, only: igrid_coord
   implicit none
   integer :: n(3), cyclic(3)
-  if(amr_tree_present) then
-     write(stdo,*) 'ERROR: compute_backend: only regular grids so far'
-     stop
-  endif
   n      = (/amr_grid_nx,amr_grid_ny,amr_grid_nz/)
   cyclic = merge(1,0,amr_cyclic_xyz)
   if(radmc_engine_set_regular_grid(igrid_coord,n,cyclic,amr_grid_xi(:,1), &
@@ -97,6 +101,74 @@ subroutine engine_export_grid()
      write(stdo,*) 'ERROR: compute_backend: could not copy the grid'
      stop
   endif
+  if(amr_tree_present) call export_octree()
 end subroutine engine_export_grid
+
+!-----------------------------------------------------------------------
+!  Number the branches: base cell (ix,iy,iz) is node ix-1+nx*(iy-1+ny*(iz-1))
+!  and the children of a node get consecutive numbers, x fastest. Then
+!  translate the neighbour pointers into node numbers.
+!-----------------------------------------------------------------------
+subroutine export_octree()
+  use amr_module
+  implicit none
+  integer, allocatable :: child0(:),cell(:),level(:),ixyzf(:,:)
+  integer, allocatable :: nbr(:,:,:),node(:)
+  type(amr_branch), pointer :: a
+  integer :: next,ix,iy,iz,i,ilr,idir
+  allocate(child0(0:amr_nrbranches-1),cell(0:amr_nrbranches-1))
+  allocate(level(0:amr_nrbranches-1),ixyzf(3,0:amr_nrbranches-1))
+  allocate(nbr(2,3,0:amr_nrbranches-1),node(amr_last_branch_id))
+  next = amr_grid_nx*amr_grid_ny*amr_grid_nz
+  do iz=1,amr_grid_nz
+     do iy=1,amr_grid_ny
+        do ix=1,amr_grid_nx
+           call number(amr_grid_branch(ix,iy,iz)%link, &
+                ix-1+amr_grid_nx*(iy-1+amr_grid_ny*(iz-1)))
+        enddo
+     enddo
+  enddo
+  if(next.ne.amr_nrbranches) stop 'export_octree: branch count'
+  nbr = -1
+  do i=1,amr_nrbranches
+     a => amr_thebranches(i)%link
+     do idir=1,3
+        do ilr=1,2
+           if(associated(a%neighbor(ilr,idir)%link)) nbr(ilr,idir,node(a%id)) &
+                = node(a%neighbor(ilr,idir)%link%id)
+        enddo
+     enddo
+  enddo
+  if(radmc_engine_set_octree(amr_nrbranches,amr_xyzdim,child0,cell,level, &
+       ixyzf,nbr).ne.0) then
+     write(stdo,*) 'ERROR: compute_backend: could not copy the oct-tree'
+     stop
+  endif
+contains
+  recursive subroutine number(a,k)
+    type(amr_branch), pointer :: a
+    integer :: k,c,jx,jy,jz
+    node(a%id) = k
+    level(k)   = a%level
+    ixyzf(:,k) = a%ixyzf
+    if(a%leaf) then
+       child0(k) = -1
+       cell(k)   = a%leafindex-1
+       return
+    endif
+    child0(k) = next
+    cell(k)   = -1
+    c         = next
+    next      = next + (1+amr_xdim)*(1+amr_ydim)*(1+amr_zdim)
+    do jz=1,1+amr_zdim
+       do jy=1,1+amr_ydim
+          do jx=1,1+amr_xdim
+             call number(a%child(jx,jy,jz)%link,c)
+             c = c + 1
+          enddo
+       enddo
+    enddo
+  end subroutine number
+end subroutine export_octree
 
 end module engine_bridge

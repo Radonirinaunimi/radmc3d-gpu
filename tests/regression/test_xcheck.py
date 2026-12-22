@@ -1,3 +1,6 @@
+import math
+import random
+
 import pytest
 from conftest import prepare, run
 
@@ -10,16 +13,65 @@ MODELS = [
     "run_ppdisk_simple_1",
     "run_simple_1_thermbc",
 ]
+# Oct-trees: coordinate system and base grid interfaces. Fortran wants
+# cubic cells in Cartesian grids, and theta = pi/2 if theta crosses it.
+# Odd numbers, so that halving them rounds (bounds are compared bitwise).
+PI = math.pi
+X = [-0.11 + 0.37 * i for i in range(5)]
+R = [1.3, 2.9, 5.1, 7.7]
+OCTREES = {
+    "cart3d": (0, [X[:4], X, X[:3]]),
+    "cart2d": (0, [X[:4], X, X[:2]]),
+    # mirror symmetry (theta up to pi/2) and cyclic phi
+    "spher3d": (100, [R, [0, 0.3, PI / 2], [0, 2.1, 2 * PI]]),
+    "spher2d": (100, [R, [0, 0.7, PI / 2, 2.6, PI], [0, 2 * PI]]),
+}
+
+
+def write_octree(d, coord, xi, levels=3, p=0.4, seed=1):
+    """amr_grid.inp of an oct-tree on the base grid with interfaces xi,
+    each node refined with probability p, down to `levels` levels."""
+    rng = random.Random(seed)
+    active = [len(x) > 2 for x in xi]
+    flags = []  # depth first: 1 = refined, 0 = leaf
+
+    def node(level):
+        flags.append(int(level < levels and rng.random() < p))
+        for _ in range(2 ** sum(active) if flags[-1] else 0):
+            node(level + 1)
+
+    for _ in range(math.prod(len(x) - 1 for x in xi)):
+        node(0)
+    lines = [1, 1, coord, 0, " ".join(str(int(a)) for a in active)]
+    lines += [" ".join(str(len(x) - 1) for x in xi)]
+    lines += [f"{levels} {flags.count(0)} {len(flags)}"]
+    lines += [" ".join(map(repr, map(float, x))) for x in xi] + flags
+    d.mkdir()
+    (d / "amr_grid.inp").write_text("\n".join(map(str, lines)) + "\n")
+    return d
+
+
+def xcheck(radmc3d, d):
+    exe = radmc3d.parent / "xcheck_grid"
+    if not exe.is_file():
+        pytest.skip("xcheck_grid not built (configure with -DBUILD_TESTING=ON)")
+    r = run([exe], d)
+    assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-2000:]
+    assert "volume mismatches:            0" in r.stdout, r.stdout[-2000:]
+    return r.stdout
 
 
 @pytest.mark.fortran
 @pytest.mark.parametrize("model", MODELS)
 def test_grid(model, radmc3d, tmp_path):
     """The engine's grid == Fortran's: cell volumes and point location."""
-    exe = radmc3d.parent / "xcheck_grid"
-    if not exe.is_file():
-        pytest.skip("xcheck_grid not built (configure with -DBUILD_TESTING=ON)")
-    d = prepare(model, tmp_path / model)
-    r = run([exe], d)
-    assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-2000:]
-    assert "volume mismatches:            0" in r.stdout, r.stdout[-2000:]
+    xcheck(radmc3d, prepare(model, tmp_path / model))
+
+
+@pytest.mark.fortran
+@pytest.mark.amr
+@pytest.mark.parametrize("name", OCTREES)
+def test_octree(name, radmc3d, tmp_path):
+    """Also leaf bounds and neighbours, on random oct-trees."""
+    out = xcheck(radmc3d, write_octree(tmp_path / name, *OCTREES[name]))
+    assert "neighbour mismatches:            0" in out, out[-2000:]

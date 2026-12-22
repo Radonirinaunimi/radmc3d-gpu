@@ -56,6 +56,7 @@ extern "C" int radmc_engine_set_regular_grid(int coord,
         radmc::Model &m     = radmc::model();
         const double *xi[3] = {xi0, xi1, xi2};
         m.grid.coord        = coord;
+        m.has_tree          = false;
         for (int d = 0; d < 3; ++d) {
             m.xi[d] = radmc::Buffer<double>(n[d] + 1);
             std::memcpy(m.xi[d].data(), xi[d], (n[d] + 1) * sizeof(double));
@@ -63,6 +64,32 @@ extern "C" int radmc_engine_set_regular_grid(int coord,
             m.grid.cyclic[d] = cyclic[d] != 0;
             m.grid.xi[d]     = m.xi[d].data();
         }
+        return 0;
+    } catch (const std::exception &) { return 1; }
+}
+
+extern "C" int radmc_engine_set_octree(int nnodes,
+    const int                              active[3],
+    const int                             *child0,
+    const int                             *cell,
+    const int                             *level,
+    const int                             *ixyzf,
+    const int                             *nbr) {
+    try {
+        radmc::Model &m    = radmc::model();
+        auto          copy = [](radmc::Buffer<int> &b, const int *a, int n) {
+            b = radmc::Buffer<int>(n);
+            std::memcpy(b.data(), a, n * sizeof(int));
+            return b.data();
+        };
+        m.tree.base   = m.grid;
+        m.tree.child0 = copy(m.child0, child0, nnodes);
+        m.tree.cell   = copy(m.cell, cell, nnodes);
+        m.tree.level  = copy(m.level, level, nnodes);
+        m.tree.ixyzf  = copy(m.ixyzf, ixyzf, 3 * nnodes);
+        m.tree.nbr    = copy(m.nbr, nbr, 6 * nnodes);
+        for (int d = 0; d < 3; ++d) m.tree.active[d] = active[d] != 0;
+        m.has_tree = true;
         return 0;
     } catch (const std::exception &) { return 1; }
 }

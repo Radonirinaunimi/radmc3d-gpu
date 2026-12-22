@@ -30,13 +30,8 @@ struct RegularGrid {
     bool            cyclic[3]; // amr_cyclic_xyz (phi, if it covers 0 to 2 pi)
     const double   *xi[3];     // n[d] + 1 interfaces: x, y, z or r, theta, phi
 
-    RADMC_HD double volume(int id) const { // compute_cellvolumes_amr
-        int    i[3] = {id % n[0], id / n[0] % n[1], id / (n[0] * n[1])};
-        double a[3], b[3];
-        for (int d = 0; d < 3; ++d) {
-            a[d] = xi[d][i[d]];
-            b[d] = xi[d][i[d] + 1];
-        }
+    // Volume of the cell with bounds a and b (compute_cellvolumes_amr)
+    RADMC_HD double volume(const double a[3], const double b[3]) const {
         if (coord >= 100)
             return (1.0 / 3.0) * (b[0] * b[0] * b[0] - a[0] * a[0] * a[0]) *
                    (std::cos(a[1]) - std::cos(b[1])) * (b[2] - a[2]);
@@ -45,24 +40,39 @@ struct RegularGrid {
         return (b[0] - a[0]) * (b[1] - a[1]) * (b[2] - a[2]);
     }
 
-    // Cell containing the Cartesian point (x, y, z), or -1 outside the grid:
-    // amr_findcellindex_general with amr_xyz_to_rthphi and amr_findbasecell.
-    RADMC_HD int locate(double x, double y, double z) const {
-        double p[3] = {x, y, z};
-        if (coord >= 100) {
-            const double pi     = 3.14159265358979323846264338328;
-            const double pihalf = 1.57079632679489661923132169164;
-            const double twopi  = 6.28318530717958647692528676656;
-            p[0]                = std::sqrt(x * x + y * y + z * z);
-            p[1] = z == 0 ? pihalf : std::acos(z / (p[0] + 1e-199));
-            if (x == 0) p[2] = y >= 0 ? pihalf : 3 * pihalf;
-            else {
-                p[2] = std::atan(y / x);
-                if (x < 0) p[2] += pi;
-                else if (y < 0) p[2] += twopi;
-            }
-            if (p[1] == pihalf) p[1] = pihalf - 1e-8; // only for cell search
+    RADMC_HD double volume(int id) const {
+        int    i[3] = {id % n[0], id / n[0] % n[1], id / (n[0] * n[1])};
+        double a[3], b[3];
+        for (int d = 0; d < 3; ++d) {
+            a[d] = xi[d][i[d]];
+            b[d] = xi[d][i[d] + 1];
         }
+        return volume(a, b);
+    }
+
+    // Grid coordinates p of the Cartesian point (x, y, z), as
+    // amr_findcellindex_general computes them for the cell search.
+    RADMC_HD void coords(double x, double y, double z, double p[3]) const {
+        p[0] = x;
+        p[1] = y;
+        p[2] = z;
+        if (coord < 100) return;
+        const double pi     = 3.14159265358979323846264338328;
+        const double pihalf = 1.57079632679489661923132169164;
+        const double twopi  = 6.28318530717958647692528676656;
+        p[0] = std::sqrt(x * x + y * y + z * z); // amr_xyz_to_rthphi
+        p[1] = z == 0 ? pihalf : std::acos(z / (p[0] + 1e-199));
+        if (x == 0) p[2] = y >= 0 ? pihalf : 3 * pihalf;
+        else {
+            p[2] = std::atan(y / x);
+            if (x < 0) p[2] += pi;
+            else if (y < 0) p[2] += twopi;
+        }
+        if (p[1] == pihalf) p[1] = pihalf - 1e-8; // only for cell search
+    }
+
+    // Cell containing grid coordinates p, or -1 outside (amr_findbasecell)
+    RADMC_HD int locate_coords(const double p[3]) const {
         int i[3];
         for (int d = 0; d < 3; ++d) {
             i[d] = find_cell(xi[d], n[d], p[d]);
@@ -72,6 +82,13 @@ struct RegularGrid {
             }
         }
         return i[0] + n[0] * (i[1] + n[1] * i[2]);
+    }
+
+    // Cell containing the Cartesian point (x, y, z), or -1 outside the grid
+    RADMC_HD int locate(double x, double y, double z) const {
+        double p[3];
+        coords(x, y, z, p);
+        return locate_coords(p);
     }
 };
 

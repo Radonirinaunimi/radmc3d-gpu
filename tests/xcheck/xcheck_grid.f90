@@ -1,8 +1,9 @@
 !=======================================================================
 !  Checks the engine's copy of the grid of the model in the current
-!  directory against the Fortran grid: the volume of every cell, and the
-!  cell that contains each of 10^5 random points. Stops with status 1 on
-!  any mismatch.
+!  directory against the Fortran grid: the volume of every cell, the cell
+!  that contains each of 10^5 random points and, for an oct-tree, the
+!  bounds of every leaf and its neighbours. Stops with status 1 on any
+!  mismatch.
 !=======================================================================
 program xcheck_grid
   use iso_c_binding
@@ -21,9 +22,19 @@ program xcheck_grid
        import :: c_int, c_double
        integer(c_int), value :: id
      end function xcheck_volume
+     subroutine xcheck_bounds(id,lo,hi) bind(c)
+       import :: c_int, c_double
+       integer(c_int), value :: id
+       real(c_double) :: lo(3),hi(3)
+     end subroutine xcheck_bounds
+     integer(c_int) function xcheck_neighbors() bind(c)
+       import :: c_int
+     end function xcheck_neighbors
   end interface
   integer, parameter :: npt = 100000
-  integer :: i,k,idx,nbadvol,nbadloc,nin
+  integer :: i,k,idx,nbadvol,nbadloc,nin,nbadbnd,nbadnbr
+  type(amr_branch), pointer :: a
+  double precision :: flo(3),fhi(3),elo(3),ehi(3)
   integer, allocatable :: seed(:)
   double precision :: u(3),p(3),lo(3),hi(3),r,ct,st
   !
@@ -37,6 +48,23 @@ program xcheck_grid
      if(abs(xcheck_volume(i-1)-cellvolume(i)).gt.1d-14*cellvolume(i)) &
           nbadvol = nbadvol + 1
   enddo
+  !
+  nbadbnd = 0
+  nbadnbr = 0
+  if(amr_tree_present) then
+     do i=1,amr_nrleafs
+        a => amr_theleafs(i)%link
+        do k=1,3
+           flo(k) = amr_finegrid_xi(a%ixyzf(k),k,a%level)
+           fhi(k) = amr_finegrid_xi(a%ixyzf(k)+1,k,a%level)
+        enddo
+        call xcheck_bounds(a%leafindex-1,elo,ehi)
+        if(any(flo.ne.elo).or.any(fhi.ne.ehi)) nbadbnd = nbadbnd + 1
+     enddo
+     nbadnbr = xcheck_neighbors()
+     write(stdo,*) 'leaves: ',amr_nrleafs,' bounds mismatches: ',nbadbnd, &
+          ' neighbour mismatches: ',nbadnbr
+  endif
   !
   ! Points 10% beyond the grid on each side; in spherical grids with
   ! log-uniform radius and isotropic direction, and every 10th point in
@@ -69,5 +97,5 @@ program xcheck_grid
   !
   write(stdo,*) 'cells: ',nrcells,' volume mismatches: ',nbadvol
   write(stdo,*) 'points: ',npt,' inside: ',nin,' locate mismatches: ',nbadloc
-  if(nbadvol+nbadloc.gt.0) stop 1
+  if(nbadvol+nbadloc+nbadbnd+nbadnbr.gt.0) stop 1
 end program xcheck_grid

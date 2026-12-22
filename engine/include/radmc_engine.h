@@ -27,6 +27,20 @@ int radmc_engine_set_regular_grid(int coord,
     const double                     *xi1,
     const double                     *xi2);
 
+/* Copies the oct-tree (amr_style = 1) on the grid of the last
+   radmc_engine_set_regular_grid, as flattened by src/bridge: nnodes nodes,
+   base cell i is node i; active (0/1) per dimension; per node: first child
+   (-1: leaf), cell id (-1: no leaf), level, ixyzf[3] and the neighbour node
+   at the lower and upper face of each dimension, nbr[6] (-1: none).
+   Returns 0 on success. */
+int radmc_engine_set_octree(int nnodes,
+    const int                   active[3],
+    const int                  *child0,
+    const int                  *cell,
+    const int                  *level,
+    const int                  *ixyzf,
+    const int                  *nbr);
+
 #ifdef __cplusplus
 }
 #endif

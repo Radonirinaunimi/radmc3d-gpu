@@ -57,6 +57,22 @@ int radmc_engine_set_field(int field,
     long long                  ncells,
     int                        ncomp);
 
+/* Copies the dust opacities: the global frequency grid freq[nfreq] and
+   kabs, ksca, g as Fortran arrays (nfreq, nspec); and, for species s
+   whose opacity file has its own grid, its nown[s] points (0: none), all
+   species concatenated in ofreq, okabs, oksca, og. Returns 0 on success. */
+int radmc_engine_set_dust_opacity(int nspec,
+    int                               nfreq,
+    const double                     *freq,
+    const double                     *kabs,
+    const double                     *ksca,
+    const double                     *g,
+    const int                        *nown,
+    const double                     *ofreq,
+    const double                     *okabs,
+    const double                     *oksca,
+    const double                     *og);
+
 #ifdef __cplusplus
 }
 #endif

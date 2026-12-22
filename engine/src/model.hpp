@@ -3,6 +3,7 @@
 #pragma once
 
 #include <radmc/buffer.hpp>
+#include <radmc/dust.hpp>
 #include <radmc/field.hpp>
 #include <radmc/octree.hpp>
 #include <radmc_engine.h>
@@ -18,6 +19,10 @@ struct Model {
     bool           has_tree = false;
     // Cell fields, by RADMC_FIELD_*
     Field<double>  field[RADMC_NFIELDS];
+    // Dust opacities: copies of the Fortran tables
+    Buffer<double> freq, kabs, ksca, g, ofreq, okabs, oksca, og;
+    Buffer<int>    own0, nown;
+    DustOpacity    dust{};
 };
 
 Model &model();

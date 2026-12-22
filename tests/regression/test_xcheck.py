@@ -129,3 +129,21 @@ def test_fields(model, radmc3d, tmp_path):
     uploaded again only after a change is exported."""
     d = prepare(model, tmp_path / model)
     xcheck(radmc3d, d, "fields", "field mismatches:            0")
+
+
+@pytest.mark.fortran
+@pytest.mark.parametrize(
+    "model",
+    [
+        "run_simple_1",
+        "run_simple_1_twodustspec",
+        "run_simple_2_scatiso",
+        "run_simple_2_scatmat",
+        "run_spher1d_1",
+        "run_ppdisk_simple_1",
+    ],
+)
+def test_dust(model, radmc3d, tmp_path):
+    """The engine's opacities == find_dust_kappa_interpol (abs, scat, g)."""
+    d = prepare(model, tmp_path / model)
+    xcheck(radmc3d, d, "dust", "kappa mismatches:            0")

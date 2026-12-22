@@ -108,3 +108,7 @@ extern "C" int xcheck_uploads(int f) {
     return f < 0 ? f : -1;
 #endif
 }
+
+extern "C" double xcheck_kappa(double nu, int s, int abs, int sca, int g) {
+    return model().dust.kappa(nu, s, abs, sca, g);
+}

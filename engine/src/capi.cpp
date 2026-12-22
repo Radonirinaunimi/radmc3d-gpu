@@ -4,6 +4,7 @@
 #include <radmc_engine.h>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 
 #ifdef _OPENMP
 #include <omp.h>
@@ -102,6 +103,48 @@ extern "C" int radmc_engine_set_field(int field,
         return 1;
     radmc::model().field[field].set(a, ncells, ncomp);
     return 0;
+}
+
+extern "C" int radmc_engine_set_dust_opacity(int nspec,
+    int                                          nfreq,
+    const double                                *freq,
+    const double                                *kabs,
+    const double                                *ksca,
+    const double                                *g,
+    const int                                   *nown,
+    const double                                *ofreq,
+    const double                                *okabs,
+    const double                                *oksca,
+    const double                                *og) {
+    try {
+        radmc::Model &m    = radmc::model();
+        auto          copy = [](auto &b, const auto *a, std::size_t n) {
+            using T = std::remove_cvref_t<decltype(*a)>;
+            b       = radmc::Buffer<T>(n);
+            if (n) std::memcpy(b.data(), a, n * sizeof(T));
+            return b.data();
+        };
+        int no = 0;
+        m.own0 = radmc::Buffer<int>(nspec);
+        for (int s = 0; s < nspec; ++s) {
+            m.own0.data()[s]  = no;
+            no               += nown[s];
+        }
+        std::size_t nt = std::size_t(nfreq) * nspec;
+        m.dust         = {nspec,
+            nfreq,
+            copy(m.freq, freq, nfreq),
+            copy(m.kabs, kabs, nt),
+            copy(m.ksca, ksca, nt),
+            copy(m.g, g, nt),
+            m.own0.data(),
+            copy(m.nown, nown, nspec),
+            copy(m.ofreq, ofreq, no),
+            copy(m.okabs, okabs, no),
+            copy(m.oksca, oksca, no),
+            copy(m.og, og, no)};
+        return 0;
+    } catch (const std::exception &) { return 1; }
 }
 
 extern "C" int radmc_engine_init(int abi, int backend, char *msg, int len) {

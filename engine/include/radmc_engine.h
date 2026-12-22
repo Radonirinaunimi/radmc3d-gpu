@@ -17,6 +17,115 @@ enum { RADMC_BACKEND_CPU = 1, RADMC_BACKEND_CUDA = 2 };
    most len bytes, null-terminated). Returns 0 on success. */
 int radmc_engine_init(int abi, int backend, char *msg, int len);
 
+/* Copies a regular grid (amr_style = 0) into the engine: coordinate system
+   (igrid_coord), cells per dimension, which dimensions are cyclic (0/1) and
+   the n[d] + 1 cell interfaces of each dimension. Returns 0 on success. */
+int radmc_engine_set_regular_grid(int coord,
+    const int                         n[3],
+    const int                         cyclic[3],
+    const double                     *xi0,
+    const double                     *xi1,
+    const double                     *xi2);
+
+/* Copies the oct-tree (amr_style = 1) on the grid of the last
+   radmc_engine_set_regular_grid, as flattened by src/bridge: nnodes nodes,
+   base cell i is node i; active (0/1) per dimension; per node: first child
+   (-1: leaf), cell id (-1: no leaf), level, ixyzf[3] and the neighbour node
+   at the lower and upper face of each dimension, nbr[6] (-1: none).
+   Returns 0 on success. */
+int radmc_engine_set_octree(int nnodes,
+    const int                   active[3],
+    const int                  *child0,
+    const int                  *cell,
+    const int                  *level,
+    const int                  *ixyzf,
+    const int                  *nbr);
+
+/* Cell fields, Fortran arrays a(ncomp, ncells) */
+enum {
+    RADMC_FIELD_RHO_DUST       = 0, /* dustdens(ispec, icell) */
+    RADMC_FIELD_T_DUST         = 1, /* dusttemp(ispec, icell) */
+    RADMC_FIELD_VOLUME         = 2, /* cellvolume(icell) */
+    RADMC_FIELD_GRAINALIGN_DIR = 3, /* grainalign_dir(3, icell) */
+    RADMC_FIELD_GRAINALIGN_EFF = 4, /* grainalign_eff(icell) */
+    RADMC_NFIELDS
+};
+
+/* Lets the engine read the cell field a in place, without a copy. Call it
+   again whenever a changes or is reallocated: the engine then refreshes
+   its device copy, and only then. Returns 0 on success. */
+int radmc_engine_set_field(int field,
+    const double              *a,
+    long long                  ncells,
+    int                        ncomp);
+
+/* Copies the dust opacities: the global frequency grid freq[nfreq] and
+   kabs, ksca, g as Fortran arrays (nfreq, nspec); and, for species s
+   whose opacity file has its own grid, its nown[s] points (0: none), all
+   species concatenated in ofreq, okabs, oksca, og. Returns 0 on success. */
+int radmc_engine_set_dust_opacity(int nspec,
+    int                               nfreq,
+    const double                     *freq,
+    const double                     *kabs,
+    const double                     *ksca,
+    const double                     *g,
+    const int                        *nown,
+    const double                     *ofreq,
+    const double                     *okabs,
+    const double                     *oksca,
+    const double                     *og);
+
+/* Tables, Fortran arrays a(n0, n1) with any further dimensions folded into
+   n1. Sources, as montecarlo_compute_total_luminosities leaves them: */
+enum {
+    RADMC_TABLE_SOURCE_TOTALS = 0,  /* starlumtot, extlumtot, heatsourcelumtot,
+                                       stellarsrclumtot, mc_bc_lumall */
+    RADMC_TABLE_CONTSPH,            /* grid_contsph_x, _y, _z, _r */
+    RADMC_TABLE_STAR_POS,           /* star_pos(3, nstars) */
+    RADMC_TABLE_STAR_R,             /* star_r(nstars) */
+    RADMC_TABLE_STAR_LUM,           /* star_lum(nstars) */
+    RADMC_TABLE_STAR_FRACLUM,       /* star_fraclum(nstars) */
+    RADMC_TABLE_STAR_LUMCUM,        /* star_lumcum(nstars + 1) */
+    RADMC_TABLE_STAR_SPEC_CUM,      /* star_spec_cum(nfreq + 1, nstars) */
+    RADMC_TABLE_ILLUM_COSTHETA,     /* illum_costheta(nillum) */
+    RADMC_TABLE_ILLUM_PHI,          /* illum_phi(nillum) */
+    RADMC_TABLE_ILLUM_FLUXTOT,      /* illum_fluxtot(nillum) */
+    RADMC_TABLE_ILLUM_FLUXTOT_CUM,  /* illum_fluxtot_cum(nillum + 1) */
+    RADMC_TABLE_ILLUM_SPEC_CUM,     /* illum_flux_unprojected_cum(nfreq + 1,
+                                       nillum) */
+    RADMC_TABLE_EXTLUM_CUM,         /* extlum_intens_cum(nfreq + 1) */
+    RADMC_TABLE_HEATSOURCE_CUM,     /* heatsource_cum(ncells + 1) */
+    RADMC_TABLE_STELLARSRC_LUMCUM,  /* stellarsrc_lumcum(ncells + 1) */
+    RADMC_TABLE_STELLARSRC_DENS,    /* stellarsrc_dens(ntempl, ncells) */
+    RADMC_TABLE_STELLARSRC_TEMPLUM, /* stellarsrc_templateslum(ntempl) */
+    RADMC_TABLE_STELLARSRC_SPECCUM, /* stellarsrc_speccum(nfreq + 1, ntempl) */
+    RADMC_TABLE_BC_LUMCUM,          /* mc_bc_lumcum(7) */
+    RADMC_TABLE_BC_CUMSPEC,         /* mc_bc_cumspec(nfreq + 1, 2, 3) */
+    /* Emission, as make_emiss_dbase and mrw_make_planckopac_dbase leave it */
+    RADMC_TABLE_DB_TEMP,          /* db_temp(ntemp) */
+    RADMC_TABLE_DB_ENERTEMP,      /* db_enertemp(ntemp, nspec) */
+    RADMC_TABLE_DB_LOGENERTEMP,   /* db_logenertemp(ntemp, nspec) */
+    RADMC_TABLE_DB_CUMULNORM,     /* db_cumulnorm(nfreq + 1, ntemp, nspec) */
+    RADMC_TABLE_MRW_TEMP,         /* mrw_db_temp(ntemp) */
+    RADMC_TABLE_MRW_KAPPA_PLANCK, /* mrw_db_kappa_abs_planck(ntemp, nspec) */
+    /* Aligned grains, as montecarlo_init leaves them (alignment_mode > 0) */
+    RADMC_TABLE_ALIGN_MU,      /* mc_align_mu(munr) */
+    RADMC_TABLE_ALIGN_ORTH,    /* mc_align_orth(munr, mc_nrfreq, nspec) */
+    RADMC_TABLE_ALIGN_PARA,    /* mc_align_para(munr, mc_nrfreq, nspec) */
+    RADMC_TABLE_ALIGN_OPCUMUL, /* mc_align_opcumul(munr, mc_nrfreq, nspec) */
+    RADMC_NTABLES
+};
+enum {
+    RADMC_ITABLE_CELLINDEX = 0, /* cellindex(ncells): icell -> cell index */
+    RADMC_ITABLE_STAR_CELL,     /* star_cellindex(nstars) */
+    RADMC_ITABLE_STAR_SPHERE,   /* star_sphere (0/1) */
+    RADMC_NITABLES
+};
+
+/* Copies table id; n0 = n1 = 0 removes it. Returns 0 on success. */
+int radmc_engine_set_table(int id, const double *a, long long n0, long long n1);
+int radmc_engine_set_itable(int id, const int *a, long long n0, long long n1);
+
 #ifdef __cplusplus
 }
 #endif

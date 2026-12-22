@@ -1,0 +1,137 @@
+// The engine's side of the Fortran cross-checks (xcheck_*.f90).
+#include "model.hpp"
+#include <vector>
+
+using radmc::model;
+
+namespace {
+
+// Node of each cell of the oct-tree
+int node_of(int id) {
+    static std::vector<int> node;
+    if (node.empty()) {
+        node.resize(model().cell.size(), -1);
+        for (std::size_t k = 0; k < model().cell.size(); ++k)
+            if (model().cell.data()[k] >= 0) node[model().cell.data()[k]] = k;
+    }
+    return node[id];
+}
+
+} // namespace
+
+extern "C" int xcheck_locate(double x, double y, double z) {
+    return model().has_tree ? model().tree.locate(x, y, z)
+                            : model().grid.locate(x, y, z);
+}
+
+extern "C" double xcheck_volume(int id) {
+    return model().has_tree ? model().tree.volume(node_of(id))
+                            : model().grid.volume(id);
+}
+
+extern "C" void xcheck_bounds(int id, double lo[3], double hi[3]) {
+    model().tree.bounds(node_of(id), lo, hi);
+}
+
+// Checks the neighbour of every face of every leaf: a point just across the
+// face must lie in the neighbour node, and descend from it to the same leaf
+// as from the top of the tree; no neighbour means it is outside the grid.
+// Returns the number of faces that fail.
+extern "C" int xcheck_neighbors() {
+    const radmc::Octree      &t   = model().tree;
+    const radmc::RegularGrid &g   = t.base;
+    int                       bad = 0;
+    for (int k = 0; k < int(model().child0.size()); ++k) {
+        if (t.child0[k] >= 0) continue;
+        double lo[3], hi[3];
+        t.bounds(k, lo, hi);
+        for (int d = 0; d < 3; ++d) {
+            if (!t.active[d]) continue;
+            for (int up = 0; up < 2; ++up) {
+                double p[3], a = g.xi[d][0], b = g.xi[d][g.n[d]];
+                for (int e = 0; e < 3; ++e) p[e] = 0.5 * (lo[e] + hi[e]);
+                p[d] = up ? hi[d] + 1e-6 * (hi[d] - lo[d])
+                          : lo[d] - 1e-6 * (hi[d] - lo[d]);
+                if (g.cyclic[d] && p[d] > b) p[d] -= b - a;
+                if (g.cyclic[d] && p[d] < a) p[d] += b - a;
+                int base = g.locate_coords(p);
+                int leaf = base < 0 ? -1 : t.descend(base, p);
+                int n    = t.nbr[6 * k + 2 * d + up];
+                if (n < 0) {
+                    bad += leaf >= 0;
+                    continue;
+                }
+                double nlo[3], nhi[3];
+                t.bounds(n, nlo, nhi);
+                bool in = t.level[n] <= t.level[k];
+                for (int e = 0; e < 3; ++e)
+                    in = in && nlo[e] < p[e] && p[e] <= nhi[e];
+                bad += !in || t.descend(n, p) != leaf;
+            }
+        }
+    }
+    return bad;
+}
+
+extern "C" double xcheck_value(int f, int cell, int comp) {
+    return model().field[f].host()(cell, comp);
+}
+
+// 1 if the engine reads field f in place, from the array a
+extern "C" int xcheck_in_place(int f, const double *a) {
+    return model().field[f].host().data == a;
+}
+
+// Number of values of field f whose device copy differs from the host
+// array, -1 without a GPU
+extern "C" int xcheck_device(int f) {
+#ifdef RADMC_CUDA
+    radmc::Field<double> &x = model().field[f];
+    std::size_t           n = x.ncells() * x.host().ncomp;
+    std::vector<double>   d(n);
+    RADMC_CUDA_CHECK(cudaMemcpy(d.data(),
+        x.device().data,
+        n * sizeof(double),
+        cudaMemcpyDeviceToHost));
+    int bad = 0;
+    for (std::size_t i = 0; i < n; ++i) bad += d[i] != x.host().data[i];
+    return bad;
+#else
+    return f < 0 ? f : -1;
+#endif
+}
+
+extern "C" int xcheck_uploads(int f) {
+#ifdef RADMC_CUDA
+    return model().field[f].uploads();
+#else
+    return f < 0 ? f : -1;
+#endif
+}
+
+extern "C" double xcheck_kappa(double nu, int s, int abs, int sca, int g) {
+    return model().dust.kappa(nu, s, abs, sca, g);
+}
+
+extern "C" double xcheck_table(int id, long long i, long long j) {
+    return model().table[id].view()(i, j);
+}
+
+extern "C" int xcheck_itable(int id, long long i) {
+    return model().itable[id].view()(i);
+}
+
+// n0 (dim 0) or n1 (dim 1) of table id, an integer table if is_int
+extern "C" long long xcheck_table_size(int id, int is_int, int dim) {
+    if (is_int) return dim ? model().itable[id].n1 : model().itable[id].n0;
+    return dim ? model().table[id].n1 : model().table[id].n0;
+}
+
+extern "C" double xcheck_temp_energy(double ener, int s) {
+    return model().emission().temp_energy(ener, s);
+}
+
+extern "C" double
+xcheck_temp_coupled(const double *rho, double entotal, double vol) {
+    return model().emission().temp_coupled(rho, entotal, vol);
+}

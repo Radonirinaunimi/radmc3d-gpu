@@ -1,8 +1,10 @@
+#include "model.hpp"
 #include <cstdio>
-#include <radmc/buffer.hpp>
+#include <cstring>
 #include <radmc_engine.h>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 
 #ifdef _OPENMP
 #include <omp.h>
@@ -39,6 +41,143 @@ std::string describe(int backend) {
 }
 
 } // namespace
+
+radmc::Model &radmc::model() {
+    static Model m;
+    return m;
+}
+
+extern "C" int radmc_engine_set_regular_grid(int coord,
+    const int                                    n[3],
+    const int                                    cyclic[3],
+    const double                                *xi0,
+    const double                                *xi1,
+    const double                                *xi2) {
+    try {
+        radmc::Model &m     = radmc::model();
+        const double *xi[3] = {xi0, xi1, xi2};
+        m.grid.coord        = coord;
+        m.has_tree          = false;
+        for (int d = 0; d < 3; ++d) {
+            m.xi[d] = radmc::Buffer<double>(n[d] + 1);
+            std::memcpy(m.xi[d].data(), xi[d], (n[d] + 1) * sizeof(double));
+            m.grid.n[d]      = n[d];
+            m.grid.cyclic[d] = cyclic[d] != 0;
+            m.grid.xi[d]     = m.xi[d].data();
+        }
+        return 0;
+    } catch (const std::exception &) { return 1; }
+}
+
+extern "C" int radmc_engine_set_octree(int nnodes,
+    const int                              active[3],
+    const int                             *child0,
+    const int                             *cell,
+    const int                             *level,
+    const int                             *ixyzf,
+    const int                             *nbr) {
+    try {
+        radmc::Model &m    = radmc::model();
+        auto          copy = [](radmc::Buffer<int> &b, const int *a, int n) {
+            b = radmc::Buffer<int>(n);
+            std::memcpy(b.data(), a, n * sizeof(int));
+            return b.data();
+        };
+        m.tree.base   = m.grid;
+        m.tree.child0 = copy(m.child0, child0, nnodes);
+        m.tree.cell   = copy(m.cell, cell, nnodes);
+        m.tree.level  = copy(m.level, level, nnodes);
+        m.tree.ixyzf  = copy(m.ixyzf, ixyzf, 3 * nnodes);
+        m.tree.nbr    = copy(m.nbr, nbr, 6 * nnodes);
+        for (int d = 0; d < 3; ++d) m.tree.active[d] = active[d] != 0;
+        m.has_tree = true;
+        return 0;
+    } catch (const std::exception &) { return 1; }
+}
+
+extern "C" int radmc_engine_set_field(int field,
+    const double                         *a,
+    long long                             ncells,
+    int                                   ncomp) {
+    if (field < 0 || field >= RADMC_NFIELDS || !a || ncells < 0 || ncomp < 1)
+        return 1;
+    radmc::model().field[field].set(a, ncells, ncomp);
+    return 0;
+}
+
+extern "C" int radmc_engine_set_dust_opacity(int nspec,
+    int                                          nfreq,
+    const double                                *freq,
+    const double                                *kabs,
+    const double                                *ksca,
+    const double                                *g,
+    const int                                   *nown,
+    const double                                *ofreq,
+    const double                                *okabs,
+    const double                                *oksca,
+    const double                                *og) {
+    try {
+        radmc::Model &m    = radmc::model();
+        auto          copy = [](auto &b, const auto *a, std::size_t n) {
+            using T = std::remove_cvref_t<decltype(*a)>;
+            b       = radmc::Buffer<T>(n);
+            if (n) std::memcpy(b.data(), a, n * sizeof(T));
+            return b.data();
+        };
+        int no = 0;
+        m.own0 = radmc::Buffer<int>(nspec);
+        for (int s = 0; s < nspec; ++s) {
+            m.own0.data()[s]  = no;
+            no               += nown[s];
+        }
+        std::size_t nt = std::size_t(nfreq) * nspec;
+        m.dust         = {nspec,
+            nfreq,
+            copy(m.freq, freq, nfreq),
+            copy(m.kabs, kabs, nt),
+            copy(m.ksca, ksca, nt),
+            copy(m.g, g, nt),
+            m.own0.data(),
+            copy(m.nown, nown, nspec),
+            copy(m.ofreq, ofreq, no),
+            copy(m.okabs, okabs, no),
+            copy(m.oksca, oksca, no),
+            copy(m.og, og, no)};
+        return 0;
+    } catch (const std::exception &) { return 1; }
+}
+
+namespace {
+
+template <class T>
+int set_table(radmc::Table<T> *t,
+    int                        nt,
+    int                        id,
+    const T                   *a,
+    long long                  n0,
+    long long                  n1) {
+    const long long n = n0 * n1;
+    if (id < 0 || id >= nt || n0 < 0 || n1 < 0 || (n > 0 && !a)) return 1;
+    try {
+        t[id].data = radmc::Buffer<T>(n);
+        if (n > 0) std::memcpy(t[id].data.data(), a, n * sizeof(T));
+        t[id].n0 = n0;
+        t[id].n1 = n1;
+        return 0;
+    } catch (const std::exception &) { return 1; }
+}
+
+} // namespace
+
+extern "C" int
+radmc_engine_set_table(int id, const double *a, long long n0, long long n1) {
+    return set_table(radmc::model().table, RADMC_NTABLES, id, a, n0, n1);
+}
+
+extern "C" int
+radmc_engine_set_itable(int id, const int *a, long long n0, long long n1) {
+    return set_table(radmc::model().itable, RADMC_NITABLES, id, a, n0, n1);
+}
 
 extern "C" int radmc_engine_init(int abi, int backend, char *msg, int len) {
     int         status = 1;

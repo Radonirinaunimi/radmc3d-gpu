@@ -1,0 +1,240 @@
+import math
+import random
+
+import pytest
+from conftest import prepare, run
+
+# Models with a regular grid, Cartesian and spherical (1-D to 3-D)
+MODELS = [
+    "run_simple_1",
+    "run_spher1d_1",
+    "run_spher2d_1",
+    "run_spher2d_1_nomirror",
+    "run_ppdisk_simple_1",
+    "run_simple_1_thermbc",
+]
+# Oct-trees: coordinate system and base grid interfaces. Fortran wants
+# cubic cells in Cartesian grids, and theta = pi/2 if theta crosses it.
+# Odd numbers, so that halving them rounds (bounds are compared bitwise).
+PI = math.pi
+X = [-0.11 + 0.37 * i for i in range(5)]
+R = [1.3, 2.9, 5.1, 7.7]
+OCTREES = {
+    "cart3d": (0, [X[:4], X, X[:3]]),
+    "cart2d": (0, [X[:4], X, X[:2]]),
+    # mirror symmetry (theta up to pi/2) and cyclic phi
+    "spher3d": (100, [R, [0, 0.3, PI / 2], [0, 2.1, 2 * PI]]),
+    "spher2d": (100, [R, [0, 0.7, PI / 2, 2.6, PI], [0, 2 * PI]]),
+}
+# Layered grids (amr_style = 10): layers "parent ix iy iz nx ny nz", nested
+# three levels deep, one at the edge of the grid (and of cyclic phi).
+# Fortran wants an even number of base cells in each dimension.
+LAYERS = {
+    "cart3d": (
+        0,
+        [X, X, X[:3]],
+        ["0 2 1 1 2 3 2", "1 2 3 2 2 2 1", "0 1 4 1 1 1 1", "2 1 1 1 1 2 2"],
+    ),
+    "spher3d": (
+        100,
+        [R + [9.4], [0, 0.3, PI / 2], [0, 2.1, 2 * PI]],
+        ["0 2 1 2 2 2 1", "1 3 1 1 1 2 2", "2 1 1 1 2 1 1"],
+    ),
+}
+
+
+def write_octree(d, coord, xi, layers=None, levels=3, p=0.4, seed=1):
+    """amr_grid.inp on the base grid with interfaces xi: the given layers,
+    or else a random oct-tree, each node refined with probability p, down
+    to `levels` levels."""
+    rng = random.Random(seed)
+    active = [len(x) > 2 for x in xi]
+    flags = []  # depth first: 1 = refined, 0 = leaf
+
+    def node(level):
+        flags.append(int(level < levels and rng.random() < p))
+        for _ in range(2 ** sum(active) if flags[-1] else 0):
+            node(level + 1)
+
+    if not layers:
+        for _ in range(math.prod(len(x) - 1 for x in xi)):
+            node(0)
+    lines = [1, 10 if layers else 1, coord, 0]
+    lines += [" ".join(str(int(a)) for a in active)]
+    lines += [" ".join(str(len(x) - 1) for x in xi)]
+    if layers:
+        lines += [f"{levels} {len(layers)}"]
+    else:
+        lines += [f"{levels} {flags.count(0)} {len(flags)}"]
+    lines += [" ".join(map(repr, map(float, x))) for x in xi]
+    lines += layers or flags
+    d.mkdir()
+    (d / "amr_grid.inp").write_text("\n".join(map(str, lines)) + "\n")
+    return d
+
+
+def xcheck(radmc3d, d, what="grid", ok="volume mismatches:            0"):
+    exe = radmc3d.parent / f"xcheck_{what}"
+    if not exe.is_file():
+        pytest.skip(f"{exe.name} not built (configure with -DBUILD_TESTING=ON)")
+    r = run([exe], d)
+    if "STOP 8202" in r.stderr:
+        # find_dust_alignfact_interpol (dust_module.f90) starts hunt from
+        # an uninitialised imu, so mu = 0 stops or not depending on the build
+        pytest.xfail("STOP 8202 in find_dust_alignfact_interpol")
+    assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-2000:]
+    assert ok in r.stdout, r.stdout[-2000:]
+    return r.stdout
+
+
+@pytest.mark.fortran
+@pytest.mark.parametrize("model", MODELS)
+def test_grid(model, radmc3d, tmp_path):
+    """The engine's grid == Fortran's: cell volumes and point location."""
+    xcheck(radmc3d, prepare(model, tmp_path / model))
+
+
+@pytest.mark.fortran
+@pytest.mark.amr
+@pytest.mark.parametrize("name", OCTREES)
+def test_octree(name, radmc3d, tmp_path):
+    """Also leaf bounds and neighbours, on random oct-trees."""
+    out = xcheck(radmc3d, write_octree(tmp_path / name, *OCTREES[name]))
+    assert "neighbour mismatches:            0" in out, out[-2000:]
+
+
+@pytest.mark.fortran
+@pytest.mark.layers
+@pytest.mark.parametrize("name", [*LAYERS, "run_simple_1_layers"])
+def test_layers(name, radmc3d, tmp_path):
+    """As test_octree, on layered grids (Fortran turns them into trees)."""
+    d = tmp_path / name
+    if name in LAYERS:
+        write_octree(d, *LAYERS[name])
+    else:
+        prepare(name, d)
+    out = xcheck(radmc3d, d)
+    assert "neighbour mismatches:            0" in out, out[-2000:]
+
+
+@pytest.mark.fortran
+@pytest.mark.parametrize(
+    "model",
+    [
+        "run_simple_1",
+        "run_simple_1_twodustspec",
+        "run_spher2d_1",
+        "run_ppdisk_simple_1",
+        "run_simple_1_layers",
+    ],
+)
+def test_fields(model, radmc3d, tmp_path):
+    """The engine reads the cell fields in place; device copies are
+    uploaded again only after a change is exported."""
+    d = prepare(model, tmp_path / model)
+    xcheck(radmc3d, d, "fields", "field mismatches:            0")
+
+
+@pytest.mark.fortran
+@pytest.mark.parametrize(
+    "model",
+    [
+        "run_simple_1",
+        "run_simple_1_twodustspec",
+        "run_simple_2_scatiso",
+        "run_simple_2_scatmat",
+        "run_spher1d_1",
+        "run_ppdisk_simple_1",
+    ],
+)
+def test_dust(model, radmc3d, tmp_path):
+    """The engine's opacities == find_dust_kappa_interpol (abs, scat, g)."""
+    d = prepare(model, tmp_path / model)
+    xcheck(radmc3d, d, "dust", "kappa mismatches:            0")
+
+
+def add_sources(d, thermbc):
+    """Adds every kind of source to the model in d: an external source,
+    an internal heat source, two stellar-source templates (a blackbody
+    and a spectrum), stars as spheres and, if thermbc, two thermal
+    boundaries."""
+    lam = (d / "wavelength_micron.inp").read_text().split()[1:]
+    ncells = int((d / "dust_density.inp").read_text().split()[1])
+
+    def write(name, *parts):
+        (d / name).write_text("\n".join(map(str, parts)) + "\n")
+
+    spec = [1e-20 * (1 + i % 5) for i in range(len(lam))]
+    write("external_source.inp", 2, len(lam), *lam, *spec)
+    write(
+        "heatsource.inp",
+        1,
+        ncells,
+        *[1e-12 * (1 + i % 7) for i in range(ncells)],
+    )
+    write(
+        "stellarsrc_templates.inp",
+        2,
+        2,
+        len(lam),
+        *lam,
+        -5000,
+        7e10,
+        2e33,
+        *spec,
+    )
+    dens = [1e-30 * (1 + i % 3) for i in range(ncells)]
+    write("stellarsrc_density.inp", 1, ncells, 2, *dens, *dens[::-1])
+    with open(d / "radmc3d.inp", "a") as f:
+        f.write("istar_sphere = 1\n")
+        if thermbc:
+            f.write("thermal_boundary_xl = 50.\nthermal_boundary_zr = 80.\n")
+
+
+@pytest.mark.fortran
+@pytest.mark.parametrize(
+    "model, extra",
+    [
+        ("run_simple_1", False),
+        ("run_simple_1", True),
+        ("run_simple_1_thermbc", False),
+        ("run_spher2d_1", False),
+        ("run_spher2d_1", True),
+        ("run_simple_1_layers", False),
+    ],
+)
+def test_sources(model, extra, radmc3d, tmp_path):
+    """The engine's source tables and totals == Fortran's, after
+    montecarlo_compute_total_luminosities; with extra, all source kinds
+    (thermal boundaries only in Cartesian grids)."""
+    d = prepare(model, tmp_path / model)
+    if extra:
+        add_sources(d, thermbc="spher" not in model)
+    out = xcheck(radmc3d, d, "sources", "table mismatches:            0")
+    if extra:
+        assert "extlum:            1  heatsource:            1" in out, out
+
+
+@pytest.mark.fortran
+@pytest.mark.parametrize(
+    "model", ["run_simple_1", "run_simple_1_twodustspec", "run_ppdisk_simple_1"]
+)
+def test_emission(model, radmc3d, tmp_path):
+    """The engine's emission tables, and dust temperature from energy ==
+    compute_dusttemp_energy_bd and compute_dusttemp_coupled_bd."""
+    d = prepare(model, tmp_path / model)
+    out = xcheck(radmc3d, d, "emission", "temperature mismatches:            0")
+    assert "table mismatches:            0" in out, out
+
+
+@pytest.mark.fortran
+def test_align(radmc3d, tmp_path):
+    """The engine's grain alignment fields and the tables montecarlo_init
+    makes for aligned thermal emission == Fortran's. The monochromatic
+    Monte Carlo needs its wavelengths and a dust temperature."""
+    d = prepare("run_simple_1_align", tmp_path / "run_simple_1_align")
+    (d / "mcmono_wavelength_micron.inp").write_text("4\n1.3\n10.\n100.\n850.\n")
+    n = int((d / "dust_density.inp").read_text().split()[1])
+    (d / "dust_temperature.dat").write_text(f"1\n{n}\n1\n" + "50.\n" * n)
+    out = xcheck(radmc3d, d, "align", "align mismatches:            0")
+    assert "mu:           20  freq:            4" in out, out

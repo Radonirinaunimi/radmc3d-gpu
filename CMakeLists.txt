@@ -203,7 +203,7 @@ if(BUILD_TESTING)
   target_link_libraries(unit_tests PRIVATE radmc_engine Catch2::Catch2WithMain)
   add_test(NAME unit_tests COMMAND unit_tests)
   # Run in a model directory by tests/regression/test_xcheck.py
-  foreach(x grid fields dust sources emission align rays sphere sample)
+  foreach(x grid fields dust sources emission align rays sphere sample emit)
     add_executable(xcheck_${x} tests/xcheck/xcheck_${x}.f90
                                tests/xcheck/xcheck.cpp)
     target_include_directories(xcheck_${x} PRIVATE engine/src)

@@ -402,3 +402,40 @@ def test_sample_pos(name, radmc3d, tmp_path):
     else:
         prepare(name, d)
     xcheck(radmc3d, d, "sample", "sample mismatches:            0", "pos")
+
+
+def write_stars(d, n=3):
+    """n stars of different radii and temperatures: at the centre, a larger
+    one far outside the grid, a smaller one off the centre (and off the
+    midplane). On the z-axis in spherical grids."""
+    t = (d / "stars.inp").read_text().split()
+    nlam, r, m = int(t[2]), float(t[3]), t[4]
+    spher = int((d / "amr_grid.inp").read_text().split()[2]) >= 100
+    stars = [(r, 0, 0), (2 * r, 1e18, 0), (0.5 * r, 5 * r, 5 * r)][:n]
+    if spher:
+        stars = [(a, 0, x + z) for a, x, z in stars]
+    lines = [2, f"{n} {nlam}"]
+    lines += [f"{a!r} {m} {x!r} 0.0 {z!r}" for a, x, z in stars]
+    lines += t[8 : 8 + nlam] + [-5780, -3000, -10000][:n]
+    (d / "stars.inp").write_text("\n".join(map(str, lines)) + "\n")
+
+
+@pytest.mark.parametrize(
+    "model, nstars",
+    [
+        ("run_simple_1", 0),
+        ("run_spher2d_1", 0),
+        ("run_simple_1", 3),
+        ("run_spher2d_1_nomirror", 2),
+    ],
+)
+def test_emit(model, nstars, radmc3d, tmp_path):
+    """The engine's photon launch from the stars == Fortran's on the same
+    random numbers: star, position, direction, cell and frequency, point
+    stars and spheres, weighted photons on and off; nstars stars (one far
+    outside the grid: launched into the cone towards it) or the model's."""
+    d = prepare(model, tmp_path / model)
+    if nstars:
+        write_stars(d, nstars)
+    out = xcheck(radmc3d, d, "emit", "emit mismatches:            0")
+    assert "fortran would stop:            0" in out, out

@@ -244,3 +244,27 @@ extern "C" int xcheck_pick_freq(const double *u,
     *inu = model().emission().pick_freq(r, temp, enerpart, interpolate != 0);
     return r.n;
 }
+
+// Stellar launch, then (freq) its frequency; x, d, cell (1-based, 0
+// outside), star (1-based); ok 0 where Fortran stops. Returns the draws used.
+extern "C" int xcheck_emit_star(const double *u,
+    int                                       sphere,
+    int                                       weighted,
+    int                                       mirror,
+    double                                   *x,
+    double                                   *d,
+    int                                      *cell,
+    int                                      *star,
+    int                                      *inu,
+    int                                      *ok) {
+    Replay       r{u};
+    radmc::Stars s = model().stars();
+    s.sphere       = sphere != 0;
+    radmc::Launch l{};
+    *ok = radmc::emit_star(r, s, mirror != 0, weighted != 0, l);
+    if (!*ok) return r.n;
+    for (int e = 0; e < 3; ++e) x[e] = l.x[e], d[e] = l.d[e];
+    *cell = l.cell + 1, *star = l.star + 1;
+    *inu = radmc::star_freq(r, s, l.star) + 1;
+    return r.n;
+}

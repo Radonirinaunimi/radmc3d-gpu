@@ -5,6 +5,7 @@
 #include <radmc/buffer.hpp>
 #include <radmc/dust.hpp>
 #include <radmc/emission.hpp>
+#include <radmc/emit.hpp>
 #include <radmc/field.hpp>
 #include <radmc/octree.hpp>
 #include <radmc/raytrace.hpp>
@@ -53,6 +54,18 @@ struct Model {
             table[RADMC_TABLE_DB_ENERTEMP].view(),
             table[RADMC_TABLE_DB_LOGENERTEMP].view(),
             table[RADMC_TABLE_DB_CUMULNORM].view()};
+    }
+    Stars stars() const {
+        auto        t   = [&](int id) { return table[id].view(); };
+        const auto &sph = itable[RADMC_ITABLE_STAR_SPHERE].view();
+        return {t(RADMC_TABLE_STAR_POS),
+            t(RADMC_TABLE_STAR_R),
+            t(RADMC_TABLE_STAR_FRACLUM),
+            t(RADMC_TABLE_STAR_LUMCUM),
+            t(RADMC_TABLE_STAR_SPEC_CUM),
+            t(RADMC_TABLE_CONTSPH),
+            itable[RADMC_ITABLE_STAR_CELL].view(),
+            sph.a && sph(0) != 0};
     }
     ScatTable scat() const {
         return {table[RADMC_TABLE_SCAT_MUI].view(),

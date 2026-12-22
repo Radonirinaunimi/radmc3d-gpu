@@ -9,20 +9,22 @@
 using namespace radmc;
 
 // Kolmogorov-Smirnov: true if the samples x fit the CDF at the 1% level
-static bool ks(std::vector<double> x, const std::function<double(double)> &cdf) {
+static bool ks(std::vector<double>       x,
+    const std::function<double(double)> &cdf) {
     std::sort(x.begin(), x.end());
     const double n = x.size();
     double       d = 0;
     for (std::size_t i = 0; i < x.size(); ++i)
-        d = std::max({d, std::fabs(cdf(x[i]) - i / n),
+        d = std::max({d,
+            std::fabs(cdf(x[i]) - i / n),
             std::fabs(cdf(x[i]) - (i + 1) / n)});
     return d < 1.63 / std::sqrt(n);
 }
 
 TEST_CASE("random_dir is isotropic") {
-    const double         pi = 3.14159265358979323846;
-    PhotonRng            rng{7, 1};
-    std::vector<double>  z, phi;
+    const double        pi = 3.14159265358979323846;
+    PhotonRng           rng{7, 1};
+    std::vector<double> z, phi;
     for (int i = 0; i < 100000; ++i) {
         double d[3];
         random_dir(rng, d);

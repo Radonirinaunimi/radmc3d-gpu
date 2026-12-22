@@ -38,10 +38,10 @@ RADMC_HD void rotate_vec(double v[3], const double d[3]) {
 // (in spherical grids r, theta, phi: not uniform in volume, as Fortran)
 template <class Rng>
 RADMC_HD void random_pos_in_cell(Rng &rng,
-    int                                coord,
-    const double                       lo[3],
-    const double                       hi[3],
-    double                             x[3]) {
+    int                               coord,
+    const double                      lo[3],
+    const double                      hi[3],
+    double                            x[3]) {
     double c[3];
     for (int e = 0; e < 3; ++e) {
         const double rn = rng.uniform();
@@ -59,16 +59,17 @@ RADMC_HD void random_pos_in_cell(Rng &rng,
 }
 
 // henyeygreenstein_randomdir: about (1, 0, 0)
-template <class Rng> RADMC_HD void hg_random_dir(Rng &rng, double g, double d[3]) {
+template <class Rng>
+RADMC_HD void hg_random_dir(Rng &rng, double g, double d[3]) {
     if (g != 0) {
         const double g2 = g * g, xi = rng.uniform();
-        const double t  = (1 - g2) / (1 - g + 2 * g * xi);
-        d[0]            = (0.5 / g) * (1 + g2 - t * t);
+        const double t = (1 - g2) / (1 - g + 2 * g * xi);
+        d[0]           = (0.5 / g) * (1 + g2 - t * t);
     } else d[0] = 2 * rng.uniform() - 1;
     double l2 = 2;
     while (l2 > 1) {
         d[1] = 2 * rng.uniform() - 1, d[2] = 2 * rng.uniform() - 1;
-        l2   = d[1] * d[1] + d[2] * d[2];
+        l2 = d[1] * d[1] + d[2] * d[2];
         if (l2 < 1e-4) l2 = 2;
     }
     const double linv = std::sqrt((1 - d[0] * d[0]) / l2);
@@ -86,7 +87,7 @@ RADMC_HD double hg_phasefunc(double g, double mu) {
 // cumulative (munr, nfreq, 2, nspec) as (munr, the rest), kappa_s (nfreq,
 // nspec). Frequencies are those of the Monte Carlo.
 struct ScatTable {
-    TableView<double> mui, zmatrix, zcumul, kappa_s;
+    TableView<double>      mui, zmatrix, zcumul, kappa_s;
     RADMC_HD const double *z(int inu, int k, int s) const {
         const int nf = kappa_s.n0;
         return &zmatrix(0, inu + nf * (k + 6 * s));
@@ -97,8 +98,8 @@ struct ScatTable {
     // anisoscat_randomdir: about (1, 0, 0); false where Fortran stops
     template <class Rng>
     RADMC_HD bool random_dir(Rng &rng, int inu, int s, double d[3]) const {
-        const int     n = mui.n0;
-        const double *c = zc(inu, s);
+        const int     n       = mui.n0;
+        const double *c       = zc(inu, s);
         const double  rnumber = rng.uniform() * c[n - 1];
         const int     imu     = hunt(c, n, rnumber); // 1-based
         if (imu < 1 || imu >= n) return false;

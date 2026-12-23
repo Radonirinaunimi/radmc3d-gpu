@@ -6,6 +6,7 @@ module camera_module
   use gascontinuum_module
   use stars_module
   use montecarlo_module
+  use engine_mono, only: engine_mcscat
   use ioput_module
   use userdef_module
   use mathroutines_module
@@ -3846,6 +3847,7 @@ subroutine camera_make_rect_image(img,tausurf)
         ! Do Monte Carlo simulation
         !
         if(camera_lambda_starlight_single_scat_mode.eq.0) then
+           if(.not.engine_mcscat(rt_mcparams,do_resetseed)) &
            call do_monte_carlo_scattering(rt_mcparams,ierror,do_resetseed,&
                                           scatsrc=.true.)
            write(stdo,*) 'Average number of scattering events per photon package = ', &
@@ -3963,6 +3965,7 @@ subroutine camera_make_rect_image(img,tausurf)
            ! Call the single wavelength Monte Carlo module
            !
            if(camera_lambda_starlight_single_scat_mode.eq.0) then
+              if(.not.engine_mcscat(rt_mcparams,do_resetseed)) &
               call do_monte_carlo_scattering(rt_mcparams,ierror,do_resetseed,&
                                              scatsrc=.true.)
               write(stdo,*) 'Average number of scattering events per photon package = ', &
@@ -6883,6 +6886,7 @@ subroutine camera_make_circ_image()
         ! Do Monte Carlo simulation
         !
         if(camera_lambda_starlight_single_scat_mode.eq.0) then
+           if(.not.engine_mcscat(rt_mcparams,do_resetseed)) &
            call do_monte_carlo_scattering(rt_mcparams,ierror,do_resetseed,&
                                           scatsrc=.true.)
            write(stdo,*) 'Average number of scattering events per photon package = ', &
@@ -7000,6 +7004,7 @@ subroutine camera_make_circ_image()
            ! Call the single wavelength Monte Carlo module
            !
            if(camera_lambda_starlight_single_scat_mode.eq.0) then
+              if(.not.engine_mcscat(rt_mcparams,do_resetseed)) &
               call do_monte_carlo_scattering(rt_mcparams,ierror,do_resetseed,&
                                              scatsrc=.true.)
               write(stdo,*) 'Average number of scattering events per photon package = ', &

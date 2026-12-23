@@ -1,6 +1,7 @@
-// The monochromatic Monte Carlo for the mean intensity: do_monte_carlo_
-// scattering (meanint), walk_full_path_scat and walk_cells_scat of
-// montecarlo_module, with the same arithmetic and order of random numbers.
+// The monochromatic Monte Carlo for the mean intensity or the scattering
+// source of images: do_monte_carlo_scattering (meanint, scatsrc),
+// walk_full_path_scat and walk_cells_scat of montecarlo_module, with the
+// same arithmetic and order of random numbers.
 // Sources: stars and the dust's thermal emission; scattering isotropic,
 // Henyey-Greenstein or tabulated (scattering_mode 1-4, unpolarized);
 // Cartesian and spherical grids, regular or oct-tree.
@@ -36,11 +37,14 @@ struct Mono {
     bool              weighted = true, mirror = false;
     Octree            tree{}; // if has_tree (tree.base == grid)
     bool              has_tree = false;
-    SpherFaces        faces{};        // spherical grids
-    int               scatmode = 1;   // scattering_mode, 1-4
-    TableView<double> kappa_g{};      // (mc_nrfreq, nspec), mode 2
-    ScatTable         scat{};         // modes 3, 4
-    std::uint64_t    *fail = nullptr; // photons where Fortran stops
+    SpherFaces        faces{};           // spherical grids
+    int               scatmode = 1;      // scattering_mode, 1-4
+    TableView<double> kappa_g{};         // (mc_nrfreq, nspec), mode 2
+    ScatTable         scat{};            // modes 3, 4
+    std::uint64_t    *fail    = nullptr; // photons where Fortran stops
+    bool              scatsrc = false;   // tally the scattering source,
+    double            obs[3]{};          // towards obs (mcscat_dirs(:, 1))
+    std::uint64_t    *events = nullptr;  // scattering events (ieventcounttot)
     RADMC_HD int      nspec() const { return rho.ncomp; }
 };
 
@@ -146,17 +150,23 @@ struct Tally {
     double        *f    = nullptr;
     std::uint64_t *q    = nullptr;
     double         unit = 0;
-    RADMC_HD void  add(int c, double el, double vol) const {
-        if (q) atomic_add(&q[c], std::uint64_t(el / unit + 0.5));
-        else atomic_add(&f[c], el / (vol * 12.566371));
+    RADMC_HD void  add(int c, double el, double vol, double w = 1) const {
+        if (q) atomic_add(&q[c], std::uint64_t(el * w / unit + 0.5));
+        else atomic_add(&f[c], el / (vol * 12.566371) * w);
     }
 };
 
 struct MonoPhoton {
     RayState r;
     double   ener, ener0, taupath, tau;
+    double   mu; // cosine towards m.obs when the path began (scatsrc)
     int      nscat;
 };
+
+// The cosine towards the observer, at the start of walk_cells_scat
+RADMC_HD double obs_mu(const Mono &m, const double d[3]) {
+    return d[0] * m.obs[0] + d[1] * m.obs[1] + d[2] * m.obs[2];
+}
 
 // Launch (walk_full_path_scat up to its scattering loop); false where
 // Fortran stops
@@ -181,6 +191,7 @@ RADMC_HD bool mono_emit(const Mono &m, Rng &rng, MonoPhoton &p) {
     }
     p.ener    = p.ener0;
     p.nscat   = 0;
+    p.mu      = obs_mu(m, p.r.dir);
     p.tau     = 0;
     p.taupath = -std::log(1 - rng.uniform());
     return true;
@@ -204,7 +215,7 @@ mono_event(const Mono &m, Rng &rng, MonoPhoton &p, const Tally &t) {
     const double dx = p.r.pos[0] - prev[0], dy = p.r.pos[1] - prev[1],
                  dz = p.r.pos[2] - prev[2];
     const double ds = std::sqrt(dx * dx + dy * dy + dz * dz);
-    double       aa = 0, as = 0, dtau = 0, asp[mc_max_species];
+    double       aa = 0, as = 0, dtau = 0, asp[mc_max_species], w = 1;
     if (c >= 0) {
         for (int k = 0; k < m.nspec(); ++k) {
             asp[k] = m.rho(c, k) * m.kappa_s(m.inu, k) + 1e-99;
@@ -212,14 +223,25 @@ mono_event(const Mono &m, Rng &rng, MonoPhoton &p, const Tally &t) {
             as     = as + asp[k];
         }
         dtau = as * ds;
+        if (m.scatsrc && m.scatmode >= 2) { // the phase function mix
+            w = 0;
+            for (int k = 0; k < m.nspec(); ++k) {
+                const double pf = m.scatmode == 2
+                                      ? hg_phasefunc(m.kappa_g(m.inu, k), p.mu)
+                                      : m.scat.phasefunc(m.inu, k, p.mu);
+                if (pf < 0) return fail(m);
+                w = w + pf * asp[k] / as;
+            }
+        }
     }
-    // Absorbed continuously: the segment's mean energy is tallied
+    // Absorbed continuously: the segment's mean energy is tallied, times
+    // its length (meanint) or scattering optical depth (scatsrc)
     auto absorb = [&](double dtauscat, double dl) {
         const double dtauabs = dtauscat * aa / as, xp = std::exp(-dtauabs);
         const double xx =
             dtauabs > 1e-6 ? (1 - xp) / dtauabs : 1 - 0.5 * dtauabs;
         const double enerav = p.ener * xx;
-        t.add(c, dl * enerav, m.vol(c));
+        t.add(c, (m.scatsrc ? dtauscat : dl) * enerav, m.vol(c), w);
         p.ener = p.ener * xp;
     };
     if (p.tau + dtau >= p.taupath) {
@@ -236,6 +258,7 @@ mono_event(const Mono &m, Rng &rng, MonoPhoton &p, const Tally &t) {
         if (p.ener <= m.rellimit * p.ener0 || destroyed) return true;
         if (++p.nscat == m.maxscat) return true;
         if (!scat_dir(m, rng, m.inu, sp, p.r.dir)) return fail(m);
+        p.mu      = obs_mu(m, p.r.dir);
         p.tau     = 0;
         p.taupath = -std::log(1 - rng.uniform());
         return false;
@@ -321,7 +344,11 @@ struct MonoKernel {
         return mono_emit(m, rng, p);
     }
     template <class Rng> RADMC_HD bool event(Rng &rng, Photon &p) const {
-        return mono_event(m, rng, p, t);
+        const bool done = mono_event(m, rng, p, t);
+        if (done && m.events) // the last scattering may draw no direction
+            atomic_add(m.events,
+                std::uint64_t(p.nscat - (p.nscat == m.maxscat)));
+        return done;
     }
 };
 

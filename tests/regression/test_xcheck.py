@@ -519,6 +519,43 @@ def test_mono(model, nstars, keys, radmc3d, tmp_path):
 
 
 @pytest.mark.parametrize(
+    "model, mode, nstars",
+    [
+        ("run_simple_1", 1, None),
+        ("run_simple_2_scatiso", 1, 0),
+        ("run_simple_2_scatiso", 2, 3),
+        ("run_simple_2_scatmat", 3, None),
+        ("run_simple_1_twodustspec", 2, None),
+        ("run_spher2d_1", 1, None),
+        ("wedge", 3, None),
+        ("cart3d", 2, None),
+    ],
+)
+def test_scatsrc(model, mode, nstars, radmc3d, tmp_path):
+    """The engine's scattering source for images (towards one direction)
+    == do_monte_carlo_scattering with scatsrc, bitwise, on Fortran's random
+    numbers; scattering_mode mode, nstars stars (0: none) or the model's;
+    the scattering events counted alike."""
+    from test_mono import mono_inputs
+
+    if model in OCTREES or model in SPHER:
+        d = mc_grid(
+            tmp_path / model,
+            model,
+            "run_simple_2_scatmat",
+            scattering_mode_max=mode,
+        )
+    else:
+        d = prepare(model, tmp_path / model, scattering_mode_max=mode)
+    if nstars == 0:
+        (d / "stars.inp").unlink()
+    elif nstars:
+        write_stars(d, nstars)
+    mono_inputs(d, nphot_scat=10_000)
+    xcheck(radmc3d, d, "mono", "scatsrc mismatches:            0", "scatsrc")
+
+
+@pytest.mark.parametrize(
     "model, nstars, keys",
     [
         ("run_simple_1", None, {}),

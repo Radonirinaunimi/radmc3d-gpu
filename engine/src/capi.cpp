@@ -295,6 +295,8 @@ extern "C" int radmc_engine_run_mono(int inu,
     int                                  mirror,
     int                                  seed,
     int                                  fixed,
+    const double                        *obs,
+    long long                           *nevents,
     double                              *meanint,
     long long                            ld,
     long long                           *nstop,
@@ -303,7 +305,7 @@ extern "C" int radmc_engine_run_mono(int inu,
     try {
         radmc::Model         &md = radmc::model();
         radmc::Buffer<double> lumcum, estar;
-        radmc::Mono           m        = md.mono(inu,
+        radmc::Mono           m = md.mono(inu,
             lum,
             starlum,
             therm,
@@ -312,11 +314,12 @@ extern "C" int radmc_engine_run_mono(int inu,
             mirror != 0,
             lumcum,
             estar);
-        m.rellimit                     = std::exp(-maxtauabs);
-        m.maxscat                      = maxscat;
-        m.scatmode                     = scatmode;
-        std::uint64_t nfail            = 0;
-        m.fail                         = &nfail;
+        m.rellimit              = std::exp(-maxtauabs);
+        m.maxscat               = maxscat;
+        m.scatmode              = scatmode;
+        std::uint64_t nfail[2]  = {0, 0}; // failures, events
+        m.fail = nfail, m.events = nfail + 1, m.scatsrc = obs != nullptr;
+        if (obs) m.obs[0] = obs[0], m.obs[1] = obs[1], m.obs[2] = obs[2];
         const std::size_t            n = md.field[RADMC_FIELD_VOLUME].ncells();
         radmc::Buffer<double>        j(n);
         radmc::Buffer<std::uint64_t> q(fixed ? n : 0);
@@ -342,9 +345,9 @@ extern "C" int radmc_engine_run_mono(int inu,
 #ifdef RADMC_CUDA
             DeviceCopies dc;
             radmc::Mono  dm = on_device(m, md, dc);
-            radmc::Buffer<std::uint64_t, radmc::Space::Device> df(1);
-            RADMC_CUDA_CHECK(cudaMemset(df.data(), 0, sizeof(std::uint64_t)));
-            dm.fail = df.data();
+            radmc::Buffer<std::uint64_t, radmc::Space::Device> df(2);
+            RADMC_CUDA_CHECK(cudaMemset(df.data(), 0, sizeof(nfail)));
+            dm.fail = df.data(), dm.events = df.data() + 1;
             radmc::Buffer<double, radmc::Space::Device>        dj(n);
             radmc::Buffer<std::uint64_t, radmc::Space::Device> dq(
                 fixed ? n : 0);
@@ -362,15 +365,16 @@ extern "C" int radmc_engine_run_mono(int inu,
                     256);
             radmc::deep_copy(j, dj);
             if (fixed) radmc::deep_copy(q, dq);
-            RADMC_CUDA_CHECK(cudaMemcpy(&nfail,
+            RADMC_CUDA_CHECK(cudaMemcpy(nfail,
                 df.data(),
-                sizeof(std::uint64_t),
+                sizeof(nfail),
                 cudaMemcpyDeviceToHost));
 #endif
         } else
             *nstop = radmc::mono_run<radmc::Host,
                 radmc::PhotonRng>(radmc::Host{}, m, nphot, rng, t, 4096, 64);
-        if (nfail)
+        *nevents = (long long)nfail[1];
+        if (nfail[0])
             throw std::runtime_error("a scattering species or direction out "
                                      "of range (where Fortran stops)");
         const radmc::CellView<double> vol = md.field[RADMC_FIELD_VOLUME].host();

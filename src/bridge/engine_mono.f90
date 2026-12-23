@@ -1,6 +1,7 @@
 !=======================================================================
 !  The Monte Carlo on the C++ engine: the monochromatic one (radmc3d
-!  mcmono, as do_monte_carlo_scattering with meanint) and the thermal one
+!  mcmono, as do_monte_carlo_scattering with meanint, and the scattering
+!  source of the camera, with scatsrc) and the thermal one
 !  (radmc3d mctherm, as do_monte_carlo_bjorkmanwood). The Fortran code
 !  computes the luminosities and the final temperatures, the engine
 !  follows the photons. Models the engine cannot do yet stay with the
@@ -10,20 +11,21 @@ module engine_mono
   use iso_c_binding
   implicit none
   private
-  public :: engine_mcmono, engine_mctherm, engine_final_dusttemp
+  public :: engine_mcmono, engine_mcscat, engine_mctherm, engine_final_dusttemp
   integer, parameter :: t_mc_thermemis_cum = 46   ! RADMC_TABLE_MC_*
   interface
      integer(c_int) function radmc_engine_run_mono(inu,nphot,lum,starlum, &
-          therm,maxtauabs,maxscat,scatmode,weighted,mirror,seed,fixed, &
-          meanint,ld,nstop,msg,len) bind(c)
-       import :: c_int, c_long_long, c_double, c_char
+          therm,maxtauabs,maxscat,scatmode,weighted,mirror,seed,fixed,obs, &
+          nevents,meanint,ld,nstop,msg,len) bind(c)
+       import :: c_int, c_long_long, c_double, c_char, c_ptr
        integer(c_int), value :: inu, maxscat, scatmode, weighted, mirror
        integer(c_int), value :: seed, fixed
        integer(c_int), value :: len
        integer(c_long_long), value :: nphot, ld
        real(c_double), value :: starlum, therm, maxtauabs
        real(c_double) :: lum(*), meanint(*)
-       integer(c_long_long) :: nstop
+       type(c_ptr), value :: obs
+       integer(c_long_long) :: nstop, nevents
        character(kind=c_char) :: msg(*)
      end function radmc_engine_run_mono
      integer(c_int) function radmc_engine_run_thermal(nphot,lum,starlum, &
@@ -47,6 +49,29 @@ contains
 !  .false. if the Fortran code must do it
 !-----------------------------------------------------------------------
 function engine_mcmono(params,resetseed) result(done)
+  use montecarlo_module, only: mc_params
+  implicit none
+  type(mc_params) :: params
+  logical :: resetseed, done
+  done = engine_mcrun(params,resetseed,.false.)
+end function engine_mcmono
+
+!-----------------------------------------------------------------------
+!  .true. if the engine did the scattering Monte Carlo of the camera
+!  (mcscat_scatsrc_iquv is set), .false. if the Fortran code must do it
+!-----------------------------------------------------------------------
+function engine_mcscat(params,resetseed) result(done)
+  use montecarlo_module, only: mc_params
+  implicit none
+  type(mc_params) :: params
+  logical :: resetseed, done
+  done = engine_mcrun(params,resetseed,.true.)
+end function engine_mcscat
+
+!-----------------------------------------------------------------------
+!  do_monte_carlo_scattering on the engine, with meanint or scatsrc
+!-----------------------------------------------------------------------
+function engine_mcrun(params,resetseed,scatsrc) result(done)
   use constants_module
   use rtglobal_module
   use amr_module
@@ -61,12 +86,14 @@ function engine_mcmono(params,resetseed) result(done)
   use export_rays
   implicit none
   type(mc_params) :: params
-  logical :: resetseed, done
+  logical :: resetseed, scatsrc, done
   character(len=256,kind=c_char) :: msg
   character(len=80) :: why
-  double precision :: dum(1)
-  integer(c_long_long) :: nstop
-  integer :: inu, ierr
+  double precision :: lum(max(nstars,1))
+  double precision, target :: obs(3)
+  integer(c_long_long) :: nstop, nphot, nev
+  type(c_ptr) :: pobs
+  integer :: inu, ierr, fixed
   !
   done = .false.
   if(compute_backend.eq.0) return
@@ -74,6 +101,10 @@ function engine_mcmono(params,resetseed) result(done)
   if((igrid_type.ge.100).or.((igrid_coord.ge.10).and.(igrid_coord.lt.100)) &
        .or.(igrid_coord.ge.200)) why = 'only Cartesian and spherical grids yet'
   if(scattering_mode.gt.4) why = 'no polarized scattering yet'
+  if(scatsrc.and.(scattering_mode.gt.3)) why = 'no polarized scattering source yet'
+  if(scatsrc.and.mcscat_localobserver.and.(scattering_mode.gt.1)) &
+       why = 'no anisotropic scattering for a local observer'
+  if(scatsrc.and.(mcscat_nrdirs.gt.1)) why = 'one scattering direction only'
   if((nillum.gt.0).or.(incl_extlum.ne.0).or.(incl_stellarsrc.ne.0).or. &
        (incl_heatsource.ne.0).or.(incl_thermbc.ne.0).or.(incl_quantum.ne.0)) &
        why = 'only stars and thermal dust emission as sources yet'
@@ -96,7 +127,16 @@ function engine_mcmono(params,resetseed) result(done)
      write(stdo,*) 'ERROR: mc_scat_maxtauabs must be at least 2 (advised: 10)'
      stop
   endif
-  call montecarlo_init(params,ierr,102,resetseed)
+  call montecarlo_init(params,ierr,merge(101,102,scatsrc),resetseed)
+  ieventcounttot = 0
+  nphot = merge(params%nphot_scat,params%nphot_mono,scatsrc)
+  fixed = merge(0,tally_mode,scatsrc)      ! fixed tallies: meanint only
+  pobs  = c_null_ptr
+  if(scatsrc) then
+     obs(:) = 0.d0
+     if(allocated(mcscat_dirs)) obs(:) = mcscat_dirs(:,1)
+     pobs   = c_loc(obs)
+  endif
   if(mc_max_nr_scat_events.eq.0) then
      write(stdo,*) 'WARNING: Scattering is switched off (mc_max_nr_scat_events=0).'
      return
@@ -118,33 +158,33 @@ function engine_mcmono(params,resetseed) result(done)
      endif
      call engine_export_sources()
      call engine_put(t_mc_thermemis_cum,mc_cumulthermemis)
-     if(nstars.gt.0) then
-        ierr = radmc_engine_run_mono(inu-1,params%nphot_mono,star_lum, &
-             starlumtot,mc_thermemistot,mc_scat_maxtauabs, &
-             mc_max_nr_scat_events,scattering_mode, &
-             merge(1,0,mc_weighted_photons), &
-             igrid_mirror,abs(iseed),tally_mode,mcscat_meanint, &
-             int(mc_nrfreq,c_long_long), &
-             nstop,msg,len(msg))
+     lum(:) = 0.d0
+     if(nstars.gt.0) lum(1:nstars) = star_lum(1:nstars)
+     if(scatsrc) then
+        ierr = run(mcscat_scatsrc_iquv)
      else
-        ierr = radmc_engine_run_mono(inu-1,params%nphot_mono,dum, &
-             starlumtot,mc_thermemistot,mc_scat_maxtauabs, &
-             mc_max_nr_scat_events,scattering_mode, &
-             merge(1,0,mc_weighted_photons), &
-             igrid_mirror,abs(iseed),tally_mode,mcscat_meanint, &
-             int(mc_nrfreq,c_long_long), &
-             nstop,msg,len(msg))
+        ierr = run(mcscat_meanint)
      endif
      if(ierr.ne.0) then
         write(stdo,*) 'ERROR: compute_backend: ',msg(1:index(msg,c_null_char)-1)
         stop
      endif
+     ieventcounttot = ieventcounttot + nev
      if(nstop.gt.0) then
         write(stdo,*) 'ERROR: With mirror symmetry, stars must lie on z=0 plane.'
         stop 732
      endif
   enddo
-end function engine_mcmono
+contains
+  integer function run(out)
+    double precision :: out(*)
+    run = radmc_engine_run_mono(inu-1,nphot,lum,starlumtot, &
+         mc_thermemistot,mc_scat_maxtauabs,mc_max_nr_scat_events, &
+         scattering_mode,merge(1,0,mc_weighted_photons),igrid_mirror, &
+         abs(iseed),fixed,pobs,nev,out,int(mc_nrfreq,c_long_long),nstop, &
+         msg,len(msg))
+  end function run
+end function engine_mcrun
 
 !-----------------------------------------------------------------------
 !  .true. if the engine did the thermal Monte Carlo (dusttemp is set),

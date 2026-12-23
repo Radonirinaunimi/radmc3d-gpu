@@ -1,10 +1,12 @@
 !=======================================================================
-!  Checks the engine's monochromatic Monte Carlo (mean intensity) against
-!  do_monte_carlo_scattering for the model in the current directory,
-!  bitwise: one thread, the engine with one photon slot drawing Fortran's
-!  own ran2 numbers, so both follow the same photons in the same order.
-!  Reads nphot_mono, scattering_mode_max, istar_sphere, mc_weighted_photons,
-!  mc_scat_maxtauabs and mc_max_nr_scat_events of radmc3d.inp. Stops with status 1 on any mismatch.
+!  Checks the engine's monochromatic Monte Carlo (mean intensity, or with
+!  the argument scatsrc the scattering source towards a fixed direction)
+!  against do_monte_carlo_scattering for the model in the current
+!  directory, bitwise: one thread, the engine with one photon slot drawing
+!  Fortran's own ran2 numbers, so both follow the same photons in the same
+!  order. Reads nphot_mono (nphot_scat), scattering_mode_max, istar_sphere,
+!  mc_weighted_photons, mc_scat_maxtauabs and mc_max_nr_scat_events of
+!  radmc3d.inp. Stops with status 1 on any mismatch.
 !=======================================================================
 module xcheck_mono_rng
   use iso_c_binding
@@ -42,25 +44,33 @@ program xcheck_mono
   implicit none
   interface
      integer(c_long_long) function xcheck_mono_run(inu,nphot,lum,starlum, &
-          therm,maxtauabs,maxscat,scatmode,weighted,mirror,meanint,ld,rnd, &
-          reseed) bind(c)
-       import :: c_int, c_long_long, c_double, c_funptr
+          therm,maxtauabs,maxscat,scatmode,weighted,mirror,obs,nevents, &
+          meanint,ld,rnd,reseed) bind(c)
+       import :: c_int, c_long_long, c_double, c_funptr, c_ptr
        integer(c_int), value :: inu, maxscat, scatmode, weighted, mirror
        integer(c_long_long), value :: nphot, ld
        real(c_double), value :: starlum, therm, maxtauabs
        real(c_double) :: lum(*), meanint(*)
+       type(c_ptr), value :: obs
+       integer(c_long_long) :: nevents
        type(c_funptr), value :: rnd, reseed
      end function xcheck_mono_run
   end interface
   integer :: ierr, inu, isphere, iwgt, nbad
-  integer(c_long_long) :: nstop
+  integer(c_long_long) :: nstop, nphot, nev, nevtot
   double precision, allocatable :: f(:,:), e(:,:)
   double precision :: dum(1)
-  logical :: fex
+  double precision, target :: obs(3)
+  type(c_ptr) :: pobs
+  character(len=16) :: arg
+  logical :: fex, scatsrc
   !
   stdo = 6
   !$ call omp_set_num_threads(1)
+  call get_command_argument(1,arg)
+  scatsrc = arg.eq.'scatsrc'
   rt_mcparams%nphot_mono        = 10000
+  rt_mcparams%nphot_scat        = 10000
   rt_mcparams%countwrite        = 1000000000
   rt_mcparams%cntdump           = 1000000000
   rt_mcparams%debug_write_stats = 0
@@ -76,6 +86,7 @@ program xcheck_mono
      call read_input_file()
      close(1)
      call parse_input_integer8('nphot_mono@                   ',rt_mcparams%nphot_mono)
+     call parse_input_integer8('nphot_scat@                   ',rt_mcparams%nphot_scat)
      call parse_input_integer('scattering_mode_max@          ',scattering_mode_max)
      call parse_input_integer('istar_sphere@                 ',isphere)
      call parse_input_integer('mc_weighted_photons@          ',iwgt)
@@ -99,11 +110,30 @@ program xcheck_mono
   !
   ! Fortran
   !
-  call do_monte_carlo_scattering(rt_mcparams,ierr,resetseed=.true., &
-       meanint=.true.)
+  pobs  = c_null_ptr
+  nphot = rt_mcparams%nphot_mono
+  if(scatsrc) then
+     ! A direction as the camera sets it (mcscat_dirs, one direction)
+     mcscat_nrdirs = 1
+     allocate(mcscat_dirs(3,1))
+     mcscat_dirs(:,1) = (/0.3d0,-0.5d0,0.6d0/)/sqrt(0.7d0)
+     obs   = mcscat_dirs(:,1)
+     pobs  = c_loc(obs)
+     nphot = rt_mcparams%nphot_scat
+     call do_monte_carlo_scattering(rt_mcparams,ierr,resetseed=.true., &
+          scatsrc=.true.)
+  else
+     call do_monte_carlo_scattering(rt_mcparams,ierr,resetseed=.true., &
+          meanint=.true.)
+  endif
   allocate(f(mc_nrfreq,nrcells),e(mc_nrfreq,nrcells))
-  f = mcscat_meanint(:,1:nrcells)
+  if(scatsrc) then
+     f = mcscat_scatsrc_iquv(:,1:nrcells,1,1)
+  else
+     f = mcscat_meanint(:,1:nrcells)
+  endif
   e = 0.d0
+  nevtot = 0
   !
   ! The engine, as engine_mcmono runs it
   !
@@ -120,18 +150,21 @@ program xcheck_mono
      call engine_export_sources()
      call engine_put(46,mc_cumulthermemis)       ! MC_THERMEMIS_CUM
      if(nstars.gt.0) then
-        nstop = nstop + xcheck_mono_run(inu-1,rt_mcparams%nphot_mono, &
+        nstop = nstop + xcheck_mono_run(inu-1,nphot, &
              star_lum,starlumtot,mc_thermemistot,mc_scat_maxtauabs, &
-             mc_max_nr_scat_events,scattering_mode,iwgt,igrid_mirror,e, &
+             mc_max_nr_scat_events,scattering_mode,iwgt,igrid_mirror,pobs, &
+             nev,e, &
              int(mc_nrfreq,c_long_long),c_funloc(xcheck_ran2), &
              c_funloc(xcheck_ran2_reseed))
      else
-        nstop = nstop + xcheck_mono_run(inu-1,rt_mcparams%nphot_mono, &
+        nstop = nstop + xcheck_mono_run(inu-1,nphot, &
              dum,starlumtot,mc_thermemistot,mc_scat_maxtauabs, &
-             mc_max_nr_scat_events,scattering_mode,iwgt,igrid_mirror,e, &
+             mc_max_nr_scat_events,scattering_mode,iwgt,igrid_mirror,pobs, &
+             nev,e, &
              int(mc_nrfreq,c_long_long),c_funloc(xcheck_ran2), &
              c_funloc(xcheck_ran2_reseed))
      endif
+     nevtot = nevtot + nev
   enddo
   nbad = count(e.ne.f)
   write(stdo,*) 'frequencies: ',mc_nrfreq,' scattering_mode: ', &
@@ -139,6 +172,8 @@ program xcheck_mono
   write(stdo,*) 'thermal share: ',mc_cumlum1,' cells lit: ',count(f.gt.0.d0), &
        ' of ',size(f)
   write(stdo,*) 'sum fortran: ',sum(f),' engine: ',sum(e),' stops: ',nstop
-  write(stdo,*) 'meanint mismatches: ',nbad
+  write(stdo,*) 'scattering events fortran: ',ieventcounttot,' engine: ',nevtot
+  if(nevtot.ne.ieventcounttot) nbad = nbad + 1
+  write(stdo,*) merge('scatsrc','meanint',scatsrc),' mismatches: ',nbad
   if(nbad.gt.0) stop 1
 end program xcheck_mono

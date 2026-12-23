@@ -185,7 +185,10 @@ int radmc_engine_run_thermal(long long nphot,
    RADMC_TABLE_MC_THERMEMIS_CUM); adds the mean intensity to
    meanint[inu + ld * cell]. maxscat: mc_max_nr_scat_events (< 0: no
    limit), scatmode: scattering_mode (1-4). fixed: fixed-point tallies
-   (tally_mode = fixed), the same for any number of threads. Needs the grid, the
+   (tally_mode = fixed), the same for any number of threads. obs: if not
+   null, adds instead the scattering source towards the direction obs
+   (mcscat_dirs(:, 1)) to meanint, as mcscat_scatsrc_iquv(inu, cell, 1, 1);
+   nevents gets the scattering events (ieventcounttot). Needs the grid, the
    fields RHO_DUST and VOLUME, the sources, the spheres and the Monte Carlo
    opacities. Returns 0 on success; nstop gets the photons not launched (where
    Fortran stops). */
@@ -201,6 +204,8 @@ int radmc_engine_run_mono(int inu,
     int                       mirror,
     int                       seed,
     int                       fixed,
+    const double             *obs,
+    long long                *nevents,
     double                   *meanint,
     long long                 ld,
     long long                *nstop,

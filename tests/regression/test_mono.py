@@ -1,5 +1,6 @@
-"""radmc3d mcmono on the engine (compute_backend = cpu) against an ensemble
-of Fortran runs with other seeds."""
+"""radmc3d mcmono, and images with the scattering source, on the engine
+(compute_backend = cpu, cuda) against an ensemble of Fortran runs with
+other seeds."""
 
 import os
 
@@ -79,6 +80,66 @@ def test_mcmono_engine_agrees_with_fortran(backend, mode, radmc3d, tmp_path):
     ]
     ok, chi2, bias = agree(x, np.array(runs), CHI2_MAX, BIAS_MAX)
     assert ok, (chi2, bias)
+
+
+def image(radmc3d, d, backend, seed, mode):
+    """A 32^2 image at 0.5 micron with the scattering source of one run in
+    d/<backend><seed>, summed over blocks of 4^2 pixels."""
+    d = d / f"img{backend}{-seed}_{mode}"
+    prepare(
+        "run_simple_2_scatiso",
+        d,
+        iseed=seed,
+        compute_backend=backend,
+        scattering_mode_max=mode,
+        nphot_scat=200_000,
+    )
+    mono_inputs(d)
+    a = "image lambda 0.5 incl 50 phi 30 npix 32 setthreads 4".split()
+    r = run([radmc3d, *a], d)
+    if "built without CUDA" in r.stdout or "no CUDA-capable" in r.stdout:
+        pytest.skip("radmc3d without CUDA or no GPU")
+    assert r.returncode == 0, r.stdout[-3000:]
+    assert backend == "fortran" or "runs in Fortran" not in r.stdout
+    v = np.array((d / "image.out").read_text().split()[7:], float)
+    return v.reshape(8, 4, 8, 4).sum((1, 3)).ravel()
+
+
+@pytest.mark.parametrize("mode", [1, 2])
+@pytest.mark.parametrize("backend", ["cpu", "cuda"])
+def test_image_engine_agrees_with_fortran(backend, mode, radmc3d, tmp_path):
+    """The Fortran camera on the engine's scattering source. Calibrated
+    (8 seeds): same code chi2 <= 1.23, |bias| <= 0.57 (the blocks share
+    the scattering source, so the bias scatters widely); image * 1.03:
+    bias 0.67-1.45. So the standard limits: wiring errors, not 3%."""
+    x = image(radmc3d, tmp_path, backend, -7, mode)
+    runs = [
+        image(radmc3d, tmp_path, "fortran", -1000 * (s + 1), mode)
+        for s in range(K)
+    ]
+    ok, chi2, bias = agree(x, np.array(runs))
+    assert ok, (chi2, bias)
+
+
+def test_polarized_scattering_source_falls_back(radmc3d, tmp_path):
+    """scattering_mode 4 (polarized scattering source): the camera's
+    Monte Carlo runs in Fortran, with the same image."""
+    out = []
+    for backend in ["fortran", "cpu"]:
+        d = tmp_path / backend
+        prepare(
+            "run_simple_2_scatmat",
+            d,
+            compute_backend=backend,
+            scattering_mode_max=4,
+            nphot_scat=10_000,
+        )
+        mono_inputs(d)
+        a = "image lambda 0.5 incl 50 npix 16 setthreads 1".split()
+        r = run([radmc3d, *a], d, check=True)
+        out.append((d / "image.out").read_bytes())
+    assert "no polarized scattering source yet" in r.stdout, r.stdout
+    assert out[0] == out[1]
 
 
 def test_fixed_tallies_do_not_depend_on_threads(radmc3d, tmp_path):

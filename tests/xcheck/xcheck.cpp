@@ -320,3 +320,50 @@ extern "C" long long xcheck_mono_run(int inu,
     for (std::size_t c = 0; c < n; ++c) meanint[inu + ld * c] += j.data()[c];
     return ns;
 }
+
+// The thermal Monte Carlo on Fortran's ran2 numbers, one slot: adds to
+// cumulener and integerspec; returns the photons not launched
+extern "C" long long xcheck_thermal_run(long long nphot,
+    const double                                 *lum,
+    double                                        starlum,
+    int                                           weighted,
+    int                                           mirror,
+    int                                           interpolate,
+    double                                       *cumulener,
+    double                                       *integerspec,
+    double (*ran2)(),
+    void (*reseed)()) {
+    const radmc::Model   &md = model();
+    radmc::Buffer<double> lumcum, estar;
+    radmc::Thermal        t = md.thermal(lum,
+        starlum,
+        nphot,
+        weighted != 0,
+        mirror != 0,
+        lumcum,
+        estar);
+    const std::size_t n  = md.field[RADMC_FIELD_VOLUME].ncells() * t.m.nspec(),
+                      nf = t.m.kappa_a.n0;
+    radmc::Buffer<double>        e(n);
+    radmc::Buffer<std::uint64_t> spec(nf + 1);
+    for (std::size_t i = 0; i < n; ++i) e.data()[i] = 0;
+    for (std::size_t i = 0; i <= nf; ++i) spec.data()[i] = 0;
+    t.interpolate = interpolate != 0;
+    t.cumen       = e.data();
+    t.spec        = spec.data();
+    t.fail        = spec.data() + nf;
+    auto rng      = [ran2, reseed](std::uint64_t id) {
+        if (id == 0) reseed();
+        return FortranRng{ran2};
+    };
+    const long long ns =
+        radmc::run_photons<radmc::Host, FortranRng>(radmc::Host{},
+            radmc::ThermalKernel{t},
+            nphot,
+            rng,
+            1,
+            1 << 30);
+    for (std::size_t i = 0; i < n; ++i) cumulener[i] += e.data()[i];
+    for (std::size_t i = 0; i < nf; ++i) integerspec[i] += spec.data()[i];
+    return ns + spec.data()[nf];
+}

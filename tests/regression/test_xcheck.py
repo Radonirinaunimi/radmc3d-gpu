@@ -474,3 +474,36 @@ def test_mono(model, nstars, keys, radmc3d, tmp_path):
         write_stars(d, nstars)
     mono_inputs(d, **keys)
     xcheck(radmc3d, d, "mono", "meanint mismatches:            0")
+
+
+@pytest.mark.parametrize(
+    "model, nstars, keys",
+    [
+        ("run_simple_1", None, {}),
+        ("run_simple_1", None, {"iranfreqmode": 0}),
+        ("run_simple_1_twodustspec", None, {}),
+        ("run_simple_2_scatiso", None, {}),
+        ("run_simple_2_scatiso", None, {"mc_weighted_photons": 0}),
+        ("run_simple_2_scatiso", 3, {}),
+        ("run_simple_2_scatiso", 2, {"mc_weighted_photons": 0}),
+    ],
+)
+def test_thermal(model, nstars, keys, radmc3d, tmp_path):
+    """The engine's thermal Monte Carlo == do_monte_carlo_bjorkmanwood,
+    bitwise, on Fortran's random numbers: absorbed energies, escaped
+    photons per frequency and dust temperatures; nstars stars, isotropic
+    scattering, weighted photons on and off, both iranfreqmodes, two
+    species."""
+    d = prepare(
+        model, tmp_path / model, nphot=20_000, scattering_mode_max=1, **keys
+    )
+    if nstars:
+        write_stars(d, nstars)
+    out = xcheck(
+        radmc3d,
+        d,
+        "thermal",
+        "energy, spectrum, temperature mismatches:            0           0"
+        "           0",
+    )
+    assert "stops:                     0" in out, out

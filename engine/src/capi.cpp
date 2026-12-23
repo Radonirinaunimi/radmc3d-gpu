@@ -349,3 +349,56 @@ extern "C" int radmc_engine_run_mono(int inu,
         return 1;
     }
 }
+
+extern "C" int radmc_engine_run_thermal(long long nphot,
+    const double                                 *lum,
+    double                                        starlum,
+    int                                           weighted,
+    int                                           mirror,
+    int                                           interpolate,
+    int                                           seed,
+    double                                       *cumulener,
+    double                                       *integerspec,
+    long long                                    *nstop,
+    char                                         *msg,
+    int                                           len) {
+    try {
+        const radmc::Model   &md = radmc::model();
+        radmc::Buffer<double> lumcum, estar;
+        radmc::Thermal        t  = md.thermal(lum,
+            starlum,
+            nphot,
+            weighted != 0,
+            mirror != 0,
+            lumcum,
+            estar);
+        const std::size_t     n  = md.field[RADMC_FIELD_VOLUME].ncells();
+        const int             ns = t.m.nspec();
+        const std::size_t     nf = t.m.kappa_a.n0;
+        if (ns > radmc::thermal_max_species)
+            throw std::runtime_error("too many dust species");
+        radmc::Buffer<double>        e(n * ns);
+        radmc::Buffer<std::uint64_t> spec(nf + 1); // + temperature failures
+        std::memset(e.data(), 0, n * ns * sizeof(double));
+        std::memset(spec.data(), 0, (nf + 1) * sizeof(std::uint64_t));
+        t.interpolate = interpolate != 0;
+        t.cumen       = e.data();
+        t.spec        = spec.data();
+        t.fail        = spec.data() + nf;
+        *nstop =
+            radmc::run_photons<radmc::Host, radmc::PhotonRng>(radmc::Host{},
+                radmc::ThermalKernel{t},
+                nphot,
+                radmc::PhiloxIds{std::uint32_t(seed), 0},
+                4096,
+                64);
+        if (spec.data()[nf])
+            throw std::runtime_error("Too high temperature discovered");
+        for (std::size_t i = 0; i < n * ns; ++i) cumulener[i] += e.data()[i];
+        for (std::size_t i = 0; i < nf; ++i) integerspec[i] += spec.data()[i];
+        return 0;
+    } catch (const std::exception &e) {
+        std::snprintf(msg, len, "%s", e.what());
+        return 1;
+    }
+}

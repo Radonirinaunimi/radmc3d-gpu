@@ -175,12 +175,6 @@ mono_event(const Mono &m, Rng &rng, MonoPhoton &p, const Tally &t) {
     return arrived;
 }
 
-template <class Rng> struct MonoSlot {
-    MonoPhoton p;
-    Rng        rng;
-    bool       busy;
-};
-
 // Photon id's random numbers in production: its own Philox stream,
 // numbered from base (one range per frequency)
 struct PhiloxIds {
@@ -191,25 +185,31 @@ struct PhiloxIds {
     }
 };
 
+template <class Rng, class Photon> struct Slot {
+    Photon p;
+    Rng    rng;
+    bool   busy;
+};
+
 // The persistent-slot driver: nslots photons in flight, each slot taking
 // the next photon id when its photon is done, kmax events per launch.
-// make_rng(id) gives photon id's random numbers. Returns the photons
-// Fortran would have stopped on.
-template <class Exec, class Rng, class MakeRng>
-long long mono_run(Exec ex,
-    const Mono         &m,
-    long long           nphot,
-    MakeRng             make_rng,
-    const Tally        &t,
-    std::size_t         nslots,
-    int                 kmax) {
-    using Slot = MonoSlot<Rng>;
-    Buffer<Slot, Exec::space>          slot(nslots);
+// make_rng(id) gives photon id's random numbers; the kernel k has
+// k.emit(rng, p) (false where Fortran stops) and k.event(rng, p) (true
+// when the photon is done). Returns the photons not launched.
+template <class Exec, class Rng, class Kernel, class MakeRng>
+long long run_photons(Exec ex,
+    const Kernel          &k,
+    long long              nphot,
+    MakeRng                make_rng,
+    std::size_t            nslots,
+    int                    kmax) {
+    using S = Slot<Rng, typename Kernel::Photon>;
+    Buffer<S, Exec::space>             slot(nslots);
     Buffer<std::uint64_t, Exec::space> count(2); // next id, stops
     Buffer<std::uint64_t>              c(2);
     c.data()[0] = c.data()[1] = 0;
     deep_copy(count, c);
-    Slot          *sl = slot.data();
+    S             *sl = slot.data();
     std::uint64_t *ct = count.data();
     launch(ex, nslots, RADMC_LAMBDA(std::size_t i) { sl[i].busy = false; });
     for (;;) {
@@ -217,17 +217,17 @@ long long mono_run(Exec ex,
             ex,
             nslots,
             RADMC_LAMBDA(std::size_t i) {
-                Slot &s = sl[i];
-                for (int k = 0; k < kmax; ++k) {
+                S &s = sl[i];
+                for (int e = 0; e < kmax; ++e) {
                     if (!s.busy) {
                         const std::uint64_t id = atomic_fetch_add(&ct[0], 1);
                         if (id >= std::uint64_t(nphot)) return;
                         s.rng  = make_rng(id);
-                        s.busy = mono_emit(m, s.rng, s.p);
+                        s.busy = k.emit(s.rng, s.p);
                         if (!s.busy) atomic_add(&ct[1], std::uint64_t(1));
                         continue;
                     }
-                    if (mono_event(m, s.rng, s.p, t)) s.busy = false;
+                    if (k.event(s.rng, s.p)) s.busy = false;
                 }
             });
         const double busy = reduce_sum(
@@ -238,6 +238,35 @@ long long mono_run(Exec ex,
         if (busy == 0 && c.data()[0] >= std::uint64_t(nphot))
             return c.data()[1];
     }
+}
+
+struct MonoKernel {
+    using Photon = MonoPhoton;
+    Mono                               m;
+    Tally                              t;
+    template <class Rng> RADMC_HD bool emit(Rng &rng, Photon &p) const {
+        return mono_emit(m, rng, p);
+    }
+    template <class Rng> RADMC_HD bool event(Rng &rng, Photon &p) const {
+        return mono_event(m, rng, p, t);
+    }
+};
+
+// The monochromatic Monte Carlo at m's frequency, tallied in t
+template <class Exec, class Rng, class MakeRng>
+long long mono_run(Exec ex,
+    const Mono         &m,
+    long long           nphot,
+    MakeRng             make_rng,
+    const Tally        &t,
+    std::size_t         nslots,
+    int                 kmax) {
+    return run_photons<Exec, Rng>(ex,
+        MonoKernel{m, t},
+        nphot,
+        make_rng,
+        nslots,
+        kmax);
 }
 
 } // namespace radmc

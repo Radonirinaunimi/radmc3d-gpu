@@ -840,6 +840,7 @@ program radmc3d
            !
            ! Do the MC according to the algorithm of Bjorkman & Wood
            !
+           if(.not.engine_mctherm(rt_mcparams,do_resetseed))            &
            call do_monte_carlo_bjorkmanwood(rt_mcparams,ierr,resetseed=do_resetseed)
            !
            ! Messages

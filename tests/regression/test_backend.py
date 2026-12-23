@@ -4,17 +4,20 @@ from conftest import prepare, run
 pytestmark = pytest.mark.fortran
 
 
-def mctherm(radmc3d, d, backend):
+def mctherm(radmc3d, d, backend, model="run_simple_1"):
     """Runs mctherm in d/backend; returns (stdout, that directory)."""
     d = d / backend
-    prepare("run_simple_1", d, nphot=10_000, iseed=-5, compute_backend=backend)
+    prepare(model, d, nphot=10_000, iseed=-5, compute_backend=backend)
     return run([radmc3d, "mctherm"], d).stdout, d
 
 
-def test_cpu_backend_changes_nothing_yet(radmc3d, tmp_path):
-    _, f = mctherm(radmc3d, tmp_path, "fortran")
-    out, c = mctherm(radmc3d, tmp_path, "cpu")
+def test_cpu_backend_falls_back_unchanged(radmc3d, tmp_path):
+    """Where the engine can't do the model yet (here a spherical grid),
+    Fortran runs it, with the same result."""
+    _, f = mctherm(radmc3d, tmp_path, "fortran", "run_ppdisk_simple_1")
+    out, c = mctherm(radmc3d, tmp_path, "cpu", "run_ppdisk_simple_1")
     assert "Compute backend: cpu" in out
+    assert "the Monte Carlo runs in Fortran" in out
     t = [(d / "dust_temperature.dat").read_bytes() for d in (f, c)]
     assert t[0] == t[1]
 

@@ -154,6 +154,26 @@ enum {
 int radmc_engine_set_table(int id, const double *a, long long n0, long long n1);
 int radmc_engine_set_itable(int id, const int *a, long long n0, long long n1);
 
+/* The thermal Monte Carlo (Bjorkman & Wood): nphot photons from the stars
+   (luminosities lum(nstars), total starlum), iranfreqmode = interpolate;
+   adds the absorbed energies to cumulener[spec + nspec * cell] and the
+   escaped photons to integerspec(nfreq). Needs the grid, the fields
+   RHO_DUST and VOLUME, the sources, the spheres, the Monte Carlo
+   opacities and the emission tables. Returns 0 on success; nstop gets the
+   photons not launched (where Fortran stops). */
+int radmc_engine_run_thermal(long long nphot,
+    const double                      *lum,
+    double                             starlum,
+    int                                weighted,
+    int                                mirror,
+    int                                interpolate,
+    int                                seed,
+    double                            *cumulener,
+    double                            *integerspec,
+    long long                         *nstop,
+    char                              *msg,
+    int                                len);
+
 /* The monochromatic Monte Carlo at Monte Carlo frequency inu (0-based):
    nphot photons, from the stars (luminosities lum(nstars), total starlum)
    and the dust's thermal emission (therm, cumulative

@@ -12,6 +12,7 @@
 #include <radmc/raytrace.hpp>
 #include <radmc/sample.hpp>
 #include <radmc/table.hpp>
+#include <radmc/thermal.hpp>
 #include <radmc_engine.h>
 
 namespace radmc {
@@ -94,6 +95,19 @@ struct Model {
         estar  = Buffer<double>(m.stars.n() + 1);
         mono_setup(m, lum, starlum, therm, nphot, lumcum.data(), estar.data());
         return m;
+    }
+    // The thermal Monte Carlo's model, with its photon energies (as
+    // mono_setup without thermal emission) in lumcum, estar
+    Thermal thermal(const double *lum,
+        double                    starlum,
+        long long                 nphot,
+        bool                      weighted,
+        bool                      mirror,
+        Buffer<double>           &lumcum,
+        Buffer<double>           &estar) const {
+        return {
+            mono(0, lum, starlum, 0, nphot, weighted, mirror, lumcum, estar),
+            emission()};
     }
     ScatTable scat() const {
         return {table[RADMC_TABLE_SCAT_MUI].view(),

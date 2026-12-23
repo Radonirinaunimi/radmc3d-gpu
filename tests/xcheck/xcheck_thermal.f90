@@ -1,0 +1,155 @@
+!=======================================================================
+!  Checks the engine's thermal Monte Carlo (Bjorkman & Wood) against
+!  do_monte_carlo_bjorkmanwood for the model in the current directory,
+!  bitwise: one thread, the engine with one photon slot drawing Fortran's
+!  own ran2 numbers, so both follow the same photons in the same order.
+!  Compares the absorbed energies, the escaped photons per frequency and
+!  the dust temperatures. Reads nphot, scattering_mode_max,
+!  mc_weighted_photons and iranfreqmode of radmc3d.inp. Stops with status
+!  1 on any mismatch.
+!=======================================================================
+module xcheck_thermal_rng
+  use iso_c_binding
+  use rtglobal_module, only: iseed, iseed_start
+  use mathroutines_module, only: ran2
+  implicit none
+contains
+  ! The engine's random numbers: Fortran's ran2, started as
+  ! do_monte_carlo_bjorkmanwood does on thread 0
+  real(c_double) function xcheck_ran2() bind(c)
+    xcheck_ran2 = ran2(iseed)
+  end function xcheck_ran2
+  subroutine xcheck_ran2_reseed() bind(c)
+    iseed = -abs(iseed_start)
+  end subroutine xcheck_ran2_reseed
+end module xcheck_thermal_rng
+
+program xcheck_thermal
+  use iso_c_binding
+  use constants_module
+  use rtglobal_module
+  use amr_module
+  use amrray_module
+  use dust_module
+  use stars_module
+  use namelist_module
+  use montecarlo_module
+  use engine_bridge
+  use export_fields
+  use export_sources
+  use export_scat
+  use export_emission
+  use export_rays
+  use xcheck_thermal_rng
+  !$ use omp_lib
+  implicit none
+  interface
+     integer(c_long_long) function xcheck_thermal_run(nphot,lum,starlum, &
+          weighted,mirror,interpolate,cumulener,integerspec,rnd,reseed) &
+          bind(c)
+       import :: c_int, c_long_long, c_double, c_funptr
+       integer(c_int), value :: weighted, mirror, interpolate
+       integer(c_long_long), value :: nphot
+       real(c_double), value :: starlum
+       real(c_double) :: lum(*), cumulener(*), integerspec(*)
+       type(c_funptr), value :: rnd, reseed
+     end function xcheck_thermal_run
+  end interface
+  integer :: ierr, iwgt, nbad(3), icell, ic, ispec
+  integer(c_long_long) :: nstop
+  double precision, allocatable :: fe(:,:), fs(:), ft(:,:)
+  double precision :: ener
+  logical :: fex
+  !
+  stdo = 6
+  !$ call omp_set_num_threads(1)
+  rt_mcparams%nphot_therm       = 10000
+  rt_mcparams%ifast             = 0
+  rt_mcparams%iranfreqmode      = 0
+  rt_mcparams%irestart          = 0
+  rt_mcparams%itempdecoup       = 1
+  rt_mcparams%ntemp             = 1000
+  rt_mcparams%temp0             = 0.01d0
+  rt_mcparams%temp1             = 1d5
+  rt_mcparams%countwrite        = 1000000000
+  rt_mcparams%cntdump           = 1000000000
+  rt_mcparams%debug_write_stats = 0
+  rt_mcparams%debug_write_path  = 0
+  rt_mcparams%mod_random_walk   = .false.
+  iseed_start       = -17933201
+  iseed             = iseed_start
+  iwgt              = 1
+  inquire(file='radmc3d.inp',exist=fex)
+  if(fex) then
+     open(unit=1,file='radmc3d.inp')
+     call read_input_file()
+     close(1)
+     call parse_input_integer8('nphot@                        ', &
+          rt_mcparams%nphot_therm)
+     call parse_input_integer('scattering_mode_max@          ',scattering_mode_max)
+     call parse_input_integer('mc_weighted_photons@          ',iwgt)
+     call parse_input_integer('iranfreqmode@                 ', &
+          rt_mcparams%iranfreqmode)
+  endif
+  mc_weighted_photons = iwgt.ne.0
+  call read_frequencies(1)
+  call read_grid_file()
+  call read_stars()
+  call postprocess_grid_for_use()
+  call amrray_initialize(.true.)
+  if(amrray_mirror_equator) igrid_mirror = 1
+  call stars_findcell()
+  call read_dustdata(1)
+  call read_dust_density(1)
+  if(.not.allocated(dusttemp)) allocate(dusttemp(dust_nr_species,nrcellsmax))
+  !
+  ! Fortran
+  !
+  call do_monte_carlo_bjorkmanwood(rt_mcparams,ierr,resetseed=.true.)
+  allocate(fe(dust_nr_species,nrcells),fs(freq_nr),ft(dust_nr_species,nrcells))
+  fe = mc_cumulener(:,1:nrcells)
+  fs = mc_integerspec
+  ft = dusttemp(:,1:nrcells)
+  !
+  ! The engine, as engine_mctherm runs it
+  !
+  call montecarlo_cleanup()
+  call montecarlo_init(rt_mcparams,ierr,1,.true.)
+  dusttemp = 0.d0
+  call mc_check_inputdata()
+  call make_emiss_dbase(rt_mcparams%ntemp,rt_mcparams%temp0,rt_mcparams%temp1)
+  call montecarlo_compute_total_luminosities(rt_mcparams,.false.)
+  call engine_export_grid()
+  call engine_export_field(field_rho_dust)
+  call engine_export_field(field_volume)
+  call engine_export_scat()
+  call engine_export_emission()
+  call engine_export_sources()
+  if(amrray_spheres_nr.gt.0) call engine_export_spheres()
+  nstop = xcheck_thermal_run(rt_mcparams%nphot_therm,star_lum,starlumtot, &
+       iwgt,igrid_mirror,rt_mcparams%iranfreqmode,mc_cumulener, &
+       mc_integerspec,c_funloc(xcheck_ran2),c_funloc(xcheck_ran2_reseed))
+  do icell=1,nrcells
+     ic = cellindex(icell)
+     do ispec=1,dust_nr_species
+        ener = mc_cumulener(ispec,ic)/(dustdens(ispec,ic)*cellvolume(ic))
+        if(ener.gt.0.d0) then
+           dusttemp(ispec,ic) = compute_dusttemp_energy_bd(ener,ispec)
+        else
+           dusttemp(ispec,ic) = 0.d0
+        endif
+     enddo
+  enddo
+  nbad(1) = count(mc_cumulener(:,1:nrcells).ne.fe)
+  nbad(2) = count(mc_integerspec.ne.fs)
+  nbad(3) = count(dusttemp(:,1:nrcells).ne.ft)
+  write(stdo,*) 'species: ',dust_nr_species,' scattering_mode: ', &
+       scattering_mode,' weighted: ',iwgt,' iranfreqmode: ', &
+       rt_mcparams%iranfreqmode,' stars: ',nstars
+  write(stdo,*) 'escaped fortran: ',sum(fs),' engine: ',sum(mc_integerspec), &
+       ' of ',rt_mcparams%nphot_therm,' stops: ',nstop
+  write(stdo,*) 'mean T fortran: ',sum(ft)/size(ft),' engine: ', &
+       sum(dusttemp(:,1:nrcells))/size(ft)
+  write(stdo,*) 'energy, spectrum, temperature mismatches: ',nbad
+  if(sum(nbad).gt.0) stop 1
+end program xcheck_thermal

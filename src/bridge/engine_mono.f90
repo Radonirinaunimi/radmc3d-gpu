@@ -1,15 +1,16 @@
 !=======================================================================
-!  The monochromatic Monte Carlo (radmc3d mcmono) on the C++ engine: as
-!  do_monte_carlo_scattering with meanint, the Fortran code computing the
-!  luminosities at each frequency and the engine following the photons.
-!  Models the engine cannot do yet stay with the Fortran code, with a
-!  message saying why.
+!  The Monte Carlo on the C++ engine: the monochromatic one (radmc3d
+!  mcmono, as do_monte_carlo_scattering with meanint) and the thermal one
+!  (radmc3d mctherm, as do_monte_carlo_bjorkmanwood). The Fortran code
+!  computes the luminosities and the final temperatures, the engine
+!  follows the photons. Models the engine cannot do yet stay with the
+!  Fortran code, with a message saying why.
 !=======================================================================
 module engine_mono
   use iso_c_binding
   implicit none
   private
-  public :: engine_mcmono
+  public :: engine_mcmono, engine_mctherm
   integer, parameter :: t_mc_thermemis_cum = 46   ! RADMC_TABLE_MC_*
   interface
      integer(c_int) function radmc_engine_run_mono(inu,nphot,lum,starlum, &
@@ -24,6 +25,17 @@ module engine_mono
        integer(c_long_long) :: nstop
        character(kind=c_char) :: msg(*)
      end function radmc_engine_run_mono
+     integer(c_int) function radmc_engine_run_thermal(nphot,lum,starlum, &
+          weighted,mirror,interpolate,seed,cumulener,integerspec,nstop, &
+          msg,len) bind(c)
+       import :: c_int, c_long_long, c_double, c_char
+       integer(c_int), value :: weighted, mirror, interpolate, seed, len
+       integer(c_long_long), value :: nphot
+       real(c_double), value :: starlum
+       real(c_double) :: lum(*), cumulener(*), integerspec(*)
+       integer(c_long_long) :: nstop
+       character(kind=c_char) :: msg(*)
+     end function radmc_engine_run_thermal
   end interface
 contains
 
@@ -126,5 +138,115 @@ function engine_mcmono(params,resetseed) result(done)
      endif
   enddo
 end function engine_mcmono
+
+!-----------------------------------------------------------------------
+!  .true. if the engine did the thermal Monte Carlo (dusttemp is set),
+!  .false. if the Fortran code must do it
+!-----------------------------------------------------------------------
+function engine_mctherm(params,resetseed) result(done)
+  use constants_module
+  use rtglobal_module
+  use amr_module
+  use amrray_module, only: amrray_spheres_nr
+  use dust_module, only: alignment_mode
+  use stars_module
+  use montecarlo_module
+  use engine_bridge
+  use export_fields
+  use export_sources
+  use export_scat
+  use export_emission
+  use export_rays
+  implicit none
+  type(mc_params) :: params
+  logical :: resetseed, done
+  character(len=256,kind=c_char) :: msg
+  character(len=80) :: why
+  integer(c_long_long) :: nstop
+  integer :: icell, ic, ispec, ierr
+  double precision :: ener
+  !
+  done = .false.
+  if(compute_backend.eq.0) return
+  why = ''
+  if(compute_backend.ne.1) why = 'not yet on the GPU'
+  if((igrid_type.ge.100).or.(igrid_coord.ne.0).or.amr_tree_present) &
+       why = 'only regular Cartesian grids yet'
+  if(scattering_mode.gt.1) why = 'only isotropic scattering yet'
+  if((nstars.eq.0).or.(nillum.gt.0).or.(incl_extlum.ne.0).or. &
+       (incl_stellarsrc.ne.0).or.(incl_heatsource.ne.0).or. &
+       (incl_thermbc.ne.0).or.(incl_quantum.ne.0)) &
+       why = 'only stars as sources yet'
+  if(alignment_mode.gt.0) why = 'no aligned grains yet'
+  if(params%itempdecoup.ne.1) why = 'no coupled dust temperatures yet'
+  if(params%ifast.ne.0) why = 'no ifast yet'
+  if(params%mod_random_walk) why = 'no modified random walk yet'
+  if(dust_nr_species.gt.16) why = 'at most 16 dust species'
+  if((params%debug_write_stats.ne.0).or.(params%debug_write_path.ne.0)) &
+       why = 'no debug output yet'
+  if(why.ne.'') then
+     write(stdo,*) 'compute_backend: ',trim(why), &
+          '; the Monte Carlo runs in Fortran'
+     return
+  endif
+  done = .true.
+  !
+  ! As do_monte_carlo_bjorkmanwood
+  !
+  if(params%countwrite.lt.1) then
+     write(stdo,*) 'ERROR: Countwrite must be > 0'
+     stop
+  endif
+  if(params%cntdump.lt.params%countwrite) then
+     write(stdo,*) 'ERROR: Cntdump must be >= ',params%countwrite
+     stop
+  endif
+  call montecarlo_init(params,ierr,1,resetseed)
+  ieventcounttot = 0
+  dusttemp(:,:) = 0.d0
+  call mc_check_inputdata()
+  write(stdo,*) 'Computing emissivity database...'
+  call flush(stdo)
+  call make_emiss_dbase(params%ntemp,params%temp0,params%temp1)
+  write(stdo,*) 'Computing total input luminosities...'
+  call flush(stdo)
+  call montecarlo_compute_total_luminosities(params,.false.)
+  if(starlumtot.le.0.d0) then
+     write(stdo,*) 'ERROR in setup: There exists no source of photons.'
+     stop
+  endif
+  write(stdo,*) 'Starting the thermal Monte Carlo simulation....'
+  call flush(stdo)
+  call engine_export_grid()
+  call engine_export_field(field_rho_dust)     ! after mc_check_inputdata
+  call engine_export_field(field_volume)
+  call engine_export_scat()
+  call engine_export_emission()
+  call engine_export_sources()
+  if(amrray_spheres_nr.gt.0) call engine_export_spheres()
+  ierr = radmc_engine_run_thermal(params%nphot_therm,star_lum,starlumtot, &
+       merge(1,0,mc_weighted_photons),igrid_mirror,params%iranfreqmode, &
+       abs(iseed),mc_cumulener,mc_integerspec,nstop,msg,len(msg))
+  if(ierr.ne.0) then
+     write(stdo,*) 'ERROR: compute_backend: ',msg(1:index(msg,c_null_char)-1)
+     stop
+  endif
+  if(nstop.gt.0) then
+     write(stdo,*) 'ERROR: With mirror symmetry, stars must lie on z=0 plane.'
+     stop 732
+  endif
+  do icell=1,nrcells
+     ic = cellindex(icell)
+     do ispec=1,dust_nr_species
+        ener    = mc_cumulener(ispec,ic) /                      &
+                 ( dustdens(ispec,ic) * cellvolume(ic) )
+        if(ener.gt.0.d0) then
+           dusttemp(ispec,ic) = compute_dusttemp_energy_bd(ener,ispec)
+        else
+           dusttemp(ispec,ic) = 0.d0
+        endif
+     enddo
+  enddo
+end function engine_mctherm
 
 end module engine_mono

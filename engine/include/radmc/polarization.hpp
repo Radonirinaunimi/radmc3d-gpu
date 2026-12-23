@@ -30,13 +30,13 @@ RADMC_HD bool make_s_vector(const double n[3], double s[3]) {
 // polarization_rotateunitvector: v turned by ang about the unit vector s
 RADMC_HD void rotate_unit_vector(double v[3], const double s[3], double ang) {
     const double cosa = std::cos(ang), sina = std::sin(ang);
-    const double inp  = v[0] * s[0] + v[1] * s[1] + v[2] * s[2];
-    const double y0   = s[0] * inp + (v[0] - inp * s[0]) * cosa +
-                      (s[1] * v[2] - s[2] * v[1]) * sina;
-    const double y1 = s[1] * inp + (v[1] - inp * s[1]) * cosa +
-                      (s[2] * v[0] - s[0] * v[2]) * sina;
-    const double y2 = s[2] * inp + (v[2] - inp * s[2]) * cosa +
-                      (s[0] * v[1] - s[1] * v[0]) * sina;
+    const double inp = v[0] * s[0] + v[1] * s[1] + v[2] * s[2];
+    const double y0  = s[0] * inp + (v[0] - inp * s[0]) * cosa +
+                       (s[1] * v[2] - s[2] * v[1]) * sina;
+    const double y1  = s[1] * inp + (v[1] - inp * s[1]) * cosa +
+                       (s[2] * v[0] - s[0] * v[2]) * sina;
+    const double y2  = s[2] * inp + (v[2] - inp * s[2]) * cosa +
+                       (s[0] * v[1] - s[1] * v[0]) * sina;
     v[0] = y0, v[1] = y1, v[2] = y2;
 }
 
@@ -54,8 +54,8 @@ RADMC_HD bool unit_pair(const double n[3], const double s[3]) {
 // mu grid (scat_thetai_grid) and polarization_init's phi tables (pol_lin,
 // pol_intcos2phi, pol_intsin2phi as (pol_nphi + 1, 3))
 struct PolTable {
-    ScatTable         t{};
-    TableView<double> thetai{}, phi{};
+    ScatTable              t{};
+    TableView<double>      thetai{}, phi{};
     RADMC_HD const double *zc(int inu, int k, int s) const { // CZ11, CZ12
         return &t.zcumul(0, inu + t.kappa_s.n0 * (k + 2 * s));
     }
@@ -81,11 +81,10 @@ RADMC_HD bool pol_scatter(const PolTable &p,
     if (std::fabs(zint12) > zint11) return false;
     double phi;
     if (pol) {
-        const double a1 = zint11, a2 = zint12 * st.q / e, a3 = zint12 * st.u / e;
+        const double a1 = zint11, a2 = zint12 * st.q / e,
+                     a3      = zint12 * st.u / e;
         const double rnumber = a1 * lin[np - 1] * rng.uniform();
-        auto         f       = [&](int i) {
-            return a1 * lin[i] + a2 * ic[i] + a3 * is[i];
-        };
+        auto f = [&](int i) { return a1 * lin[i] + a2 * ic[i] + a3 * is[i]; };
         const int j = hunt_by(np, f, rnumber); // 1-based
         if (j < 1 || j >= np) return false;
         const double eps = (rnumber - f(j - 1)) / (f(j) - f(j - 1));
@@ -102,8 +101,8 @@ RADMC_HD bool pol_scatter(const PolTable &p,
     const double rnumber =
         rng.uniform() * (cz11[nmu - 1] * e + cz12[nmu - 1] * st.q);
     const double a1 = e, a2 = st.q;
-    auto         f  = [&](int i) { return a1 * cz11[i] + a2 * cz12[i]; };
-    const int    j  = hunt_by(nmu, f, rnumber);
+    auto         f = [&](int i) { return a1 * cz11[i] + a2 * cz12[i]; };
+    const int    j = hunt_by(nmu, f, rnumber);
     if (j < 1 || j >= nmu) return false;
     const double eps = (rnumber - f(j - 1)) / (f(j) - f(j - 1)), eps1 = 1 - eps;
     if (eps < 0 || eps > 1) return false;
@@ -139,10 +138,10 @@ RADMC_HD bool pol_scatsource(const ScatTable &t,
     const double                              sobs[3],
     double                                    src[4]) {
     if (!unit_pair(n, st.s) || !unit_pair(nobs, sobs)) return false;
-    const bool pol = !(st.q == 0 && st.u == 0 && st.v == 0);
+    const bool pol   = !(st.q == 0 && st.u == 0 && st.v == 0);
     double     sc[3] = {n[1] * nobs[2] - n[2] * nobs[1],
-            n[2] * nobs[0] - n[0] * nobs[2],
-            n[0] * nobs[1] - n[1] * nobs[0]};
+        n[2] * nobs[0] - n[0] * nobs[2],
+        n[0] * nobs[1] - n[1] * nobs[0]};
     double     slen  = sc[0] * sc[0] + sc[1] * sc[1] + sc[2] * sc[2];
     if (slen < 1e-14) {
         if (!make_s_vector(n, sc)) return false;
@@ -155,10 +154,10 @@ RADMC_HD bool pol_scatsource(const ScatTable &t,
     const double *ss = st.s;
     double        E = e, Q = st.q, U = st.u, V = st.v;
     if (pol) {
-        const double cosa = sc[0] * ss[0] + sc[1] * ss[1] + sc[2] * ss[2];
-        const double sina = (ss[1] * sc[2] - ss[2] * sc[1]) * n[0] +
-                            (ss[2] * sc[0] - ss[0] * sc[2]) * n[1] +
-                            (ss[0] * sc[1] - ss[1] * sc[0]) * n[2];
+        const double cosa  = sc[0] * ss[0] + sc[1] * ss[1] + sc[2] * ss[2];
+        const double sina  = (ss[1] * sc[2] - ss[2] * sc[1]) * n[0] +
+                             (ss[2] * sc[0] - ss[0] * sc[2]) * n[1] +
+                             (ss[0] * sc[1] - ss[1] * sc[0]) * n[2];
         const double cos2a = cosa * cosa - sina * sina, sin2a = 2 * sina * cosa;
         Q = st.q * cos2a + st.u * sin2a;
         U = -st.q * sin2a + st.u * cos2a;
@@ -185,10 +184,10 @@ RADMC_HD bool pol_scatsource(const ScatTable &t,
         const double z11 = zz(0), z12 = zz(1);
         src[0] = z11 * E, src[1] = z12 * E, src[2] = 0, src[3] = 0;
     }
-    const double cosa = sc[0] * sobs[0] + sc[1] * sobs[1] + sc[2] * sobs[2];
-    const double sina = (sc[1] * sobs[2] - sc[2] * sobs[1]) * nobs[0] +
-                        (sc[2] * sobs[0] - sc[0] * sobs[2]) * nobs[1] +
-                        (sc[0] * sobs[1] - sc[1] * sobs[0]) * nobs[2];
+    const double cosa  = sc[0] * sobs[0] + sc[1] * sobs[1] + sc[2] * sobs[2];
+    const double sina  = (sc[1] * sobs[2] - sc[2] * sobs[1]) * nobs[0] +
+                         (sc[2] * sobs[0] - sc[0] * sobs[2]) * nobs[1] +
+                         (sc[0] * sobs[1] - sc[1] * sobs[0]) * nobs[2];
     const double cos2a = cosa * cosa - sina * sina, sin2a = 2 * sina * cosa;
     const double sq = src[1], su = src[2];
     src[1] = sq * cos2a + su * sin2a;
@@ -219,8 +218,8 @@ RADMC_HD bool aligned_emission(const AlignTable &a,
     Stokes                                      &st) {
     const int     nmu = a.mu.n0, c = inu + a.nf * s;
     const double *orth = &a.orth(0, c), *para = &a.para(0, c);
-    const double *cum = &a.opcumul(0, c);
-    double dummy = dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2];
+    const double *cum   = &a.opcumul(0, c);
+    double        dummy = dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2];
     if (std::fabs(dummy - 1) > 1e-5) return false;
     double    rn  = rng.uniform();
     const int imu = hunt(cum, nmu, rn);
@@ -239,7 +238,8 @@ RADMC_HD bool aligned_emission(const AlignTable &a,
     if (std::fabs(dummy - 1) > 1e-5) return false;
     dummy = n[0] * dir[0] + n[1] * dir[1] + n[2] * dir[2];
     for (int k = 0; k < 3; ++k) st.s[k] = dir[k] - dummy * n[k];
-    dummy = std::sqrt(st.s[0] * st.s[0] + st.s[1] * st.s[1] + st.s[2] * st.s[2]);
+    dummy =
+        std::sqrt(st.s[0] * st.s[0] + st.s[1] * st.s[1] + st.s[2] * st.s[2]);
     if (dummy > 1e-5) {
         for (int k = 0; k < 3; ++k) st.s[k] = st.s[k] / dummy;
     } else if (!make_s_vector(n, st.s)) return false;

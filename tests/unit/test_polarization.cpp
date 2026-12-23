@@ -21,7 +21,8 @@ struct Rayleigh {
         for (int i = 0; i < n; ++i) {
             thetai[i] = pi * i / (n - 1), mui[i] = std::cos(thetai[i]);
             const double m = mui[i];
-            const double v[6] = {1 + m * m, m * m - 1, 1 + m * m, 2 * m, 0, 2 * m};
+            const double v[6] =
+                {1 + m * m, m * m - 1, 1 + m * m, 2 * m, 0, 2 * m};
             for (int k = 0; k < 6; ++k) z[i + n * k] = f * v[k];
         }
         for (int k = 0; k < 2; ++k)
@@ -36,12 +37,14 @@ struct Rayleigh {
             phi[i + 129]   = i < 128 ? 0.5 * std::sin(2 * a) : 0;
             phi[i + 258]   = i < 128 ? 0.5 * (1 - std::cos(2 * a)) : 0;
         }
-        p = {{{mui.data(), n, 1},
-                 {z.data(), n, 6},
-                 {zc.data(), n, 2},
-                 {ks.data(), 1, 1}},
+        p = {
+            {{mui.data(), n, 1},
+             {z.data(), n, 6},
+             {zc.data(), n, 2},
+             {ks.data(), 1, 1}},
             {thetai.data(), n, 1},
-            {phi.data(), 129, 3}};
+            {phi.data(), 129, 3}
+        };
     }
 };
 
@@ -62,7 +65,7 @@ TEST_CASE("Rayleigh scattering source at 90 degrees: full polarization") {
     Stokes       st;
     const double n[3] = {1, 0, 0}, nobs[3] = {0, 0, 1};
     REQUIRE(make_s_vector(n, st.s));
-    double src[4];
+    double       src[4];
     // Q about sobs: perpendicular to the scattering plane (x, z), in it,
     // and at 45 degrees (all of it in U)
     const double sy[3] = {0, 1, 0}, sx[3] = {1, 0, 0};

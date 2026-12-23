@@ -10,6 +10,7 @@
 #include <radmc/emit.hpp>
 #include <radmc/field.hpp>
 #include <radmc/launch.hpp>
+#include <radmc/philox.hpp>
 #include <radmc/raytrace.hpp>
 
 namespace radmc {
@@ -29,7 +30,7 @@ struct Mono {
     double            cumlum   = 0;        // mc_cumlum1..5 (all equal)
     double            rellimit = 0;        // exp(-mc_scat_maxtauabs)
     bool              weighted = true, mirror = false;
-    int               nspec() const { return rho.ncomp; }
+    RADMC_HD int      nspec() const { return rho.ncomp; }
 };
 
 // The driver's photon energies and source shares at one frequency, from
@@ -174,6 +175,22 @@ mono_event(const Mono &m, Rng &rng, MonoPhoton &p, const Tally &t) {
     return arrived;
 }
 
+template <class Rng> struct MonoSlot {
+    MonoPhoton p;
+    Rng        rng;
+    bool       busy;
+};
+
+// Photon id's random numbers in production: its own Philox stream,
+// numbered from base (one range per frequency)
+struct PhiloxIds {
+    std::uint32_t      seed;
+    std::uint64_t      base;
+    RADMC_HD PhotonRng operator()(std::uint64_t id) const {
+        return {seed, base + id};
+    }
+};
+
 // The persistent-slot driver: nslots photons in flight, each slot taking
 // the next photon id when its photon is done, kmax events per launch.
 // make_rng(id) gives photon id's random numbers. Returns the photons
@@ -186,11 +203,7 @@ long long mono_run(Exec ex,
     const Tally        &t,
     std::size_t         nslots,
     int                 kmax) {
-    struct Slot {
-        MonoPhoton p;
-        Rng        rng;
-        bool       busy;
-    };
+    using Slot = MonoSlot<Rng>;
     Buffer<Slot, Exec::space>          slot(nslots);
     Buffer<std::uint64_t, Exec::space> count(2); // next id, stops
     Buffer<std::uint64_t>              c(2);

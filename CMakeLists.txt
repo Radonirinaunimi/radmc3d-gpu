@@ -170,6 +170,10 @@ if(RADMC_CUDA)
   endif()
   enable_language(CUDA)
   find_package(CUDAToolkit REQUIRED)
+  # The engine's kernels: the same code as on the host, compiled by nvcc
+  set_source_files_properties(engine/src/capi.cpp PROPERTIES LANGUAGE CUDA)
+  set_target_properties(radmc_engine PROPERTIES
+                        CUDA_ARCHITECTURES "${CMAKE_CUDA_ARCHITECTURES}")
   target_link_libraries(radmc_engine PUBLIC CUDA::cudart)
   target_compile_definitions(radmc_engine PUBLIC RADMC_CUDA)
   target_compile_features(radmc_engine PUBLIC cuda_std_20)

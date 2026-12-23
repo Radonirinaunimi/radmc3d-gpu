@@ -37,6 +37,15 @@ def mono_inputs(d, nphot=3000, cold=False, **keys):
     return d
 
 
+def mcmono_run(radmc3d, d, threads):
+    """radmc3d mcmono in d; skips the test if CUDA is wanted but absent."""
+    r = run([radmc3d, "mcmono", "setthreads", str(threads)], d)
+    if "built without CUDA" in r.stdout or "no CUDA-capable" in r.stdout:
+        pytest.skip("radmc3d without CUDA or no GPU")
+    assert r.returncode == 0, r.stdout[-3000:]
+    return r.stdout
+
+
 def mcmono(radmc3d, d, backend, seed):
     """Mean intensity of one mcmono run in d/<backend><seed>, summed over
     blocks of 4^3 cells."""
@@ -49,7 +58,7 @@ def mcmono(radmc3d, d, backend, seed):
         scattering_mode_max=1,
     )
     mono_inputs(d, nphot=20_000)
-    out = run([radmc3d, "mcmono", "setthreads", "4"], d, check=True).stdout
+    out = mcmono_run(radmc3d, d, 4)
     assert backend == "fortran" or "runs in Fortran" not in out, out[-2000:]
     n = [int(i) for i in (d / "amr_grid.inp").read_text().split()[7:10]]
     j = read_mean_intensity(d / "mean_intensity.out").reshape(*n[::-1], -1)
@@ -57,12 +66,13 @@ def mcmono(radmc3d, d, backend, seed):
     return j.reshape(b[0], 4, b[1], 4, b[2], 4, -1).sum((1, 3, 5)).ravel()
 
 
-def test_mcmono_cpu_agrees_with_fortran(radmc3d, tmp_path):
+@pytest.mark.parametrize("backend", ["cpu", "cuda"])
+def test_mcmono_engine_agrees_with_fortran(backend, radmc3d, tmp_path):
     """Seeds far apart: Fortran's threads use iseed + thread number."""
+    x = mcmono(radmc3d, tmp_path, backend, -7)
     runs = [
         mcmono(radmc3d, tmp_path, "fortran", -1000 * (s + 1)) for s in range(K)
     ]
-    x = mcmono(radmc3d, tmp_path, "cpu", -7)
     ok, chi2, bias = agree(x, np.array(runs), CHI2_MAX, BIAS_MAX)
     assert ok, (chi2, bias)
 
@@ -93,3 +103,22 @@ def test_fixed_tallies_do_not_depend_on_threads(radmc3d, tmp_path):
     # Rounding is up to half a unit per segment: faint cells differ more
     assert np.allclose(a, b, rtol=1e-6, atol=1e-5 * b.max())
     assert abs(a.sum() / b.sum() - 1) < 1e-10
+
+
+def test_fixed_tallies_on_cuda_are_reproducible(radmc3d, tmp_path):
+    """tally_mode = fixed on the GPU: the same file from two runs (float
+    atomics add up in a different order every time)."""
+    out = []
+    for k in range(2):
+        d = tmp_path / f"run{k}"
+        prepare(
+            "run_simple_2_scatiso",
+            d,
+            compute_backend="cuda",
+            scattering_mode_max=1,
+            tally_mode="fixed",
+        )
+        mono_inputs(d, nphot=20_000)
+        mcmono_run(radmc3d, d, 1)
+        out.append((d / "mean_intensity.out").read_bytes())
+    assert out[0] == out[1]

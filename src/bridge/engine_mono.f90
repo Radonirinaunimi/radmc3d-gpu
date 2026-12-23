@@ -56,7 +56,6 @@ function engine_mcmono(params,resetseed) result(done)
   done = .false.
   if(compute_backend.eq.0) return
   why = ''
-  if(compute_backend.ne.1) why = 'not yet on the GPU'
   if((igrid_type.ge.100).or.(igrid_coord.ne.0).or.amr_tree_present) &
        why = 'only regular Cartesian grids yet'
   if(scattering_mode.gt.1) why = 'only isotropic scattering yet'

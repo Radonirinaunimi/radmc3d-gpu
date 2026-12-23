@@ -8,12 +8,15 @@
 #include <stdexcept>
 #include <string>
 #include <type_traits>
+#include <vector>
 
 #ifdef _OPENMP
 #include <omp.h>
 #endif
 
 namespace {
+
+int         backend_in_use = RADMC_BACKEND_CPU; // set by radmc_engine_init
 
 std::string describe(int backend) {
     if (backend == RADMC_BACKEND_CPU) {
@@ -197,12 +200,65 @@ extern "C" int radmc_engine_init(int abi, int backend, char *msg, int len) {
                                      std::to_string(abi) +
                                      " requested, but the engine has " +
                                      std::to_string(RADMC_ENGINE_ABI));
-        text   = describe(backend);
-        status = 0;
+        text           = describe(backend);
+        backend_in_use = backend;
+        status         = 0;
     } catch (const std::exception &e) { text = e.what(); }
     std::snprintf(msg, len, "%s", text.c_str());
     return status;
 }
+
+namespace {
+
+#ifdef RADMC_CUDA
+// Device copies of the tables a Mono reads, kept while it runs
+struct DeviceCopies {
+    std::vector<radmc::Buffer<double, radmc::Space::Device>> d;
+    std::vector<radmc::Buffer<int, radmc::Space::Device>>    i;
+    template <class T> const T *copy(const T *a, std::size_t n) {
+        if (!a || !n) return nullptr;
+        auto &v = [this]() -> auto & {
+            if constexpr (std::is_same_v<T, int>) return i;
+            else return d;
+        }();
+        v.emplace_back(n);
+        RADMC_CUDA_CHECK(cudaMemcpy(v.back().data(),
+            a,
+            n * sizeof(T),
+            cudaMemcpyHostToDevice));
+        return v.back().data();
+    }
+    template <class T> void copy(radmc::TableView<T> &t) {
+        t.a = copy(t.a, t.n0 * t.n1);
+    }
+};
+
+// m with device pointers: the fields' cached copies, the rest copied now
+radmc::Mono on_device(radmc::Mono m, radmc::Model &md, DeviceCopies &dc) {
+    for (int d = 0; d < 3; ++d)
+        m.grid.xi[d] = dc.copy(m.grid.xi[d], m.grid.n[d] + 1);
+    for (auto *t : {&m.stars.pos,
+             &m.stars.r,
+             &m.stars.fraclum,
+             &m.stars.lumcum,
+             &m.stars.spec_cum,
+             &m.stars.contsph,
+             &m.spheres.s,
+             &m.kappa_a,
+             &m.kappa_s,
+             &m.thermcum,
+             &m.estar})
+        dc.copy(*t);
+    dc.copy(m.stars.cell);
+    dc.copy(m.spheres.idx);
+    dc.copy(m.cellindex);
+    m.rho = md.field[RADMC_FIELD_RHO_DUST].device();
+    m.vol = md.field[RADMC_FIELD_VOLUME].device();
+    return m;
+}
+#endif
+
+} // namespace
 
 extern "C" int radmc_engine_run_mono(int inu,
     long long                            nphot,
@@ -221,7 +277,7 @@ extern "C" int radmc_engine_run_mono(int inu,
     char                                *msg,
     int                                  len) {
     try {
-        const radmc::Model   &md = radmc::model();
+        radmc::Model         &md = radmc::model();
         radmc::Buffer<double> lumcum, estar;
         radmc::Mono           m        = md.mono(inu,
             lum,
@@ -251,18 +307,33 @@ extern "C" int radmc_engine_run_mono(int inu,
             }
             t.unit = e * std::sqrt(l2) * 0x1p-38;
         }
-        // Photon id's random numbers: its own Philox stream, by frequency
-        const std::uint64_t base = std::uint64_t(inu) * std::uint64_t(nphot);
-        auto                rng  = [seed, base](std::uint64_t id) {
-            return radmc::PhotonRng{std::uint32_t(seed), base + id};
-        };
-        *nstop = radmc::mono_run<radmc::Host, radmc::PhotonRng>(radmc::Host{},
-            m,
-            nphot,
-            rng,
-            t,
-            4096,
-            64);
+        const radmc::PhiloxIds rng{std::uint32_t(seed),
+            std::uint64_t(inu) * std::uint64_t(nphot)};
+        if (backend_in_use == RADMC_BACKEND_CUDA) {
+#ifdef RADMC_CUDA
+            DeviceCopies      dc;
+            const radmc::Mono dm = on_device(m, md, dc);
+            radmc::Buffer<double, radmc::Space::Device>        dj(n);
+            radmc::Buffer<std::uint64_t, radmc::Space::Device> dq(
+                fixed ? n : 0);
+            RADMC_CUDA_CHECK(cudaMemset(dj.data(), 0, n * sizeof(double)));
+            if (fixed)
+                RADMC_CUDA_CHECK(
+                    cudaMemset(dq.data(), 0, n * sizeof(std::uint64_t)));
+            *nstop =
+                radmc::mono_run<radmc::Cuda, radmc::PhotonRng>(radmc::Cuda{},
+                    dm,
+                    nphot,
+                    rng,
+                    radmc::Tally{dj.data(), dq.data(), t.unit},
+                    1 << 18,
+                    256);
+            radmc::deep_copy(j, dj);
+            if (fixed) radmc::deep_copy(q, dq);
+#endif
+        } else
+            *nstop = radmc::mono_run<radmc::Host,
+                radmc::PhotonRng>(radmc::Host{}, m, nphot, rng, t, 4096, 64);
         const radmc::CellView<double> vol = md.field[RADMC_FIELD_VOLUME].host();
         for (std::size_t c = 0; c < n; ++c) {
             if (fixed && q.data()[c] >> 62)

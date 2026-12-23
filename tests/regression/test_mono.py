@@ -105,20 +105,20 @@ def test_fixed_tallies_do_not_depend_on_threads(radmc3d, tmp_path):
     assert abs(a.sum() / b.sum() - 1) < 1e-10
 
 
-def test_fixed_tallies_on_cuda_are_reproducible(radmc3d, tmp_path):
-    """tally_mode = fixed on the GPU: the same file from two runs (float
-    atomics add up in a different order every time)."""
+def test_fixed_tallies_on_cuda_equal_the_cpu(radmc3d, tmp_path):
+    """tally_mode = fixed: the same file from two GPU runs (float atomics
+    add up in another order every time) and from the cpu backend."""
     out = []
-    for k in range(2):
-        d = tmp_path / f"run{k}"
+    for k, backend in enumerate(["cuda", "cuda", "cpu"]):
+        d = tmp_path / f"{backend}{k}"
         prepare(
             "run_simple_2_scatiso",
             d,
-            compute_backend="cuda",
+            compute_backend=backend,
             scattering_mode_max=1,
             tally_mode="fixed",
         )
         mono_inputs(d, nphot=20_000)
-        mcmono_run(radmc3d, d, 1)
+        mcmono_run(radmc3d, d, 8)
         out.append((d / "mean_intensity.out").read_bytes())
-    assert out[0] == out[1]
+    assert out[0] == out[1] == out[2]

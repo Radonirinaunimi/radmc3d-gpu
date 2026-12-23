@@ -1,6 +1,8 @@
 """radmc3d mcmono on the engine (compute_backend = cpu) against an ensemble
 of Fortran runs with other seeds."""
 
+import os
+
 import numpy as np
 import pytest
 from compare import agree, read_mean_intensity
@@ -39,8 +41,13 @@ def mcmono(radmc3d, d, backend, seed):
     """Mean intensity of one mcmono run in d/<backend><seed>, summed over
     blocks of 4^3 cells."""
     d = d / f"{backend}{-seed}"
-    prepare("run_simple_2_scatiso", d, iseed=seed, compute_backend=backend,
-            scattering_mode_max=1)
+    prepare(
+        "run_simple_2_scatiso",
+        d,
+        iseed=seed,
+        compute_backend=backend,
+        scattering_mode_max=1,
+    )
     mono_inputs(d, nphot=20_000)
     out = run([radmc3d, "mcmono", "setthreads", "4"], d, check=True).stdout
     assert backend == "fortran" or "runs in Fortran" not in out, out[-2000:]
@@ -52,8 +59,37 @@ def mcmono(radmc3d, d, backend, seed):
 
 def test_mcmono_cpu_agrees_with_fortran(radmc3d, tmp_path):
     """Seeds far apart: Fortran's threads use iseed + thread number."""
-    runs = [mcmono(radmc3d, tmp_path, "fortran", -1000 * (s + 1))
-            for s in range(K)]
+    runs = [
+        mcmono(radmc3d, tmp_path, "fortran", -1000 * (s + 1)) for s in range(K)
+    ]
     x = mcmono(radmc3d, tmp_path, "cpu", -7)
     ok, chi2, bias = agree(x, np.array(runs), CHI2_MAX, BIAS_MAX)
     assert ok, (chi2, bias)
+
+
+def test_fixed_tallies_do_not_depend_on_threads(radmc3d, tmp_path):
+    """tally_mode = fixed: the same file on 1 thread and on all of them
+    (radmc3d allows at most the number of processors), close to
+    tally_mode = float."""
+    out = {}
+    for mode, threads in [
+        ("fixed", 1),
+        ("fixed", os.cpu_count()),
+        ("float", 1),
+    ]:
+        d = tmp_path / f"{mode}{threads}"
+        prepare(
+            "run_simple_2_scatiso",
+            d,
+            compute_backend="cpu",
+            scattering_mode_max=1,
+            tally_mode=mode,
+        )
+        mono_inputs(d, nphot=20_000)
+        run([radmc3d, "mcmono", "setthreads", str(threads)], d, check=True)
+        out[mode, threads] = (d / "mean_intensity.out").read_bytes()
+    assert out["fixed", 1] == out["fixed", os.cpu_count()]
+    a, b = [np.array(out[k].split()[6:], float) for k in out if k[1] == 1]
+    # Rounding is up to half a unit per segment: faint cells differ more
+    assert np.allclose(a, b, rtol=1e-6, atol=1e-5 * b.max())
+    assert abs(a.sum() / b.sum() - 1) < 1e-10

@@ -159,9 +159,10 @@ int radmc_engine_set_itable(int id, const int *a, long long n0, long long n1);
    and the dust's thermal emission (therm, cumulative
    RADMC_TABLE_MC_THERMEMIS_CUM); adds the mean intensity to
    meanint[inu + ld * cell]. maxscat: mc_max_nr_scat_events (< 0: no
-   limit). Needs the grid, the fields RHO_DUST and VOLUME, the sources, the
-   spheres and the Monte Carlo opacities. Returns 0 on success; nstop gets
-   the photons not launched (where Fortran stops). */
+   limit). fixed: fixed-point tallies (tally_mode = fixed), the same for
+   any number of threads. Needs the grid, the fields RHO_DUST and VOLUME,
+   the sources, the spheres and the Monte Carlo opacities. Returns 0 on
+   success; nstop gets the photons not launched (where Fortran stops). */
 int radmc_engine_run_mono(int inu,
     long long                 nphot,
     const double             *lum,
@@ -172,6 +173,7 @@ int radmc_engine_run_mono(int inu,
     int                       weighted,
     int                       mirror,
     int                       seed,
+    int                       fixed,
     double                   *meanint,
     long long                 ld,
     long long                *nstop,

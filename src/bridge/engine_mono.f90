@@ -13,10 +13,11 @@ module engine_mono
   integer, parameter :: t_mc_thermemis_cum = 46   ! RADMC_TABLE_MC_*
   interface
      integer(c_int) function radmc_engine_run_mono(inu,nphot,lum,starlum, &
-          therm,maxtauabs,maxscat,weighted,mirror,seed,meanint,ld,nstop, &
-          msg,len) bind(c)
+          therm,maxtauabs,maxscat,weighted,mirror,seed,fixed,meanint,ld, &
+          nstop,msg,len) bind(c)
        import :: c_int, c_long_long, c_double, c_char
-       integer(c_int), value :: inu, maxscat, weighted, mirror, seed, len
+       integer(c_int), value :: inu, maxscat, weighted, mirror, seed, fixed
+       integer(c_int), value :: len
        integer(c_long_long), value :: nphot, ld
        real(c_double), value :: starlum, therm, maxtauabs
        real(c_double) :: lum(*), meanint(*)
@@ -105,13 +106,15 @@ function engine_mcmono(params,resetseed) result(done)
         ierr = radmc_engine_run_mono(inu-1,params%nphot_mono,star_lum, &
              starlumtot,mc_thermemistot,mc_scat_maxtauabs, &
              mc_max_nr_scat_events,merge(1,0,mc_weighted_photons), &
-             igrid_mirror,abs(iseed),mcscat_meanint,int(mc_nrfreq,c_long_long), &
+             igrid_mirror,abs(iseed),tally_mode,mcscat_meanint, &
+             int(mc_nrfreq,c_long_long), &
              nstop,msg,len(msg))
      else
         ierr = radmc_engine_run_mono(inu-1,params%nphot_mono,dum, &
              starlumtot,mc_thermemistot,mc_scat_maxtauabs, &
              mc_max_nr_scat_events,merge(1,0,mc_weighted_photons), &
-             igrid_mirror,abs(iseed),mcscat_meanint,int(mc_nrfreq,c_long_long), &
+             igrid_mirror,abs(iseed),tally_mode,mcscat_meanint, &
+             int(mc_nrfreq,c_long_long), &
              nstop,msg,len(msg))
      endif
      if(ierr.ne.0) then

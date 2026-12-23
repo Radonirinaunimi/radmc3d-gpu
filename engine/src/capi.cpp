@@ -1,4 +1,5 @@
 #include "model.hpp"
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -213,6 +214,7 @@ extern "C" int radmc_engine_run_mono(int inu,
     int                                  weighted,
     int                                  mirror,
     int                                  seed,
+    int                                  fixed,
     double                              *meanint,
     long long                            ld,
     long long                           *nstop,
@@ -221,7 +223,7 @@ extern "C" int radmc_engine_run_mono(int inu,
     try {
         const radmc::Model   &md = radmc::model();
         radmc::Buffer<double> lumcum, estar;
-        radmc::Mono           m      = md.mono(inu,
+        radmc::Mono           m        = md.mono(inu,
             lum,
             starlum,
             therm,
@@ -230,11 +232,25 @@ extern "C" int radmc_engine_run_mono(int inu,
             mirror != 0,
             lumcum,
             estar);
-        m.rellimit                   = std::exp(-maxtauabs);
-        m.maxscat                    = maxscat;
-        const std::size_t     ncells = md.field[RADMC_FIELD_VOLUME].ncells();
-        radmc::Buffer<double> j(ncells);
-        std::memset(j.data(), 0, ncells * sizeof(double));
+        m.rellimit                     = std::exp(-maxtauabs);
+        m.maxscat                      = maxscat;
+        const std::size_t            n = md.field[RADMC_FIELD_VOLUME].ncells();
+        radmc::Buffer<double>        j(n);
+        radmc::Buffer<std::uint64_t> q(fixed ? n : 0);
+        std::memset(j.data(), 0, n * sizeof(double));
+        if (fixed) std::memset(q.data(), 0, n * sizeof(std::uint64_t));
+        radmc::Tally t{j.data(), q.data(), 0};
+        if (fixed) {
+            // Unit: the largest photon energy over the grid's diagonal,
+            // times 2^-38 (a segment is shorter than the diagonal)
+            double e = std::max(m.ether, m.eall), l2 = 0;
+            for (int i = 0; i < m.stars.n(); ++i) e = std::max(e, m.estar(i));
+            for (int d = 0; d < 3; ++d) {
+                const double w = m.grid.xi[d][m.grid.n[d]] - m.grid.xi[d][0];
+                l2             = l2 + w * w;
+            }
+            t.unit = e * std::sqrt(l2) * 0x1p-38;
+        }
         // Photon id's random numbers: its own Philox stream, by frequency
         const std::uint64_t base = std::uint64_t(inu) * std::uint64_t(nphot);
         auto                rng  = [seed, base](std::uint64_t id) {
@@ -244,11 +260,18 @@ extern "C" int radmc_engine_run_mono(int inu,
             m,
             nphot,
             rng,
-            j.data(),
+            t,
             4096,
             64);
-        for (std::size_t c = 0; c < ncells; ++c)
-            meanint[inu + ld * c] += j.data()[c];
+        const radmc::CellView<double> vol = md.field[RADMC_FIELD_VOLUME].host();
+        for (std::size_t c = 0; c < n; ++c) {
+            if (fixed && q.data()[c] >> 62)
+                throw std::runtime_error("fixed-point tally overflow: use "
+                                         "fewer photons or tally_mode = float");
+            meanint[inu + ld * c] +=
+                fixed ? q.data()[c] * t.unit / (vol(c) * 12.566371)
+                      : j.data()[c];
+        }
         return 0;
     } catch (const std::exception &e) {
         std::snprintf(msg, len, "%s", e.what());

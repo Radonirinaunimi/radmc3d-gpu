@@ -17,16 +17,16 @@ namespace radmc {
 // The model at one frequency inu of the Monte Carlo
 struct Mono {
     RegularGrid       grid;
-    Stars             stars;   // lumcum: the driver's, see mono_setup
+    Stars             stars; // lumcum: the driver's, see mono_setup
     Spheres           spheres;
-    CellView<double>  rho, vol;  // dust density (nspec, ncells), volumes
+    CellView<double>  rho, vol;         // dust density (nspec, ncells), volumes
     TableView<double> kappa_a, kappa_s; // (mc_nrfreq, nspec)
-    TableView<double> thermcum; // mc_cumulthermemis(ncells + 1)
+    TableView<double> thermcum;         // mc_cumulthermemis(ncells + 1)
     TableView<int>    cellindex;
-    TableView<double> estar;    // energy per photon, by star
+    TableView<double> estar; // energy per photon, by star
     int               inu = 0, maxscat = -1;
     double            ether = 0, eall = 0; // thermal, all (not weighted)
-    double            cumlum = 0;          // mc_cumlum1..5 (all equal)
+    double            cumlum   = 0;        // mc_cumlum1..5 (all equal)
     double            rellimit = 0;        // exp(-mc_scat_maxtauabs)
     bool              weighted = true, mirror = false;
     int               nspec() const { return rho.ncomp; }
@@ -37,8 +37,13 @@ struct Mono {
 // montecarlo_compute_freqdep_luminosities. lumcum (nstars + 1) is built
 // here: equal shares per star with weighted photons, as Fortran; else
 // cumulative by luminosity (Fortran's star_lumcum is not cumulative).
-inline void mono_setup(Mono &m, const double *lum, double starlum,
-    double therm, long long nphot, double *lumcum, double *estar) {
+inline void mono_setup(Mono &m,
+    const double            *lum,
+    double                   starlum,
+    double                   therm,
+    long long                nphot,
+    double                  *lumcum,
+    double                  *estar) {
     const int    n    = m.stars.n();
     const double fact = m.mirror ? 0.5 : 1;
     int          nst  = 0;
@@ -55,12 +60,27 @@ inline void mono_setup(Mono &m, const double *lum, double starlum,
     } else {
         m.eall   = (therm + starlum) / nphot * fact;
         m.cumlum = therm * (1 / (therm + starlum));
-        for (int i = 0; i < n; ++i) lumcum[i + 1] = lumcum[i] + lum[i] / starlum;
+        for (int i = 0; i < n; ++i)
+            lumcum[i + 1] = lumcum[i] + lum[i] / starlum;
     }
     if (n > 0) lumcum[n] = 1;
     m.stars.lumcum = {lumcum, std::size_t(n) + 1, 1};
     m.estar        = {estar, std::size_t(n), 1};
 }
+
+// The mean-intensity tally of a cell, from a segment's length times its
+// mean energy: float as Fortran (each segment divided by 4 pi V), or fixed
+// (q != nullptr, tests): integer units of unit, divided at the end, so
+// sums are the same in any order (any number of threads or GPUs).
+struct Tally {
+    double        *f    = nullptr;
+    std::uint64_t *q    = nullptr;
+    double         unit = 0;
+    RADMC_HD void  add(int c, double el, double vol) const {
+        if (q) atomic_add(&q[c], std::uint64_t(el / unit + 0.5));
+        else atomic_add(&f[c], el / (vol * 12.566371));
+    }
+};
 
 struct MonoPhoton {
     RayState r;
@@ -80,9 +100,9 @@ RADMC_HD bool mono_emit(const Mono &m, Rng &rng, MonoPhoton &p) {
         p.r.cell = l.cell;
         p.ener0  = m.weighted ? m.estar(l.star) : m.eall;
     } else {
-        const int    icell = hunt(m.thermcum.a, int(m.thermcum.n0), rng.uniform());
-        const int    c     = m.cellindex(icell - 1) - 1;
-        double       lo[3], hi[3];
+        const int icell = hunt(m.thermcum.a, int(m.thermcum.n0), rng.uniform());
+        const int c     = m.cellindex(icell - 1) - 1;
+        double    lo[3], hi[3];
         RegularNodes{m.grid}.bounds(c, lo, hi);
         random_pos_in_cell(rng, m.grid.coord, lo, hi, p.r.pos);
         random_dir(rng, p.r.dir);
@@ -98,16 +118,17 @@ RADMC_HD bool mono_emit(const Mono &m, Rng &rng, MonoPhoton &p) {
 
 // One cell crossing of walk_cells_scat, and the scattering event of
 // walk_full_path_scat if there is one; true when the photon is done.
-// meanint (ncells) gets the mean-intensity tally.
+// t gets the mean-intensity tally.
 template <class Rng>
-RADMC_HD bool mono_event(const Mono &m, Rng &rng, MonoPhoton &p, double *meanint) {
-    const double  prev[3] = {p.r.pos[0], p.r.pos[1], p.r.pos[2]};
+RADMC_HD bool
+mono_event(const Mono &m, Rng &rng, MonoPhoton &p, const Tally &t) {
+    const double  prev[3]  = {p.r.pos[0], p.r.pos[1], p.r.pos[2]};
     const double  prevdirz = p.r.dir[2];
     const int     c        = p.r.cell;
     const RayStep s        = next_crossing_cart(m.grid, p.r, 1e99, m.spheres);
     if (s.nudges > max_corner_nudges) return true; // stuck in a corner
-    const bool destroyed = s.sphere < 0;            // hit a star
-    bool       arrived   = destroyed || p.r.cell < 0;
+    const bool   destroyed = s.sphere < 0;         // hit a star
+    bool         arrived   = destroyed || p.r.cell < 0;
     const double dx = p.r.pos[0] - prev[0], dy = p.r.pos[1] - prev[1],
                  dz = p.r.pos[2] - prev[2];
     const double ds = std::sqrt(dx * dx + dy * dy + dz * dz);
@@ -122,9 +143,10 @@ RADMC_HD bool mono_event(const Mono &m, Rng &rng, MonoPhoton &p, double *meanint
     // Absorbed continuously: the segment's mean energy is tallied
     auto absorb = [&](double dtauscat, double dl) {
         const double dtauabs = dtauscat * aa / as, xp = std::exp(-dtauabs);
-        const double xx = dtauabs > 1e-6 ? (1 - xp) / dtauabs : 1 - 0.5 * dtauabs;
+        const double xx =
+            dtauabs > 1e-6 ? (1 - xp) / dtauabs : 1 - 0.5 * dtauabs;
         const double enerav = p.ener * xx;
-        atomic_add(&meanint[c], dl * enerav / (m.vol(c) * 12.566371));
+        t.add(c, dl * enerav, m.vol(c));
         p.ener = p.ener * xp;
     };
     if (p.tau + dtau >= p.taupath) {
@@ -157,8 +179,13 @@ RADMC_HD bool mono_event(const Mono &m, Rng &rng, MonoPhoton &p, double *meanint
 // make_rng(id) gives photon id's random numbers. Returns the photons
 // Fortran would have stopped on.
 template <class Exec, class Rng, class MakeRng>
-long long mono_run(Exec ex, const Mono &m, long long nphot, MakeRng make_rng,
-    double *meanint, std::size_t nslots, int kmax) {
+long long mono_run(Exec ex,
+    const Mono         &m,
+    long long           nphot,
+    MakeRng             make_rng,
+    const Tally        &t,
+    std::size_t         nslots,
+    int                 kmax) {
     struct Slot {
         MonoPhoton p;
         Rng        rng;
@@ -173,25 +200,30 @@ long long mono_run(Exec ex, const Mono &m, long long nphot, MakeRng make_rng,
     std::uint64_t *ct = count.data();
     launch(ex, nslots, RADMC_LAMBDA(std::size_t i) { sl[i].busy = false; });
     for (;;) {
-        launch(ex, nslots, RADMC_LAMBDA(std::size_t i) {
-            Slot &s = sl[i];
-            for (int k = 0; k < kmax; ++k) {
-                if (!s.busy) {
-                    const std::uint64_t id = atomic_fetch_add(&ct[0], 1);
-                    if (id >= std::uint64_t(nphot)) return;
-                    s.rng  = make_rng(id);
-                    s.busy = mono_emit(m, s.rng, s.p);
-                    if (!s.busy) atomic_add(&ct[1], std::uint64_t(1));
-                    continue;
+        launch(
+            ex,
+            nslots,
+            RADMC_LAMBDA(std::size_t i) {
+                Slot &s = sl[i];
+                for (int k = 0; k < kmax; ++k) {
+                    if (!s.busy) {
+                        const std::uint64_t id = atomic_fetch_add(&ct[0], 1);
+                        if (id >= std::uint64_t(nphot)) return;
+                        s.rng  = make_rng(id);
+                        s.busy = mono_emit(m, s.rng, s.p);
+                        if (!s.busy) atomic_add(&ct[1], std::uint64_t(1));
+                        continue;
+                    }
+                    if (mono_event(m, s.rng, s.p, t)) s.busy = false;
                 }
-                if (mono_event(m, s.rng, s.p, meanint)) s.busy = false;
-            }
-        });
-        const double busy = reduce_sum(ex, nslots, RADMC_LAMBDA(std::size_t i) {
-            return double(sl[i].busy);
-        });
+            });
+        const double busy = reduce_sum(
+            ex,
+            nslots,
+            RADMC_LAMBDA(std::size_t i) { return double(sl[i].busy); });
         deep_copy(c, count);
-        if (busy == 0 && c.data()[0] >= std::uint64_t(nphot)) return c.data()[1];
+        if (busy == 0 && c.data()[0] >= std::uint64_t(nphot))
+            return c.data()[1];
     }
 }
 

@@ -314,7 +314,7 @@ extern "C" long long xcheck_mono_run(int inu,
         m,
         nphot,
         rng,
-        j.data(),
+        radmc::Tally{j.data()},
         1,
         1 << 30);
     for (std::size_t c = 0; c < n; ++c) meanint[inu + ld * c] += j.data()[c];

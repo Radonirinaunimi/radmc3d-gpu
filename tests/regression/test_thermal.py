@@ -8,15 +8,22 @@ from conftest import prepare, run
 
 pytestmark = [pytest.mark.fortran, pytest.mark.stats]
 
-# Calibrated on run_simple_1 with 4 engine seeds: chi2 <= 1.0, |bias| <=
-# 0.04; temperatures * 1.03: bias >= 1.1 (compare.py's limits)
+# Calibrated with 4 engine seeds, compare.py's limits: run_simple_1 chi2
+# <= 1.0, |bias| <= 0.04, temperatures * 1.03: bias >= 1.1; coupled
+# run_simple_1_twodustspec chi2 <= 1.03, |bias| <= 0.02, * 1.03: >= 1.3
 K, NPHOT = 8, 100_000
 
 
-def mctherm(radmc3d, d, backend, seed, threads):
-    """Dust temperatures of one mctherm run of run_simple_1 in d."""
+MODELS = [
+    ("run_simple_1", {}),
+    ("run_simple_1_twodustspec", {"itempdecoup": 0}),
+]
+
+
+def mctherm(radmc3d, d, model, keys, backend, seed, threads):
+    """Dust temperatures of one mctherm run of model in d."""
     d = d / f"{backend}{-seed}"
-    prepare("run_simple_1", d, nphot=NPHOT, iseed=seed, compute_backend=backend)
+    prepare(model, d, nphot=NPHOT, iseed=seed, compute_backend=backend, **keys)
     r = run([radmc3d, "mctherm", "setthreads", str(threads)], d)
     if "built without CUDA" in r.stdout or "no CUDA-capable" in r.stdout:
         pytest.skip("radmc3d without CUDA or no GPU")
@@ -25,12 +32,15 @@ def mctherm(radmc3d, d, backend, seed, threads):
     return read_dust_temperature(d / "dust_temperature.dat")
 
 
+@pytest.mark.parametrize("model, keys", MODELS)
 @pytest.mark.parametrize("backend", ["cpu", "cuda"])
-def test_mctherm_engine_agrees_with_fortran(backend, radmc3d, tmp_path):
+def test_mctherm_engine_agrees_with_fortran(
+    backend, model, keys, radmc3d, tmp_path
+):
     """Seeds far apart: Fortran's threads use iseed + thread number."""
-    x = mctherm(radmc3d, tmp_path, backend, -7, 4)
+    x = mctherm(radmc3d, tmp_path, model, keys, backend, -7, 4)
     runs = [
-        mctherm(radmc3d, tmp_path, "fortran", -1000 * (s + 1), 1)
+        mctherm(radmc3d, tmp_path, model, keys, "fortran", -1000 * (s + 1), 1)
         for s in range(K)
     ]
     ok, chi2, bias = agree(x, np.array(runs))

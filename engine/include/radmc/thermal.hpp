@@ -1,9 +1,9 @@
 // The thermal Monte Carlo of Bjorkman & Wood: do_monte_carlo_bjorkmanwood,
 // walk_full_path_bjorkmanwood, walk_cells_thermal and do_absorption_event
 // of montecarlo_module, with the same arithmetic and order of random
-// numbers. Sources: stars; isotropic scattering; decoupled temperatures
-// (itempdecoup = 1), each from the cell's absorbed energy at the event
-// (ifast = 0); regular Cartesian grids.
+// numbers. Sources: stars; isotropic scattering; temperatures from the
+// cell's absorbed energy at each event (ifast = 0), per species
+// (itempdecoup = 1) or common (coupled); regular Cartesian grids.
 #pragma once
 
 #include <radmc/emission.hpp>
@@ -19,6 +19,7 @@ struct Thermal {
     Mono           m;
     EmissionDb     db;
     bool           interpolate = false;   // iranfreqmode = 1
+    bool           coupled     = false;   // itempdecoup = 0
     double        *cumen       = nullptr; // mc_cumulener(nspec, ncells)
     std::uint64_t *spec        = nullptr; // mc_integerspec(nfreq): escaped
     std::uint64_t *fail        = nullptr; // where Fortran stops (STOP 76823)
@@ -67,12 +68,19 @@ RADMC_HD bool absorption_event(const Thermal &t, Rng &rng, ThermalPhoton &p) {
         }
         for (int k = 0; k < ns; ++k) part[k] = p.energy * part[k] / a;
     }
-    for (int k = 0; k < ns; ++k) {
-        const double e =
-            atomic_read(&t.cumen[k + ns * c]) / (m.rho(c, k) * m.vol(c));
-        temp[k] = t.db.temp_energy(e, k);
+    if (t.coupled) {
+        double e = 0;
+        for (int k = 0; k < ns; ++k) e = e + atomic_read(&t.cumen[k + ns * c]);
+        temp[0] = t.db.temp_coupled(&m.rho(c, 0), e, m.vol(c));
+        for (int k = 1; k < ns; ++k) temp[k] = temp[0];
+    } else
+        for (int k = 0; k < ns; ++k) {
+            const double e =
+                atomic_read(&t.cumen[k + ns * c]) / (m.rho(c, k) * m.vol(c));
+            temp[k] = t.db.temp_energy(e, k);
+        }
+    for (int k = 0; k < ns; ++k)
         if (temp[k] < 0) return false;
-    }
     p.inu = t.db.pick_freq(rng, temp, part, t.interpolate);
     return p.inu >= 0;
 }

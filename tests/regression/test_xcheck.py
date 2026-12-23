@@ -482,6 +482,8 @@ def test_mono(model, nstars, keys, radmc3d, tmp_path):
         ("run_simple_1", None, {}),
         ("run_simple_1", None, {"iranfreqmode": 0}),
         ("run_simple_1_twodustspec", None, {}),
+        ("run_simple_1_twodustspec", None, {"itempdecoup": 0}),
+        ("run_simple_1_twodustspec", 3, {"itempdecoup": 0, "iranfreqmode": 0}),
         ("run_simple_2_scatiso", None, {}),
         ("run_simple_2_scatiso", None, {"mc_weighted_photons": 0}),
         ("run_simple_2_scatiso", 3, {}),
@@ -493,7 +495,7 @@ def test_thermal(model, nstars, keys, radmc3d, tmp_path):
     bitwise, on Fortran's random numbers: absorbed energies, escaped
     photons per frequency and dust temperatures; nstars stars, isotropic
     scattering, weighted photons on and off, both iranfreqmodes, two
-    species."""
+    species with their own (itempdecoup = 1) or a common temperature."""
     d = prepare(
         model, tmp_path / model, nphot=20_000, scattering_mode_max=1, **keys
     )

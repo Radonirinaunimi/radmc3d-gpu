@@ -356,6 +356,7 @@ extern "C" int radmc_engine_run_thermal(long long nphot,
     int                                           weighted,
     int                                           mirror,
     int                                           interpolate,
+    int                                           coupled,
     int                                           seed,
     double                                       *cumulener,
     double                                       *integerspec,
@@ -382,6 +383,7 @@ extern "C" int radmc_engine_run_thermal(long long nphot,
         std::memset(e.data(), 0, n * ns * sizeof(double));
         std::memset(spec.data(), 0, (nf + 1) * sizeof(std::uint64_t));
         t.interpolate = interpolate != 0;
+        t.coupled     = coupled != 0;
         t.cumen       = e.data();
         t.spec        = spec.data();
         t.fail        = spec.data() + nf;

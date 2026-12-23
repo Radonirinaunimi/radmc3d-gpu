@@ -329,6 +329,7 @@ extern "C" long long xcheck_thermal_run(long long nphot,
     int                                           weighted,
     int                                           mirror,
     int                                           interpolate,
+    int                                           coupled,
     double                                       *cumulener,
     double                                       *integerspec,
     double (*ran2)(),
@@ -349,6 +350,7 @@ extern "C" long long xcheck_thermal_run(long long nphot,
     for (std::size_t i = 0; i < n; ++i) e.data()[i] = 0;
     for (std::size_t i = 0; i <= nf; ++i) spec.data()[i] = 0;
     t.interpolate = interpolate != 0;
+    t.coupled     = coupled != 0;
     t.cumen       = e.data();
     t.spec        = spec.data();
     t.fail        = spec.data() + nf;

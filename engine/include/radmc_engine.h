@@ -155,8 +155,9 @@ int radmc_engine_set_table(int id, const double *a, long long n0, long long n1);
 int radmc_engine_set_itable(int id, const int *a, long long n0, long long n1);
 
 /* The thermal Monte Carlo (Bjorkman & Wood): nphot photons from the stars
-   (luminosities lum(nstars), total starlum), iranfreqmode = interpolate;
-   adds the absorbed energies to cumulener[spec + nspec * cell] and the
+   (luminosities lum(nstars), total starlum), iranfreqmode = interpolate,
+   coupled: itempdecoup = 0; adds the absorbed energies to
+   cumulener[spec + nspec * cell] and the
    escaped photons to integerspec(nfreq). Needs the grid, the fields
    RHO_DUST and VOLUME, the sources, the spheres, the Monte Carlo
    opacities and the emission tables. Returns 0 on success; nstop gets the
@@ -167,6 +168,7 @@ int radmc_engine_run_thermal(long long nphot,
     int                                weighted,
     int                                mirror,
     int                                interpolate,
+    int                                coupled,
     int                                seed,
     double                            *cumulener,
     double                            *integerspec,

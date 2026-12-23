@@ -40,25 +40,26 @@ program xcheck_thermal
   use export_scat
   use export_emission
   use export_rays
+  use engine_mono, only: engine_final_dusttemp
   use xcheck_thermal_rng
   !$ use omp_lib
   implicit none
   interface
      integer(c_long_long) function xcheck_thermal_run(nphot,lum,starlum, &
-          weighted,mirror,interpolate,cumulener,integerspec,rnd,reseed) &
+          weighted,mirror,interpolate,coupled,cumulener,integerspec,rnd, &
+          reseed) &
           bind(c)
        import :: c_int, c_long_long, c_double, c_funptr
-       integer(c_int), value :: weighted, mirror, interpolate
+       integer(c_int), value :: weighted, mirror, interpolate, coupled
        integer(c_long_long), value :: nphot
        real(c_double), value :: starlum
        real(c_double) :: lum(*), cumulener(*), integerspec(*)
        type(c_funptr), value :: rnd, reseed
      end function xcheck_thermal_run
   end interface
-  integer :: ierr, iwgt, nbad(3), icell, ic, ispec
+  integer :: ierr, iwgt, nbad(3)
   integer(c_long_long) :: nstop
   double precision, allocatable :: fe(:,:), fs(:), ft(:,:)
-  double precision :: ener
   logical :: fex
   !
   stdo = 6
@@ -90,6 +91,8 @@ program xcheck_thermal
      call parse_input_integer('mc_weighted_photons@          ',iwgt)
      call parse_input_integer('iranfreqmode@                 ', &
           rt_mcparams%iranfreqmode)
+     call parse_input_integer('itempdecoup@                  ', &
+          rt_mcparams%itempdecoup)
   endif
   mc_weighted_photons = iwgt.ne.0
   call read_frequencies(1)
@@ -127,25 +130,17 @@ program xcheck_thermal
   call engine_export_sources()
   if(amrray_spheres_nr.gt.0) call engine_export_spheres()
   nstop = xcheck_thermal_run(rt_mcparams%nphot_therm,star_lum,starlumtot, &
-       iwgt,igrid_mirror,rt_mcparams%iranfreqmode,mc_cumulener, &
+       iwgt,igrid_mirror,rt_mcparams%iranfreqmode, &
+       merge(1,0,rt_mcparams%itempdecoup.eq.0),mc_cumulener, &
        mc_integerspec,c_funloc(xcheck_ran2),c_funloc(xcheck_ran2_reseed))
-  do icell=1,nrcells
-     ic = cellindex(icell)
-     do ispec=1,dust_nr_species
-        ener = mc_cumulener(ispec,ic)/(dustdens(ispec,ic)*cellvolume(ic))
-        if(ener.gt.0.d0) then
-           dusttemp(ispec,ic) = compute_dusttemp_energy_bd(ener,ispec)
-        else
-           dusttemp(ispec,ic) = 0.d0
-        endif
-     enddo
-  enddo
+  call engine_final_dusttemp(rt_mcparams)
   nbad(1) = count(mc_cumulener(:,1:nrcells).ne.fe)
   nbad(2) = count(mc_integerspec.ne.fs)
   nbad(3) = count(dusttemp(:,1:nrcells).ne.ft)
   write(stdo,*) 'species: ',dust_nr_species,' scattering_mode: ', &
        scattering_mode,' weighted: ',iwgt,' iranfreqmode: ', &
-       rt_mcparams%iranfreqmode,' stars: ',nstars
+       rt_mcparams%iranfreqmode,' stars: ',nstars,' itempdecoup: ', &
+       rt_mcparams%itempdecoup
   write(stdo,*) 'escaped fortran: ',sum(fs),' engine: ',sum(mc_integerspec), &
        ' of ',rt_mcparams%nphot_therm,' stops: ',nstop
   write(stdo,*) 'mean T fortran: ',sum(ft)/size(ft),' engine: ', &

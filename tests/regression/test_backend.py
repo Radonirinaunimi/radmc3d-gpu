@@ -19,10 +19,10 @@ def mctherm(radmc3d, d, backend, **keys):
 
 
 def test_cpu_backend_falls_back_unchanged(radmc3d, tmp_path):
-    """Where the engine can't do the model yet (here the modified random
-    walk), Fortran runs it, with the same result."""
-    _, f = mctherm(radmc3d, tmp_path, "fortran", modified_random_walk=1)
-    out, c = mctherm(radmc3d, tmp_path, "cpu", modified_random_walk=1)
+    """Where the engine can't do the model yet (here ifast), Fortran runs
+    it, with the same result."""
+    _, f = mctherm(radmc3d, tmp_path, "fortran", ifast=1)
+    out, c = mctherm(radmc3d, tmp_path, "cpu", ifast=1)
     assert "Compute backend: cpu" in out
     assert "the Monte Carlo runs in Fortran" in out
     t = [(d / "dust_temperature.dat").read_bytes() for d in (f, c)]

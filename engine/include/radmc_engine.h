@@ -143,6 +143,7 @@ enum {
     RADMC_TABLE_SCAT_THETAI, /* scat_thetai_grid(munr) */
     RADMC_TABLE_POL_PHI,     /* pol_lin, pol_intcos2phi, pol_intsin2phi
                                 (pol_nphi + 1, 3) (polarization_module) */
+    RADMC_TABLE_MRW_FREQ,    /* freq_nu, freq_dnu (nfreq, 2) */
     RADMC_NTABLES
 };
 enum {
@@ -160,9 +161,10 @@ int radmc_engine_set_itable(int id, const int *a, long long n0, long long n1);
 
 /* The thermal Monte Carlo (Bjorkman & Wood): nphot photons from the stars
    (luminosities lum(nstars), total starlum), iranfreqmode = interpolate,
-   coupled: itempdecoup = 0, scatmode: scattering_mode (1-5); adds the
-   absorbed energies to
-   cumulener[spec + nspec * cell] and the
+   coupled: itempdecoup = 0, scatmode: scattering_mode (1-5); mrw: NULL,
+   or the modified random walk's mrw_count_trigger, _enthres, _tauthres,
+   _gamma, _taustepback, _tempthres (needs the MRW tables); adds the
+   absorbed energies to cumulener[spec + nspec * cell] and the
    escaped photons to integerspec(nfreq). Needs the grid, the fields
    RHO_DUST and VOLUME, the sources, the spheres, the Monte Carlo
    opacities and the emission tables. Returns 0 on success; nstop gets the
@@ -175,6 +177,7 @@ int radmc_engine_run_thermal(long long nphot,
     int                                interpolate,
     int                                coupled,
     int                                scatmode,
+    const double                      *mrw,
     int                                seed,
     double                            *cumulener,
     double                            *integerspec,

@@ -115,6 +115,21 @@ struct Model {
             mono(0, lum, starlum, 0, nphot, weighted, mirror, lumcum, estar),
             emission()};
     }
+    // The modified random walk in t, of parameters p (as run_thermal's mrw),
+    // with its per-cell state (3, ncells)
+    void mrw(Thermal &t, const double *p, double *state) const {
+        t.mrw = {true,
+            int(p[0]),
+            p[1],
+            p[2],
+            p[3],
+            p[4],
+            p[5],
+            table[RADMC_TABLE_MRW_TEMP].view(),
+            table[RADMC_TABLE_MRW_KAPPA_PLANCK].view(),
+            table[RADMC_TABLE_MRW_FREQ].view(),
+            state};
+    }
     // The thermal emission of aligned grains in m (alignment_mode > 0)
     void align(Mono &m) const {
         m.aligned  = true;

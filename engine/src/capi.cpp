@@ -418,6 +418,7 @@ extern "C" int radmc_engine_run_thermal(long long nphot,
     int                                           interpolate,
     int                                           coupled,
     int                                           scatmode,
+    const double                                 *mrw,
     int                                           seed,
     double                                       *cumulener,
     double                                       *integerspec,
@@ -449,6 +450,11 @@ extern "C" int radmc_engine_run_thermal(long long nphot,
         t.spec        = spec.data();
         t.m.fail      = spec.data() + nf;
         t.m.scatmode  = scatmode;
+        radmc::Buffer<double> ms(mrw ? 3 * n : 0);
+        if (mrw) {
+            std::memset(ms.data(), 0, ms.size() * sizeof(double));
+            md.mrw(t, mrw, ms.data());
+        }
         const radmc::PhiloxIds rng{std::uint32_t(seed), 0};
         if (backend_in_use == RADMC_BACKEND_CUDA) {
 #ifdef RADMC_CUDA
@@ -460,6 +466,12 @@ extern "C" int radmc_engine_run_thermal(long long nphot,
                      &d.db.logenertemp,
                      &d.db.cumulnorm})
                 dc.copy(*v);
+            for (auto *v : {&d.mrw.temp, &d.mrw.kplanck, &d.mrw.freq})
+                dc.copy(*v);
+            radmc::Buffer<double, radmc::Space::Device> dms(ms.size());
+            RADMC_CUDA_CHECK(
+                cudaMemset(dms.data(), 0, ms.size() * sizeof(double)));
+            d.mrw.state = dms.data();
             radmc::Buffer<double, radmc::Space::Device>        de(n * ns);
             radmc::Buffer<std::uint64_t, radmc::Space::Device> ds(nf + 1);
             RADMC_CUDA_CHECK(cudaMemset(de.data(), 0, n * ns * sizeof(double)));

@@ -5,8 +5,9 @@
 !  own ran2 numbers, so both follow the same photons in the same order.
 !  Compares the absorbed energies, the escaped photons per frequency and
 !  the dust temperatures. Reads nphot, scattering_mode_max,
-!  mc_weighted_photons and iranfreqmode of radmc3d.inp. Stops with status
-!  1 on any mismatch.
+!  mc_weighted_photons, iranfreqmode, itempdecoup, modified_random_walk
+!  and mrw_count_trigger of radmc3d.inp. Stops with status 1 on any
+!  mismatch.
 !=======================================================================
 module xcheck_thermal_rng
   use iso_c_binding
@@ -46,18 +47,20 @@ program xcheck_thermal
   implicit none
   interface
      integer(c_long_long) function xcheck_thermal_run(nphot,lum,starlum, &
-          weighted,mirror,interpolate,coupled,scatmode,cumulener, &
+          weighted,mirror,interpolate,coupled,scatmode,mrw,cumulener, &
           integerspec,rnd,reseed) bind(c)
-       import :: c_int, c_long_long, c_double, c_funptr
+       import :: c_int, c_long_long, c_double, c_funptr, c_ptr
        integer(c_int), value :: weighted, mirror, interpolate, coupled
        integer(c_int), value :: scatmode
        integer(c_long_long), value :: nphot
        real(c_double), value :: starlum
        real(c_double) :: lum(*), cumulener(*), integerspec(*)
        type(c_funptr), value :: rnd, reseed
+       type(c_ptr), value :: mrw
      end function xcheck_thermal_run
   end interface
-  integer :: ierr, iwgt, nbad(3)
+  integer :: ierr, iwgt, nbad(3), imrw
+  real(c_double), target :: mrw(6)
   integer(c_long_long) :: nstop
   double precision, allocatable :: fe(:,:), fs(:), ft(:,:)
   logical :: fex
@@ -77,6 +80,16 @@ program xcheck_thermal
   rt_mcparams%debug_write_stats = 0
   rt_mcparams%debug_write_path  = 0
   rt_mcparams%mod_random_walk   = .false.
+  rt_mcparams%mrw_count_trigger = 400      ! the defaults of main.f90
+  rt_mcparams%mrw_db_ntemp      = 1000
+  rt_mcparams%mrw_db_temp0      = 0.01d0
+  rt_mcparams%mrw_db_temp1      = 1d5
+  rt_mcparams%mrw_enthres       = 0.3
+  rt_mcparams%mrw_tauthres      = 20.d0
+  rt_mcparams%mrw_gamma         = 4.d0
+  rt_mcparams%mrw_taustepback   = 0.001
+  rt_mcparams%mrw_tempthres     = 3.d0
+  imrw                          = 0
   iseed_start       = -17933201
   iseed             = iseed_start
   iwgt              = 1
@@ -93,7 +106,11 @@ program xcheck_thermal
           rt_mcparams%iranfreqmode)
      call parse_input_integer('itempdecoup@                  ', &
           rt_mcparams%itempdecoup)
+     call parse_input_integer('modified_random_walk@         ',imrw)
+     call parse_input_integer('mrw_count_trigger@            ', &
+          rt_mcparams%mrw_count_trigger)
   endif
+  rt_mcparams%mod_random_walk = imrw.ne.0
   mc_weighted_photons = iwgt.ne.0
   call read_frequencies(1)
   call read_grid_file()
@@ -130,9 +147,13 @@ program xcheck_thermal
   call engine_export_sources()
   if(amrray_spheres_nr.gt.0) call engine_export_spheres()
   if(igrid_coord.ge.100) call engine_export_rays()
+  mrw = (/dble(rt_mcparams%mrw_count_trigger),rt_mcparams%mrw_enthres, &
+       rt_mcparams%mrw_tauthres,rt_mcparams%mrw_gamma, &
+       rt_mcparams%mrw_taustepback,rt_mcparams%mrw_tempthres/)
   nstop = xcheck_thermal_run(rt_mcparams%nphot_therm,star_lum,starlumtot, &
        iwgt,igrid_mirror,rt_mcparams%iranfreqmode, &
-       merge(1,0,rt_mcparams%itempdecoup.eq.0),scattering_mode,mc_cumulener, &
+       merge(1,0,rt_mcparams%itempdecoup.eq.0),scattering_mode, &
+       merge(c_loc(mrw),c_null_ptr,rt_mcparams%mod_random_walk),mc_cumulener, &
        mc_integerspec,c_funloc(xcheck_ran2),c_funloc(xcheck_ran2_reseed))
   call engine_final_dusttemp(rt_mcparams)
   nbad(1) = count(mc_cumulener(:,1:nrcells).ne.fe)
@@ -141,7 +162,7 @@ program xcheck_thermal
   write(stdo,*) 'species: ',dust_nr_species,' scattering_mode: ', &
        scattering_mode,' weighted: ',iwgt,' iranfreqmode: ', &
        rt_mcparams%iranfreqmode,' stars: ',nstars,' itempdecoup: ', &
-       rt_mcparams%itempdecoup
+       rt_mcparams%itempdecoup,' mrw: ',imrw
   write(stdo,*) 'escaped fortran: ',sum(fs),' engine: ',sum(mc_integerspec), &
        ' of ',rt_mcparams%nphot_therm,' stops: ',nstop
   write(stdo,*) 'mean T fortran: ',sum(ft)/size(ft),' engine: ', &

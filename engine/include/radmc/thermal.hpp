@@ -3,11 +3,12 @@
 // of montecarlo_module, with the same arithmetic and order of random
 // numbers. Sources: stars; the scattering of mono.hpp; temperatures from the
 // cell's absorbed energy at each event (ifast = 0), per species
-// (itempdecoup = 1) or common (coupled); the grids of mono.hpp.
+// (itempdecoup = 1) or common (coupled); the modified random walk of
+// mrw.hpp; the grids of mono.hpp.
 #pragma once
 
 #include <radmc/emission.hpp>
-#include <radmc/mono.hpp>
+#include <radmc/mrw.hpp>
 
 namespace radmc {
 
@@ -20,18 +21,22 @@ struct Thermal {
     bool           coupled     = false;   // itempdecoup = 0
     double        *cumen       = nullptr; // mc_cumulener(nspec, ncells)
     std::uint64_t *spec        = nullptr; // mc_integerspec(nfreq): escaped
+    Mrw            mrw{};
 };
 
 struct ThermalPhoton {
     RayState r;
     double   energy, taupath, tau;
     int      inu;
-    Stokes   st; // scattering_mode 5 (E = energy)
+    Stokes   st;   // scattering_mode 5 (E = energy)
+    int      prev; // the cell at the start of the path (index_prev)
+    int      same; // count_samecell
 };
 
 // The photon's next path, in optical depth (the start of
 // walk_cells_thermal's caller loop)
 template <class Rng> RADMC_HD void new_path(Rng &rng, ThermalPhoton &p) {
+    p.prev    = p.r.cell;
     p.taupath = -std::log(1 - rng.uniform());
     p.tau     = 0;
 }
@@ -46,6 +51,7 @@ RADMC_HD bool thermal_emit(const Thermal &t, Rng &rng, ThermalPhoton &p) {
     p.r.cell = l.cell;
     p.energy = m.weighted ? m.estar(l.star) : m.eall;
     p.inu    = star_freq(rng, m.stars, l.star);
+    p.same   = 0;
     if (m.scatmode >= 5 && !unpolarized(p.st, p.r.dir)) return !fail(m);
     new_path(rng, p);
     return true;
@@ -81,6 +87,93 @@ RADMC_HD bool absorption_event(const Thermal &t, Rng &rng, ThermalPhoton &p) {
     for (int k = 0; k < ns; ++k)
         if (temp[k] < 0) return false;
     p.inu = t.db.pick_freq(rng, temp, part, t.interpolate);
+    return p.inu >= 0;
+}
+
+// The modified random walk after an event in cell c of
+// walk_full_path_bjorkmanwood: in a cell visited trigger times in a row,
+// or that used it before, and optically thick, the photon walks out by
+// diffusion; its energy goes to the cell, shared by the species' Planck
+// mean opacities, and it leaves at a frequency of the energy added. false
+// where Fortran stops.
+template <class Rng>
+RADMC_HD bool mrw_event(const Thermal &t, Rng &rng, ThermalPhoton &p) {
+    const Mono &m = t.m;
+    const Mrw  &w = t.mrw;
+    const int   c = p.r.cell, ns = m.nspec();
+    double     *st = w.state + 3 * c, *cumen = t.cumen + ns * c;
+    if (m.spheres.idx.a && m.spheres.idx(c) != 0) return true;
+    if (p.same < w.trigger && atomic_read(st + 2) == 0) return true;
+    double e0[mc_max_species], e = 0, temp = -1, aross;
+    for (int k = 0; k < ns; ++k) e0[k] = atomic_read(&cumen[k]), e = e + e0[k];
+    if (std::fabs(e / (atomic_read(st) + 1e-90) - 1) > w.enthres ||
+        atomic_read(st + 1) <= 0) {
+        temp = t.db.temp_coupled(&m.rho(c, 0), e, m.vol(c));
+        if (temp < 0) return false;
+        aross = rossmean(m, w, c, temp);
+        atomic_write(st + 1, aross);
+        atomic_write(st, e);
+    } else aross = atomic_read(st + 1);
+    MrwCell b;
+    cell_bounds(m, c, b.x0, b.x1);
+    b.spher = m.grid.coord >= 100;
+    b.idim  = !b.spher || m.faces.edges(13) != 0 ? 3 : 2;
+    if (b.spher && m.faces.edges(12) == 0) b.idim = 1;
+    double size = 1e99;
+    if (!b.spher)
+        for (int e = 0; e < 3; ++e)
+            size = b.x1[e] - b.x0[e] < size ? b.x1[e] - b.x0[e] : size;
+    else {
+        const double d[3] = {b.x1[0] - b.x0[0],
+            b.x0[0] * (b.x1[1] - b.x0[1]),
+            b.x0[0] * std::sin(0.5 * (b.x0[1] + b.x1[1])) *
+                (b.x1[2] - b.x0[2])};
+        for (int e = 0; e < b.idim; ++e) size = d[e] < size ? d[e] : size;
+    }
+    if (size <= 0) return false;
+    if (!(size * aross > w.tauthres)) return true;
+    atomic_write(st + 2, 1);
+    if (temp < 0) temp = t.db.temp_coupled(&m.rho(c, 0), e, m.vol(c));
+    double ap[mc_max_species], atot;
+    if (temp < 0 || !planck_abs(m, w, c, temp, ap, atot)) return false;
+    const double enthres =
+        temp > w.tempthres ? atomic_read(st) * (1 + w.enthres) : 1e99;
+    for (int j = 0; j < 2; ++j) {
+        const double *x = j == 0 ? b.x0 : b.x1;
+        b.st[0][j] = std::sin(x[1]), b.st[1][j] = std::cos(x[1]);
+        b.sp[0][j] = std::sin(x[2]), b.sp[1][j] = std::cos(x[2]);
+    }
+    const int in = in_cell(b, p.r.pos);
+    if (in < 0) return false;
+    if (in == 0) { // nudge it, find its cell again
+        for (int e = 0; e < 3; ++e)
+            p.r.pos[e] = p.r.pos[e] + (rng.uniform() - 0.5) * size * 1e-6;
+        if (b.spher) return false;
+        p.r.cell = m.has_tree
+                       ? m.tree.locate(p.r.pos[0], p.r.pos[1], p.r.pos[2])
+                       : m.grid.locate(p.r.pos[0], p.r.pos[1], p.r.pos[2]);
+        return true;
+    }
+    if (!random_walk(b,
+            w,
+            rng,
+            p.r.pos,
+            p.r.dir,
+            e,
+            p.energy,
+            enthres,
+            atot,
+            aross))
+        return false;
+    temp = t.db.temp_coupled(&m.rho(c, 0), e, m.vol(c));
+    if (temp < 0) return false;
+    double tk[mc_max_species], de[mc_max_species];
+    for (int k = 0; k < ns; ++k) { // as setting mc_cumulener, also while
+        const double n = e * ap[k] / atot; // other photons add to it
+        if (!atomic_cas(&cumen[k], e0[k], n)) atomic_add(&cumen[k], n - e0[k]);
+        tk[k] = temp, de[k] = n - e0[k] < 0 ? 0 : n - e0[k];
+    }
+    p.inu = t.db.pick_freq(rng, tk, de, t.interpolate);
     return p.inu >= 0;
 }
 
@@ -125,6 +218,7 @@ RADMC_HD bool thermal_event(const Thermal &t, Rng &rng, ThermalPhoton &p) {
             p.r.pos[e] = prev[e] + fr * (p.r.pos[e] - prev[e]);
         p.r.dir[2] = prevdirz;
         p.r.cell   = c;
+        p.same     = c == p.prev ? p.same + 1 : 0;
         if (rng.uniform() >= albedo) {
             if (!absorption_event(t, rng, p)) return fail(m);
             random_dir(rng, p.r.dir);
@@ -134,6 +228,7 @@ RADMC_HD bool thermal_event(const Thermal &t, Rng &rng, ThermalPhoton &p) {
             if (sp < 0 || !scat_dir(m, rng, p.inu, sp, p.r.dir, p.energy, p.st))
                 return fail(m);
         }
+        if (t.mrw.on && !mrw_event(t, rng, p)) return fail(m);
         new_path(rng, p);
         return false;
     }

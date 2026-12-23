@@ -346,6 +346,7 @@ extern "C" long long xcheck_thermal_run(long long nphot,
     int                                           interpolate,
     int                                           coupled,
     int                                           scatmode,
+    const double                                 *mrw,
     double                                       *cumulener,
     double                                       *integerspec,
     double (*ran2)(),
@@ -371,7 +372,10 @@ extern "C" long long xcheck_thermal_run(long long nphot,
     t.spec        = spec.data();
     t.m.fail      = spec.data() + nf;
     t.m.scatmode  = scatmode;
-    auto rng      = [ran2, reseed](std::uint64_t id) {
+    radmc::Buffer<double> ms(3 * md.field[RADMC_FIELD_VOLUME].ncells());
+    for (std::size_t i = 0; i < ms.size(); ++i) ms.data()[i] = 0;
+    if (mrw) md.mrw(t, mrw, ms.data());
+    auto rng = [ran2, reseed](std::uint64_t id) {
         if (id == 0) reseed();
         return FortranRng{ran2};
     };
@@ -382,6 +386,12 @@ extern "C" long long xcheck_thermal_run(long long nphot,
             rng,
             1,
             1 << 30);
+    if (mrw) {
+        std::size_t k = 0;
+        for (std::size_t i = 2; i < ms.size(); i += 3) k += ms.data()[i] != 0;
+        std::printf(" cells that used the random walk: %zu\n", k);
+        std::fflush(stdout);
+    }
     for (std::size_t i = 0; i < n; ++i) cumulener[i] += e.data()[i];
     for (std::size_t i = 0; i < nf; ++i) integerspec[i] += spec.data()[i];
     return ns + spec.data()[nf];

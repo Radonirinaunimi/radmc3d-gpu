@@ -30,15 +30,16 @@ module engine_mono
        character(kind=c_char) :: msg(*)
      end function radmc_engine_run_mono
      integer(c_int) function radmc_engine_run_thermal(nphot,lum,starlum, &
-          weighted,mirror,interpolate,coupled,scatmode,seed,cumulener, &
+          weighted,mirror,interpolate,coupled,scatmode,mrw,seed,cumulener, &
           integerspec,nstop,msg,len) bind(c)
-       import :: c_int, c_long_long, c_double, c_char
+       import :: c_int, c_long_long, c_double, c_char, c_ptr
        integer(c_int), value :: weighted, mirror, interpolate, coupled, seed
        integer(c_int), value :: scatmode
        integer(c_int), value :: len
        integer(c_long_long), value :: nphot
        real(c_double), value :: starlum
        real(c_double) :: lum(*), cumulener(*), integerspec(*)
+       type(c_ptr), value :: mrw
        integer(c_long_long) :: nstop
        character(kind=c_char) :: msg(*)
      end function radmc_engine_run_thermal
@@ -218,9 +219,11 @@ function engine_mctherm(params,resetseed) result(done)
   character(len=80) :: why
   integer(c_long_long) :: nstop
   integer :: ierr
+  real(c_double), target :: mrw(6)
   !
   done = .false.
   if(compute_backend.eq.0) return
+  call read_dustdata(1)  ! as montecarlo_init, for scattering_mode and species
   why = ''
   if((igrid_type.ge.100).or.((igrid_coord.ge.10).and.(igrid_coord.lt.100)) &
        .or.(igrid_coord.ge.200)) why = 'only Cartesian and spherical grids yet'
@@ -229,7 +232,8 @@ function engine_mctherm(params,resetseed) result(done)
        (incl_thermbc.ne.0).or.(incl_quantum.ne.0)) &
        why = 'only stars as sources yet'
   if(params%ifast.ne.0) why = 'no ifast yet'
-  if(params%mod_random_walk) why = 'no modified random walk yet'
+  if(params%mod_random_walk.and.(scattering_mode.ge.5)) &
+       why = 'no modified random walk with polarized scattering'
   if(dust_nr_species.gt.16) why = 'at most 16 dust species'
   if((params%debug_write_stats.ne.0).or.(params%debug_write_path.ne.0)) &
        why = 'no debug output yet'
@@ -274,9 +278,13 @@ function engine_mctherm(params,resetseed) result(done)
   call engine_export_sources()
   if(amrray_spheres_nr.gt.0) call engine_export_spheres()
   if(igrid_coord.ge.100) call engine_export_rays()
+  mrw = (/dble(params%mrw_count_trigger),params%mrw_enthres, &
+       params%mrw_tauthres,params%mrw_gamma,params%mrw_taustepback, &
+       params%mrw_tempthres/)
   ierr = radmc_engine_run_thermal(params%nphot_therm,star_lum,starlumtot, &
        merge(1,0,mc_weighted_photons),igrid_mirror,params%iranfreqmode, &
-       merge(1,0,params%itempdecoup.eq.0),scattering_mode,abs(iseed), &
+       merge(1,0,params%itempdecoup.eq.0),scattering_mode, &
+       merge(c_loc(mrw),c_null_ptr,params%mod_random_walk),abs(iseed), &
        mc_cumulener, &
        mc_integerspec,nstop,msg,len(msg))
   if(ierr.ne.0) then

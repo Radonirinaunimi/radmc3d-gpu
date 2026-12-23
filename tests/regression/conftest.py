@@ -80,3 +80,12 @@ def userdef_build(src, build):
     )
     run(["cmake", "--build", build, "-j"], ROOT, check=True)
     return build / "radmc3d"
+
+
+def thicken(d, f):
+    """The dust densities of the model in d times f."""
+    if f == 1:
+        return
+    t = (d / "dust_density.inp").read_text().split()
+    rho = [repr(f * float(r)) for r in t[3:]]
+    (d / "dust_density.inp").write_text("\n".join([*t[:3], *rho]) + "\n")

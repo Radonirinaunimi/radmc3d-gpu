@@ -1,9 +1,10 @@
 import math
 import random
+import re
 import shutil
 
 import pytest
-from conftest import prepare, run
+from conftest import prepare, run, thicken
 
 # Models with a regular grid, Cartesian and spherical (1-D to 3-D)
 MODELS = [
@@ -663,3 +664,40 @@ def test_thermal(model, nstars, keys, radmc3d, tmp_path):
         "           0",
     )
     assert "stops:                     0" in out, out
+
+
+@pytest.mark.parametrize(
+    "model, f, nphot, keys",
+    [
+        ("run_ppdisk_simple_1", 1e3, 20_000, {}),
+        ("run_spher2d_1", 1e3, 20_000, {}),
+        ("run_simple_1", 1e2, 1000, {}),
+        ("run_simple_1", 1e2, 300, {"scattering_mode_max": 2}),
+        ("run_simple_1_twodustspec", 1e2, 500, {}),
+        ("run_simple_1_twodustspec", 1e2, 500, {"itempdecoup": 0}),
+        ("cart3d", 1e4, 1000, {}),
+        ("spher3dm", 1e2, 300, {}),
+        ("wedge", 1e3, 1000, {"scattering_mode_max": 2}),
+    ],
+)
+def test_mrw(model, f, nphot, keys, radmc3d, tmp_path):
+    """The engine's modified random walk == Fortran's, bitwise (as
+    test_thermal), in models made optically thick (densities times f), the
+    walk triggered after 10 events in a cell; Cartesian and spherical,
+    regular and oct-trees, two species, Henyey-Greenstein scattering."""
+    keys = {"nphot": nphot, "scattering_mode_max": 1, **keys}
+    keys |= {"modified_random_walk": 1, "mrw_count_trigger": 10}
+    if model in OCTREES or model in SPHER:
+        d = mc_grid(tmp_path / model, model, "run_simple_2_scatiso", **keys)
+    else:
+        d = prepare(model, tmp_path / model, **keys)
+    thicken(d, f)
+    out = xcheck(
+        radmc3d,
+        d,
+        "thermal",
+        "energy, spectrum, temperature mismatches:            0           0"
+        "           0",
+    )
+    assert "stops:                     0" in out, out
+    assert re.search(r"used the random walk: +[1-9]", out), out

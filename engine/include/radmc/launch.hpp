@@ -84,6 +84,32 @@ RADMC_HD double atomic_read(const double *p) {
 #endif
 }
 
+RADMC_HD void atomic_write(double *p, double v) {
+#ifdef __CUDA_ARCH__
+    *static_cast<volatile double *>(p) = v;
+#else
+#pragma omp atomic write
+    *p = v;
+#endif
+}
+
+// *p = v if *p == old; false if not
+RADMC_HD bool atomic_cas(double *p, double old, double v) {
+#ifdef __CUDA_ARCH__
+    const auto o = static_cast<unsigned long long>(__double_as_longlong(old));
+    return atomicCAS(reinterpret_cast<unsigned long long *>(p),
+               o,
+               static_cast<unsigned long long>(__double_as_longlong(v))) == o;
+#else
+    return __atomic_compare_exchange(p,
+        &old,
+        &v,
+        false,
+        __ATOMIC_SEQ_CST,
+        __ATOMIC_SEQ_CST);
+#endif
+}
+
 // *p += v, returning the old *p
 RADMC_HD std::uint64_t atomic_fetch_add(std::uint64_t *p, std::uint64_t v) {
 #ifdef __CUDA_ARCH__

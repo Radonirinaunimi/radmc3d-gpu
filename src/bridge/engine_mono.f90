@@ -69,8 +69,8 @@ function engine_mcmono(params,resetseed) result(done)
   done = .false.
   if(compute_backend.eq.0) return
   why = ''
-  if((igrid_type.ge.100).or.(igrid_coord.ne.0).or.amr_tree_present) &
-       why = 'only regular Cartesian grids yet'
+  if((igrid_type.ge.100).or.((igrid_coord.ge.10).and.(igrid_coord.lt.100)) &
+       .or.(igrid_coord.ge.200)) why = 'only Cartesian and spherical grids yet'
   if(scattering_mode.gt.1) why = 'only isotropic scattering yet'
   if((nillum.gt.0).or.(incl_extlum.ne.0).or.(incl_stellarsrc.ne.0).or. &
        (incl_heatsource.ne.0).or.(incl_thermbc.ne.0).or.(incl_quantum.ne.0)) &
@@ -103,6 +103,7 @@ function engine_mcmono(params,resetseed) result(done)
   call engine_export_field(field_volume)
   call engine_export_scat()
   if(amrray_spheres_nr.gt.0) call engine_export_spheres()
+  if(igrid_coord.ge.100) call engine_export_rays()
   do inu=1,mc_nrfreq
      write(stdo,*) 'Wavelength nr ',inu,' corresponding to lambda=',  &
           1d4*cc/mc_frequencies(inu),' micron'
@@ -169,8 +170,8 @@ function engine_mctherm(params,resetseed) result(done)
   done = .false.
   if(compute_backend.eq.0) return
   why = ''
-  if((igrid_type.ge.100).or.(igrid_coord.ne.0).or.amr_tree_present) &
-       why = 'only regular Cartesian grids yet'
+  if((igrid_type.ge.100).or.((igrid_coord.ge.10).and.(igrid_coord.lt.100)) &
+       .or.(igrid_coord.ge.200)) why = 'only Cartesian and spherical grids yet'
   if(scattering_mode.gt.1) why = 'only isotropic scattering yet'
   if((nstars.eq.0).or.(nillum.gt.0).or.(incl_extlum.ne.0).or. &
        (incl_stellarsrc.ne.0).or.(incl_heatsource.ne.0).or. &
@@ -222,6 +223,7 @@ function engine_mctherm(params,resetseed) result(done)
   call engine_export_emission()
   call engine_export_sources()
   if(amrray_spheres_nr.gt.0) call engine_export_spheres()
+  if(igrid_coord.ge.100) call engine_export_rays()
   ierr = radmc_engine_run_thermal(params%nphot_therm,star_lum,starlumtot, &
        merge(1,0,mc_weighted_photons),igrid_mirror,params%iranfreqmode, &
        merge(1,0,params%itempdecoup.eq.0),abs(iseed),mc_cumulener, &

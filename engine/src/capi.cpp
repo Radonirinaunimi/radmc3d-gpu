@@ -252,6 +252,24 @@ radmc::Mono on_device(radmc::Mono m, radmc::Model &md, DeviceCopies &dc) {
     dc.copy(m.stars.cell);
     dc.copy(m.spheres.idx);
     dc.copy(m.cellindex);
+    if (m.has_tree) {
+        const std::size_t nn = md.child0.size(), nc = md.node.size();
+        auto             &t = m.tree;
+        t.base              = m.grid;
+        t.child0 = dc.copy(t.child0, nn), t.cell = dc.copy(t.cell, nn);
+        t.level = dc.copy(t.level, nn), t.ixyzf = dc.copy(t.ixyzf, 3 * nn);
+        t.nbr = dc.copy(t.nbr, 6 * nn), t.node = dc.copy(t.node, nc);
+    }
+    for (auto *t : {&m.faces.sintsq1,
+             &m.faces.sintsq2,
+             &m.faces.costsq1,
+             &m.faces.costsq2,
+             &m.faces.sinp1,
+             &m.faces.sinp2,
+             &m.faces.cosp1,
+             &m.faces.cosp2,
+             &m.faces.edges})
+        dc.copy(*t);
     m.rho = md.field[RADMC_FIELD_RHO_DUST].device();
     m.vol = md.field[RADMC_FIELD_VOLUME].device();
     return m;
@@ -305,6 +323,8 @@ extern "C" int radmc_engine_run_mono(int inu,
                 const double w = m.grid.xi[d][m.grid.n[d]] - m.grid.xi[d][0];
                 l2             = l2 + w * w;
             }
+            if (m.grid.coord >= 100) // the diameter of the outer sphere
+                l2 = 4 * m.grid.xi[0][m.grid.n[0]] * m.grid.xi[0][m.grid.n[0]];
             t.unit = e * std::sqrt(l2) * 0x1p-38;
         }
         const radmc::PhiloxIds rng{std::uint32_t(seed),

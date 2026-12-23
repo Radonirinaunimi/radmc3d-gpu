@@ -3,7 +3,7 @@
 // of montecarlo_module, with the same arithmetic and order of random
 // numbers. Sources: stars; isotropic scattering; temperatures from the
 // cell's absorbed energy at each event (ifast = 0), per species
-// (itempdecoup = 1) or common (coupled); regular Cartesian grids.
+// (itempdecoup = 1) or common (coupled); the grids of mono.hpp.
 #pragma once
 
 #include <radmc/emission.hpp>
@@ -94,7 +94,7 @@ RADMC_HD bool thermal_event(const Thermal &t, Rng &rng, ThermalPhoton &p) {
     const double  prev[3]  = {p.r.pos[0], p.r.pos[1], p.r.pos[2]};
     const double  prevdirz = p.r.dir[2];
     const int     c = p.r.cell, ns = m.nspec();
-    const RayStep s = next_crossing_cart(m.grid, p.r, 1e99, m.spheres);
+    const RayStep s = next_crossing(m, p.r);
     if (s.nudges > max_corner_nudges) return true; // stuck in a corner
     const bool   destroyed = s.sphere < 0;         // hit a star
     const double dx = p.r.pos[0] - prev[0], dy = p.r.pos[1] - prev[1],
@@ -138,7 +138,7 @@ RADMC_HD bool thermal_event(const Thermal &t, Rng &rng, ThermalPhoton &p) {
     if (c >= 0) deposit(absorb * dtau * p.energy / aat);
     p.tau = p.tau + dtau;
     if (destroyed) return true;
-    if (p.r.cell < 0) {
+    if (c < 0 && p.r.cell < 0) { // out for good, see mono_event
         atomic_add(&t.spec[p.inu], std::uint64_t(1));
         return true;
     }

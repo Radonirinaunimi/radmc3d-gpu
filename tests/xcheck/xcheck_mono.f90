@@ -112,6 +112,7 @@ program xcheck_mono
   call engine_export_field(field_volume)
   call engine_export_scat()
   if(amrray_spheres_nr.gt.0) call engine_export_spheres()
+  if(igrid_coord.ge.100) call engine_export_rays()
   nstop = 0
   do inu=1,mc_nrfreq
      call montecarlo_compute_freqdep_luminosities(rt_mcparams, &

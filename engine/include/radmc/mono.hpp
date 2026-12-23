@@ -2,7 +2,7 @@
 // scattering (meanint), walk_full_path_scat and walk_cells_scat of
 // montecarlo_module, with the same arithmetic and order of random numbers.
 // Sources: stars and the dust's thermal emission; isotropic scattering;
-// regular Cartesian grids.
+// Cartesian and spherical grids, regular or oct-tree.
 #pragma once
 
 #include <cmath>
@@ -30,8 +30,27 @@ struct Mono {
     double            cumlum   = 0;        // mc_cumlum1..5 (all equal)
     double            rellimit = 0;        // exp(-mc_scat_maxtauabs)
     bool              weighted = true, mirror = false;
+    Octree            tree{}; // if has_tree (tree.base == grid)
+    bool              has_tree = false;
+    SpherFaces        faces{}; // spherical grids
     RADMC_HD int      nspec() const { return rho.ncomp; }
 };
+
+// The photon's next cell crossing, on m's kind of grid
+RADMC_HD RayStep next_crossing(const Mono &m, RayState &r) {
+    if (m.grid.coord >= 100)
+        return m.has_tree
+                   ? next_crossing_spher(m.tree, m.faces, r, 1e99, m.spheres)
+                   : next_crossing_spher(m.grid, m.faces, r, 1e99, m.spheres);
+    return m.has_tree ? next_crossing_cart(m.tree, r, 1e99, m.spheres)
+                      : next_crossing_cart(m.grid, r, 1e99, m.spheres);
+}
+
+// Bounds of cell c, in grid coordinates
+RADMC_HD void cell_bounds(const Mono &m, int c, double lo[3], double hi[3]) {
+    if (m.has_tree) m.tree.bounds(m.tree.node[c], lo, hi);
+    else RegularNodes{m.grid}.bounds(c, lo, hi);
+}
 
 // The driver's photon energies and source shares at one frequency, from
 // the luminosities (star_lum, starlumtot, mc_thermemistot) of
@@ -104,7 +123,7 @@ RADMC_HD bool mono_emit(const Mono &m, Rng &rng, MonoPhoton &p) {
         const int icell = hunt(m.thermcum.a, int(m.thermcum.n0), rng.uniform());
         const int c     = m.cellindex(icell - 1) - 1;
         double    lo[3], hi[3];
-        RegularNodes{m.grid}.bounds(c, lo, hi);
+        cell_bounds(m, c, lo, hi);
         random_pos_in_cell(rng, m.grid.coord, lo, hi, p.r.pos);
         random_dir(rng, p.r.dir);
         p.r.cell = c;
@@ -126,10 +145,12 @@ mono_event(const Mono &m, Rng &rng, MonoPhoton &p, const Tally &t) {
     const double  prev[3]  = {p.r.pos[0], p.r.pos[1], p.r.pos[2]};
     const double  prevdirz = p.r.dir[2];
     const int     c        = p.r.cell;
-    const RayStep s        = next_crossing_cart(m.grid, p.r, 1e99, m.spheres);
+    const RayStep s        = next_crossing(m, p.r);
     if (s.nudges > max_corner_nudges) return true; // stuck in a corner
     const bool   destroyed = s.sphere < 0;         // hit a star
-    bool         arrived   = destroyed || p.r.cell < 0;
+    // Out of the grid for good: outside before and after the step (a ray
+    // leaving a spherical grid inwards crosses its hole and comes back)
+    bool         arrived   = destroyed || (c < 0 && p.r.cell < 0);
     const double dx = p.r.pos[0] - prev[0], dy = p.r.pos[1] - prev[1],
                  dz = p.r.pos[2] - prev[2];
     const double ds = std::sqrt(dx * dx + dy * dy + dz * dz);

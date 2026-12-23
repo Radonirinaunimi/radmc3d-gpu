@@ -1,5 +1,6 @@
 import math
 import random
+import shutil
 
 import pytest
 from conftest import prepare, run
@@ -109,6 +110,28 @@ def write_octree(d, coord, xi, layers=None, levels=3, p=0.4, seed=1):
     lines += layers or flags
     d.mkdir()
     (d / "amr_grid.inp").write_text("\n".join(map(str, lines)) + "\n")
+    return d
+
+
+def mc_octree(d, name, model, **keys):
+    """model's stars and dust on oct-tree name of OCTREES, its lengths in
+    AU (so that the temperatures fit the tables), one density per leaf."""
+    coord, xi = OCTREES[name]
+    au = 1.496e13
+    xi = [
+        [v * au for v in x] if coord < 100 or k == 0 else x
+        for k, x in enumerate(xi)
+    ]
+    write_octree(d, coord, xi)
+    src = prepare(model, d.parent / f"{d.name}_model", **keys)
+    for f in src.iterdir():
+        if f.is_file() and f.name not in ("amr_grid.inp", "dust_density.inp"):
+            shutil.copy(f, d / f.name)
+    n = int((d / "amr_grid.inp").read_text().split("\n")[6].split()[1])
+    rho = [1e-16 * (1 + i * 7919 % n / n) for i in range(n)]
+    (d / "dust_density.inp").write_text(
+        "\n".join(map(str, [1, n, 1, *rho])) + "\n"
+    )
     return d
 
 
@@ -457,6 +480,11 @@ def test_emit(model, nstars, radmc3d, tmp_path):
             None,
             {"mc_max_nr_scat_events": 2, "mc_scat_maxtauabs": 3},
         ),
+        ("run_spher1d_1", None, {}),
+        ("run_spher2d_1", None, {}),
+        ("run_spher2d_1_nomirror", None, {}),
+        ("cart3d", None, {}),
+        ("spher3dm", None, {}),
     ],
 )
 def test_mono(model, nstars, keys, radmc3d, tmp_path):
@@ -467,7 +495,15 @@ def test_mono(model, nstars, keys, radmc3d, tmp_path):
     limits."""
     from test_mono import mono_inputs
 
-    d = prepare(model, tmp_path / model, scattering_mode_max=1)
+    if model in OCTREES:
+        d = mc_octree(
+            tmp_path / model,
+            model,
+            "run_simple_2_scatiso",
+            scattering_mode_max=1,
+        )
+    else:
+        d = prepare(model, tmp_path / model, scattering_mode_max=1)
     if nstars == 0:
         (d / "stars.inp").unlink()
     elif nstars:
@@ -488,6 +524,13 @@ def test_mono(model, nstars, keys, radmc3d, tmp_path):
         ("run_simple_2_scatiso", None, {"mc_weighted_photons": 0}),
         ("run_simple_2_scatiso", 3, {}),
         ("run_simple_2_scatiso", 2, {"mc_weighted_photons": 0}),
+        ("run_spher1d_1", None, {}),
+        ("run_spher2d_1", None, {}),
+        ("run_spher2d_1_nomirror", 2, {}),
+        ("run_ppdisk_simple_1", None, {}),
+        ("cart3d", None, {}),
+        ("spher2d", None, {}),
+        ("spher3dm", None, {}),
     ],
 )
 def test_thermal(model, nstars, keys, radmc3d, tmp_path):
@@ -495,10 +538,14 @@ def test_thermal(model, nstars, keys, radmc3d, tmp_path):
     bitwise, on Fortran's random numbers: absorbed energies, escaped
     photons per frequency and dust temperatures; nstars stars, isotropic
     scattering, weighted photons on and off, both iranfreqmodes, two
-    species with their own (itempdecoup = 1) or a common temperature."""
-    d = prepare(
-        model, tmp_path / model, nphot=20_000, scattering_mode_max=1, **keys
-    )
+    species with their own (itempdecoup = 1) or a common temperature;
+    Cartesian and spherical grids (with and without a mirror), regular and
+    oct-trees (OCTREES, in AU)."""
+    keys = {"nphot": 20_000, "scattering_mode_max": 1, **keys}
+    if model in OCTREES:
+        d = mc_octree(tmp_path / model, model, "run_simple_2_scatiso", **keys)
+    else:
+        d = prepare(model, tmp_path / model, **keys)
     if nstars:
         write_stars(d, nstars)
     out = xcheck(

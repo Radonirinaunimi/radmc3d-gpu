@@ -129,6 +129,7 @@ program xcheck_thermal
   call engine_export_emission()
   call engine_export_sources()
   if(amrray_spheres_nr.gt.0) call engine_export_spheres()
+  if(igrid_coord.ge.100) call engine_export_rays()
   nstop = xcheck_thermal_run(rt_mcparams%nphot_therm,star_lum,starlumtot, &
        iwgt,igrid_mirror,rt_mcparams%iranfreqmode, &
        merge(1,0,rt_mcparams%itempdecoup.eq.0),mc_cumulener, &
@@ -146,5 +147,11 @@ program xcheck_thermal
   write(stdo,*) 'mean T fortran: ',sum(ft)/size(ft),' engine: ', &
        sum(dusttemp(:,1:nrcells))/size(ft)
   write(stdo,*) 'energy, spectrum, temperature mismatches: ',nbad
+  if(nbad(1).gt.0) then
+     write(stdo,*) 'first cells, fortran / engine:'
+     do ierr=1,min(8,nrcells)
+        write(stdo,*) ierr,fe(1,ierr),mc_cumulener(1,ierr),mc_cumulener(1,ierr)/(fe(1,ierr)+1d-300)
+     enddo
+  endif
   if(sum(nbad).gt.0) stop 1
 end program xcheck_thermal

@@ -10,13 +10,15 @@ pytestmark = [pytest.mark.fortran, pytest.mark.stats]
 
 # Calibrated with 4 engine seeds, compare.py's limits: run_simple_1 chi2
 # <= 1.0, |bias| <= 0.04, temperatures * 1.03: bias >= 1.1; coupled
-# run_simple_1_twodustspec chi2 <= 1.03, |bias| <= 0.02, * 1.03: >= 1.3
+# run_simple_1_twodustspec chi2 <= 1.03, |bias| <= 0.02, * 1.03: >= 1.3;
+# run_ppdisk_simple_1 (spherical) chi2 <= 1.14, |bias| <= 0.16, >= 4.4
 K, NPHOT = 8, 100_000
 
 
 MODELS = [
     ("run_simple_1", {}),
     ("run_simple_1_twodustspec", {"itempdecoup": 0}),
+    ("run_ppdisk_simple_1", {}),
 ]
 
 

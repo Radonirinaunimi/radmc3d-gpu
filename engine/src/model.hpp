@@ -91,6 +91,8 @@ struct Model {
             itable[RADMC_ITABLE_CELLINDEX].view(),
             {}};
         m.inu = inu, m.weighted = weighted, m.mirror = mirror;
+        m.tree = tree, m.has_tree = has_tree;
+        if (grid.coord >= 100) m.faces = spher_faces();
         lumcum = Buffer<double>(m.stars.n() + 1);
         estar  = Buffer<double>(m.stars.n() + 1);
         mono_setup(m, lum, starlum, therm, nphot, lumcum.data(), estar.data());

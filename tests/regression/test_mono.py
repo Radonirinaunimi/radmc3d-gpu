@@ -3,11 +3,12 @@
 other seeds."""
 
 import os
+import shutil
 
 import numpy as np
 import pytest
 from compare import agree, read_mean_intensity
-from conftest import prepare, run
+from conftest import ROOT, prepare, run
 
 pytestmark = [pytest.mark.fortran, pytest.mark.stats, pytest.mark.scattering]
 
@@ -84,10 +85,11 @@ def test_mcmono_engine_agrees_with_fortran(backend, mode, radmc3d, tmp_path):
 
 def image(radmc3d, d, backend, seed, mode):
     """A 32^2 image at 0.5 micron with the scattering source of one run in
-    d/<backend><seed>, summed over blocks of 4^2 pixels."""
+    d/<backend><seed>, summed over blocks of 4^2 pixels; scattering_mode
+    mode (4, 5: run_simple_2_scatmat, all Stokes components)."""
     d = d / f"img{backend}{-seed}_{mode}"
     prepare(
-        "run_simple_2_scatiso",
+        "run_simple_2_scatmat" if mode >= 4 else "run_simple_2_scatiso",
         d,
         iseed=seed,
         compute_backend=backend,
@@ -96,22 +98,26 @@ def image(radmc3d, d, backend, seed, mode):
     )
     mono_inputs(d)
     a = "image lambda 0.5 incl 50 phi 30 npix 32 setthreads 4".split()
+    a += ["stokes"] if mode >= 4 else []
     r = run([radmc3d, *a], d)
     if "built without CUDA" in r.stdout or "no CUDA-capable" in r.stdout:
         pytest.skip("radmc3d without CUDA or no GPU")
     assert r.returncode == 0, r.stdout[-3000:]
     assert backend == "fortran" or "runs in Fortran" not in r.stdout
     v = np.array((d / "image.out").read_text().split()[7:], float)
-    return v.reshape(8, 4, 8, 4).sum((1, 3)).ravel()
+    v = v.reshape(8, 4, 8, 4, -1).sum((1, 3))
+    return np.moveaxis(v, -1, 0).ravel()
 
 
-@pytest.mark.parametrize("mode", [1, 2])
+@pytest.mark.parametrize("mode", [1, 2, 4, 5])
 @pytest.mark.parametrize("backend", ["cpu", "cuda"])
 def test_image_engine_agrees_with_fortran(backend, mode, radmc3d, tmp_path):
-    """The Fortran camera on the engine's scattering source. Calibrated
-    (8 seeds): same code chi2 <= 1.23, |bias| <= 0.57 (the blocks share
-    the scattering source, so the bias scatters widely); image * 1.03:
-    bias 0.67-1.45. So the standard limits: wiring errors, not 3%."""
+    """The Fortran camera on the engine's scattering source (modes 4, 5:
+    I, Q, U, V). Calibrated (8 seeds): same code chi2 <= 1.23, |bias| <=
+    0.57 (the blocks share the scattering source, so the bias scatters
+    widely); image * 1.03: bias 0.67-1.45; modes 4, 5: chi2 <= 1.54, |bias|
+    <= 0.18, * 1.03: bias 0.17-0.44. So the standard limits: wiring errors,
+    not 3%."""
     x = image(radmc3d, tmp_path, backend, -7, mode)
     runs = [
         image(radmc3d, tmp_path, "fortran", -1000 * (s + 1), mode)
@@ -121,24 +127,28 @@ def test_image_engine_agrees_with_fortran(backend, mode, radmc3d, tmp_path):
     assert ok, (chi2, bias)
 
 
-def test_polarized_scattering_source_falls_back(radmc3d, tmp_path):
-    """scattering_mode 4 (polarized scattering source): the camera's
-    Monte Carlo runs in Fortran, with the same image."""
+def test_2d_axisymmetric_scattering_falls_back(radmc3d, tmp_path):
+    """Polarized scattering in a 2-D axisymmetric model (dust_2daniso):
+    the camera's Monte Carlo runs in Fortran, with the same image."""
     out = []
     for backend in ["fortran", "cpu"]:
         d = tmp_path / backend
         prepare(
-            "run_simple_2_scatmat",
+            "run_spher2d_1_nomirror",
             d,
             compute_backend=backend,
-            scattering_mode_max=4,
-            nphot_scat=10_000,
+            scattering_mode_max=5,
+            nphot_scat=2000,
+            dust_2daniso_nphi=12,
         )
+        src = ROOT / "examples" / "run_simple_2_scatmat"
+        shutil.copy(src / "dustkapscatmat_silicate.inp", d)
+        (d / "dustopac.inp").write_text("2\n1\n===\n10\n0\nsilicate\n---\n")
         mono_inputs(d)
         a = "image lambda 0.5 incl 50 npix 16 setthreads 1".split()
         r = run([radmc3d, *a], d, check=True)
         out.append((d / "image.out").read_bytes())
-    assert "no polarized scattering source yet" in r.stdout, r.stdout
+    assert "no 2-D axisymmetric anisotropic scattering" in r.stdout, r.stdout
     assert out[0] == out[1]
 
 

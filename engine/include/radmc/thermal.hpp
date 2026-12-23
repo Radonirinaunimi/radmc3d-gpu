@@ -26,6 +26,7 @@ struct ThermalPhoton {
     RayState r;
     double   energy, taupath, tau;
     int      inu;
+    Stokes   st; // scattering_mode 5 (E = energy)
 };
 
 // The photon's next path, in optical depth (the start of
@@ -45,6 +46,7 @@ RADMC_HD bool thermal_emit(const Thermal &t, Rng &rng, ThermalPhoton &p) {
     p.r.cell = l.cell;
     p.energy = m.weighted ? m.estar(l.star) : m.eall;
     p.inu    = star_freq(rng, m.stars, l.star);
+    if (m.scatmode >= 5 && !unpolarized(p.st, p.r.dir)) return !fail(m);
     new_path(rng, p);
     return true;
 }
@@ -126,9 +128,11 @@ RADMC_HD bool thermal_event(const Thermal &t, Rng &rng, ThermalPhoton &p) {
         if (rng.uniform() >= albedo) {
             if (!absorption_event(t, rng, p)) return fail(m);
             random_dir(rng, p.r.dir);
+            if (m.scatmode >= 5 && !unpolarized(p.st, p.r.dir)) return fail(m);
         } else {
             const int sp = scat_species(m, rng, as);
-            if (sp < 0 || !scat_dir(m, rng, p.inu, sp, p.r.dir)) return fail(m);
+            if (sp < 0 || !scat_dir(m, rng, p.inu, sp, p.r.dir, p.energy, p.st))
+                return fail(m);
         }
         new_path(rng, p);
         return false;

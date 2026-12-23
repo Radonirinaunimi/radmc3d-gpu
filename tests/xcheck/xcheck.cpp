@@ -287,10 +287,12 @@ extern "C" long long xcheck_mono_run(int inu,
     int                                  scatmode,
     int                                  weighted,
     int                                  mirror,
+    int                                  aligned,
     const double                        *obs,
     long long                           *nevents,
     double                              *meanint,
     long long                            ld,
+    long long                            ldq,
     double (*ran2)(),
     void (*reseed)()) {
     const radmc::Model   &md = model();
@@ -309,10 +311,13 @@ extern "C" long long xcheck_mono_run(int inu,
     m.scatmode              = scatmode;
     std::uint64_t nfail[2]  = {0, 0}; // failures, events
     m.fail = nfail, m.events = nfail + 1, m.scatsrc = obs != nullptr;
-    if (obs) m.obs[0] = obs[0], m.obs[1] = obs[1], m.obs[2] = obs[2];
-    const std::size_t     n = md.field[RADMC_FIELD_VOLUME].ncells();
-    radmc::Buffer<double> j(n);
-    for (std::size_t c = 0; c < n; ++c) j.data()[c] = 0;
+    for (int e = 0; obs && e < 3; ++e)
+        m.obs[e] = obs[e], m.sobs[e] = obs[3 + e];
+    if (aligned) md.align(m);
+    const std::size_t     n  = md.field[RADMC_FIELD_VOLUME].ncells();
+    const int             nq = m.scatsrc && scatmode >= 4 ? 4 : 1;
+    radmc::Buffer<double> j(n * nq);
+    for (std::size_t c = 0; c < n * nq; ++c) j.data()[c] = 0;
     auto rng = [ran2, reseed](std::uint64_t id) {
         if (id == 0) reseed();
         return FortranRng{ran2};
@@ -321,10 +326,12 @@ extern "C" long long xcheck_mono_run(int inu,
         m,
         nphot,
         rng,
-        radmc::Tally{j.data()},
+        radmc::Tally{j.data(), nullptr, 0, n},
         1,
         1 << 30);
-    for (std::size_t c = 0; c < n; ++c) meanint[inu + ld * c] += j.data()[c];
+    for (std::size_t c = 0; c < n; ++c)
+        for (int k = 0; k < nq; ++k)
+            meanint[inu + ld * c + ldq * k] += j.data()[c + n * k];
     *nevents = (long long)nfail[1];
     return ns + (long long)nfail[0];
 }

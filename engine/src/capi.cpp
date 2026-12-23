@@ -238,10 +238,16 @@ radmc::Mono on_device(radmc::Mono m, radmc::Model &md, DeviceCopies &dc) {
     for (int d = 0; d < 3; ++d)
         m.grid.xi[d] = dc.copy(m.grid.xi[d], m.grid.n[d] + 1);
     for (auto *t : {&m.kappa_g,
-             &m.scat.mui,
-             &m.scat.zmatrix,
-             &m.scat.zcumul,
-             &m.scat.kappa_s,
+             &m.pol.t.mui,
+             &m.pol.t.zmatrix,
+             &m.pol.t.zcumul,
+             &m.pol.t.kappa_s,
+             &m.pol.thetai,
+             &m.pol.phi,
+             &m.align.mu,
+             &m.align.orth,
+             &m.align.para,
+             &m.align.opcumul,
              &m.stars.pos,
              &m.stars.r,
              &m.stars.fraclum,
@@ -277,6 +283,10 @@ radmc::Mono on_device(radmc::Mono m, radmc::Model &md, DeviceCopies &dc) {
         dc.copy(*t);
     m.rho = md.field[RADMC_FIELD_RHO_DUST].device();
     m.vol = md.field[RADMC_FIELD_VOLUME].device();
+    if (m.aligned) {
+        m.aligndir = md.field[RADMC_FIELD_GRAINALIGN_DIR].device();
+        m.aligneff = md.field[RADMC_FIELD_GRAINALIGN_EFF].device();
+    }
     return m;
 }
 #endif
@@ -295,10 +305,12 @@ extern "C" int radmc_engine_run_mono(int inu,
     int                                  mirror,
     int                                  seed,
     int                                  fixed,
+    int                                  aligned,
     const double                        *obs,
     long long                           *nevents,
     double                              *meanint,
     long long                            ld,
+    long long                            ldq,
     long long                           *nstop,
     char                                *msg,
     int                                  len) {
@@ -319,13 +331,16 @@ extern "C" int radmc_engine_run_mono(int inu,
         m.scatmode              = scatmode;
         std::uint64_t nfail[2]  = {0, 0}; // failures, events
         m.fail = nfail, m.events = nfail + 1, m.scatsrc = obs != nullptr;
-        if (obs) m.obs[0] = obs[0], m.obs[1] = obs[1], m.obs[2] = obs[2];
-        const std::size_t            n = md.field[RADMC_FIELD_VOLUME].ncells();
-        radmc::Buffer<double>        j(n);
+        for (int e = 0; obs && e < 3; ++e)
+            m.obs[e] = obs[e], m.sobs[e] = obs[3 + e];
+        if (aligned) md.align(m);
+        const std::size_t n = md.field[RADMC_FIELD_VOLUME].ncells();
+        const int nq = m.scatsrc && scatmode >= 4 ? 4 : 1; // Stokes components
+        radmc::Buffer<double>        j(n * nq);
         radmc::Buffer<std::uint64_t> q(fixed ? n : 0);
-        std::memset(j.data(), 0, n * sizeof(double));
+        std::memset(j.data(), 0, n * nq * sizeof(double));
         if (fixed) std::memset(q.data(), 0, n * sizeof(std::uint64_t));
-        radmc::Tally t{j.data(), q.data(), 0};
+        radmc::Tally t{j.data(), q.data(), 0, n};
         if (fixed) {
             // Unit: the largest photon energy over the grid's diagonal,
             // times 2^-38 (a segment is shorter than the diagonal)
@@ -348,10 +363,10 @@ extern "C" int radmc_engine_run_mono(int inu,
             radmc::Buffer<std::uint64_t, radmc::Space::Device> df(2);
             RADMC_CUDA_CHECK(cudaMemset(df.data(), 0, sizeof(nfail)));
             dm.fail = df.data(), dm.events = df.data() + 1;
-            radmc::Buffer<double, radmc::Space::Device>        dj(n);
+            radmc::Buffer<double, radmc::Space::Device>        dj(n * nq);
             radmc::Buffer<std::uint64_t, radmc::Space::Device> dq(
                 fixed ? n : 0);
-            RADMC_CUDA_CHECK(cudaMemset(dj.data(), 0, n * sizeof(double)));
+            RADMC_CUDA_CHECK(cudaMemset(dj.data(), 0, n * nq * sizeof(double)));
             if (fixed)
                 RADMC_CUDA_CHECK(
                     cudaMemset(dq.data(), 0, n * sizeof(std::uint64_t)));
@@ -360,7 +375,7 @@ extern "C" int radmc_engine_run_mono(int inu,
                     dm,
                     nphot,
                     rng,
-                    radmc::Tally{dj.data(), dq.data(), t.unit},
+                    radmc::Tally{dj.data(), dq.data(), t.unit, n},
                     1 << 18,
                     256);
             radmc::deep_copy(j, dj);
@@ -375,8 +390,8 @@ extern "C" int radmc_engine_run_mono(int inu,
                 radmc::PhotonRng>(radmc::Host{}, m, nphot, rng, t, 4096, 64);
         *nevents = (long long)nfail[1];
         if (nfail[0])
-            throw std::runtime_error("a scattering species or direction out "
-                                     "of range (where Fortran stops)");
+            throw std::runtime_error("a photon where Fortran stops (scattering "
+                                     "species, direction or polarization)");
         const radmc::CellView<double> vol = md.field[RADMC_FIELD_VOLUME].host();
         for (std::size_t c = 0; c < n; ++c) {
             if (fixed && q.data()[c] >> 62)
@@ -385,6 +400,8 @@ extern "C" int radmc_engine_run_mono(int inu,
             meanint[inu + ld * c] +=
                 fixed ? q.data()[c] * t.unit / (vol(c) * 12.566371)
                       : j.data()[c];
+            for (int k = 1; k < nq; ++k)
+                meanint[inu + ld * c + ldq * k] += j.data()[c + n * k];
         }
         return 0;
     } catch (const std::exception &e) {
@@ -471,8 +488,8 @@ extern "C" int radmc_engine_run_thermal(long long nphot,
                     64);
         if (spec.data()[nf])
             throw std::runtime_error("Too high temperature discovered, or a "
-                                     "scattering species or direction out of "
-                                     "range (where Fortran stops)");
+                                     "photon where Fortran stops (scattering "
+                                     "species, direction or polarization)");
         for (std::size_t i = 0; i < n * ns; ++i) cumulener[i] += e.data()[i];
         for (std::size_t i = 0; i < nf; ++i) integerspec[i] += spec.data()[i];
         return 0;

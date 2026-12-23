@@ -92,7 +92,10 @@ struct Model {
             {}};
         m.inu = inu, m.weighted = weighted, m.mirror = mirror;
         m.tree = tree, m.has_tree = has_tree;
-        m.kappa_g = table[RADMC_TABLE_MC_KAPPA_G].view(), m.scat = scat();
+        m.kappa_g = table[RADMC_TABLE_MC_KAPPA_G].view();
+        m.pol     = {scat(),
+            table[RADMC_TABLE_SCAT_THETAI].view(),
+            table[RADMC_TABLE_POL_PHI].view()};
         if (grid.coord >= 100) m.faces = spher_faces();
         lumcum = Buffer<double>(m.stars.n() + 1);
         estar  = Buffer<double>(m.stars.n() + 1);
@@ -111,6 +114,17 @@ struct Model {
         return {
             mono(0, lum, starlum, 0, nphot, weighted, mirror, lumcum, estar),
             emission()};
+    }
+    // The thermal emission of aligned grains in m (alignment_mode > 0)
+    void align(Mono &m) const {
+        m.aligned  = true;
+        m.align    = {table[RADMC_TABLE_ALIGN_MU].view(),
+            table[RADMC_TABLE_ALIGN_ORTH].view(),
+            table[RADMC_TABLE_ALIGN_PARA].view(),
+            table[RADMC_TABLE_ALIGN_OPCUMUL].view(),
+            int(m.kappa_a.n0)};
+        m.aligndir = field[RADMC_FIELD_GRAINALIGN_DIR].host();
+        m.aligneff = field[RADMC_FIELD_GRAINALIGN_EFF].host();
     }
     ScatTable scat() const {
         return {table[RADMC_TABLE_SCAT_MUI].view(),

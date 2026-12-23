@@ -200,7 +200,8 @@ if(BUILD_TESTING)
   add_executable(unit_tests tests/unit/test_core.cpp tests/unit/test_philox.cpp
                             tests/unit/test_buffer.cpp tests/unit/test_launch.cpp
                             tests/unit/test_grid.cpp tests/unit/test_field.cpp
-                            tests/unit/test_sample.cpp)
+                            tests/unit/test_sample.cpp
+                            tests/unit/test_polarization.cpp)
   if(RADMC_CUDA)
     set_source_files_properties(tests/unit/test_launch.cpp PROPERTIES
                                 LANGUAGE CUDA)

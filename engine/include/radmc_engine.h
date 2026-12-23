@@ -139,7 +139,10 @@ enum {
     RADMC_TABLE_MC_KAPPA_A, /* kappa_a(nfreq, nspec) (montecarlo_module) */
     RADMC_TABLE_MC_THERMEMIS_CUM, /* mc_cumulthermemis(ncells + 1), at the
                                      frequency of the run */
-    RADMC_TABLE_MC_KAPPA_G, /* kappa_g(nfreq, nspec) (montecarlo_module) */
+    RADMC_TABLE_MC_KAPPA_G,  /* kappa_g(nfreq, nspec) (montecarlo_module) */
+    RADMC_TABLE_SCAT_THETAI, /* scat_thetai_grid(munr) */
+    RADMC_TABLE_POL_PHI,     /* pol_lin, pol_intcos2phi, pol_intsin2phi
+                                (pol_nphi + 1, 3) (polarization_module) */
     RADMC_NTABLES
 };
 enum {
@@ -157,7 +160,7 @@ int radmc_engine_set_itable(int id, const int *a, long long n0, long long n1);
 
 /* The thermal Monte Carlo (Bjorkman & Wood): nphot photons from the stars
    (luminosities lum(nstars), total starlum), iranfreqmode = interpolate,
-   coupled: itempdecoup = 0, scatmode: scattering_mode (1-4); adds the
+   coupled: itempdecoup = 0, scatmode: scattering_mode (1-5); adds the
    absorbed energies to
    cumulener[spec + nspec * cell] and the
    escaped photons to integerspec(nfreq). Needs the grid, the fields
@@ -184,11 +187,14 @@ int radmc_engine_run_thermal(long long nphot,
    and the dust's thermal emission (therm, cumulative
    RADMC_TABLE_MC_THERMEMIS_CUM); adds the mean intensity to
    meanint[inu + ld * cell]. maxscat: mc_max_nr_scat_events (< 0: no
-   limit), scatmode: scattering_mode (1-4). fixed: fixed-point tallies
-   (tally_mode = fixed), the same for any number of threads. obs: if not
-   null, adds instead the scattering source towards the direction obs
-   (mcscat_dirs(:, 1)) to meanint, as mcscat_scatsrc_iquv(inu, cell, 1, 1);
-   nevents gets the scattering events (ieventcounttot). Needs the grid, the
+   limit), scatmode: scattering_mode (1-5). fixed: fixed-point tallies
+   (tally_mode = fixed), the same for any number of threads. aligned:
+   alignment_mode > 0 (needs the ALIGN tables and GRAINALIGN fields). obs: if
+   not null, adds instead the scattering source towards the direction
+   obs[0..2] (mcscat_dirs(:, 1)) to meanint, as mcscat_scatsrc_iquv(inu,
+   cell, 1, 1); with scatmode 4, 5 also its Q (about obs[3..5],
+   mcscat_svec(:, 1)), U and V at meanint[... + ldq * k]. nevents gets the
+   scattering events (ieventcounttot). Needs the grid, the
    fields RHO_DUST and VOLUME, the sources, the spheres and the Monte Carlo
    opacities. Returns 0 on success; nstop gets the photons not launched (where
    Fortran stops). */
@@ -204,10 +210,12 @@ int radmc_engine_run_mono(int inu,
     int                       mirror,
     int                       seed,
     int                       fixed,
+    int                       aligned,
     const double             *obs,
     long long                *nevents,
     double                   *meanint,
     long long                 ld,
+    long long                 ldq,
     long long                *nstop,
     char                     *msg,
     int                       len);

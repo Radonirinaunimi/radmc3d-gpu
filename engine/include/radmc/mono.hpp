@@ -3,7 +3,8 @@
 // walk_full_path_scat and walk_cells_scat of montecarlo_module, with the
 // same arithmetic and order of random numbers.
 // Sources: stars and the dust's thermal emission; scattering isotropic,
-// Henyey-Greenstein or tabulated (scattering_mode 1-4, unpolarized);
+// Henyey-Greenstein, tabulated or polarized (scattering_mode 1-5; the
+// thermal emission of aligned grains);
 // Cartesian and spherical grids, regular or oct-tree.
 #pragma once
 
@@ -13,6 +14,7 @@
 #include <radmc/field.hpp>
 #include <radmc/launch.hpp>
 #include <radmc/philox.hpp>
+#include <radmc/polarization.hpp>
 #include <radmc/raytrace.hpp>
 #include <radmc/sample.hpp>
 
@@ -37,14 +39,18 @@ struct Mono {
     bool              weighted = true, mirror = false;
     Octree            tree{}; // if has_tree (tree.base == grid)
     bool              has_tree = false;
-    SpherFaces        faces{};           // spherical grids
-    int               scatmode = 1;      // scattering_mode, 1-4
-    TableView<double> kappa_g{};         // (mc_nrfreq, nspec), mode 2
-    ScatTable         scat{};            // modes 3, 4
-    std::uint64_t    *fail    = nullptr; // photons where Fortran stops
-    bool              scatsrc = false;   // tally the scattering source,
-    double            obs[3]{};          // towards obs (mcscat_dirs(:, 1))
-    std::uint64_t    *events = nullptr;  // scattering events (ieventcounttot)
+    SpherFaces        faces{};                // spherical grids
+    int               scatmode = 1;           // scattering_mode, 1-5
+    TableView<double> kappa_g{};              // (mc_nrfreq, nspec), mode 2
+    PolTable          pol{};                  // modes 3-5 (pol.t: 3, 4)
+    bool              aligned = false;        // alignment_mode > 0
+    AlignTable        align{};                // if aligned, and the fields
+    CellView<double>  aligndir{}, aligneff{}; // grainalign_dir, _eff
+    std::uint64_t    *fail    = nullptr;      // photons where Fortran stops
+    bool              scatsrc = false;        // tally the scattering source,
+    double            obs[3]{};         // towards obs (mcscat_dirs(:, 1)),
+    double            sobs[3]{};        // Q about sobs (mcscat_svec(:, 1))
+    std::uint64_t    *events = nullptr; // scattering events (ieventcounttot)
     RADMC_HD int      nspec() const { return rho.ncomp; }
 };
 
@@ -54,19 +60,13 @@ RADMC_HD bool fail(const Mono &m) {
     return true;
 }
 
-// The scattering species (0-based), by its share of the scattering
-// opacities as (alphacum of walk_cells_*); with isotropic scattering the
-// number Fortran draws anyway. -1 where Fortran stops.
+// A species (0-based) by its share of the opacities a (alphacum of
+// walk_cells_*); -1 where Fortran stops
 template <class Rng>
-RADMC_HD int scat_species(const Mono &m, Rng &rng, const double *as) {
-    const int ns = m.nspec();
-    if (m.scatmode <= 1) {
-        rng.uniform();
-        return 0;
-    }
+RADMC_HD int pick_species(Rng &rng, const double *a, int ns) {
     double cum[mc_max_species + 1];
     cum[0] = 0;
-    for (int k = 0; k < ns; ++k) cum[k + 1] = cum[k] + as[k];
+    for (int k = 0; k < ns; ++k) cum[k + 1] = cum[k] + a[k];
     if (cum[ns] <= 0) return -1;
     for (int k = 0; k < ns; ++k) cum[k] = cum[k] / cum[ns];
     cum[ns]     = 1;
@@ -74,17 +74,40 @@ RADMC_HD int scat_species(const Mono &m, Rng &rng, const double *as) {
     return j < 1 || j > ns ? -1 : j - 1;
 }
 
-// The direction after scattering by species s at frequency inu, as
-// walk_full_path_*; false where Fortran stops
+// The scattering species, by the scattering opacities as; with isotropic
+// scattering the number Fortran draws anyway
 template <class Rng>
-RADMC_HD bool scat_dir(const Mono &m, Rng &rng, int inu, int s, double dir[3]) {
+RADMC_HD int scat_species(const Mono &m, Rng &rng, const double *as) {
+    if (m.scatmode > 1) return pick_species(rng, as, m.nspec());
+    rng.uniform();
+    return 0;
+}
+
+// An unpolarized photon along dir (the photpkg of scattering_mode 5)
+RADMC_HD bool unpolarized(Stokes &st, const double dir[3]) {
+    st.q = 0, st.u = 0, st.v = 0;
+    return make_s_vector(dir, st.s);
+}
+
+// The direction after scattering by species s at frequency inu, as
+// walk_full_path_*, of a photon with energy e and (mode 5) Stokes state
+// st; false where Fortran stops
+template <class Rng>
+RADMC_HD bool scat_dir(const Mono &m,
+    Rng                           &rng,
+    int                            inu,
+    int                            s,
+    double                         dir[3],
+    double                         e,
+    Stokes                        &st) {
     if (m.scatmode <= 1) {
         random_dir(rng, dir);
         return true;
     }
+    if (m.scatmode >= 5) return pol_scatter(m.pol, rng, inu, s, e, st, dir);
     double d[3];
     if (m.scatmode == 2) hg_random_dir(rng, m.kappa_g(inu, s), d);
-    else if (!m.scat.random_dir(rng, inu, s, d)) return false;
+    else if (!m.pol.t.random_dir(rng, inu, s, d)) return false;
     rotate_vec(d, dir);
     for (int e = 0; e < 3; ++e) dir[e] = d[e];
     return true;
@@ -150,6 +173,7 @@ struct Tally {
     double        *f    = nullptr;
     std::uint64_t *q    = nullptr;
     double         unit = 0;
+    std::size_t    n    = 0; // cells: polarized sources f[c + n * stokes]
     RADMC_HD void  add(int c, double el, double vol, double w = 1) const {
         if (q) atomic_add(&q[c], std::uint64_t(el * w / unit + 0.5));
         else atomic_add(&f[c], el / (vol * 12.566371) * w);
@@ -161,6 +185,7 @@ struct MonoPhoton {
     double   ener, ener0, taupath, tau;
     double   mu; // cosine towards m.obs when the path began (scatsrc)
     int      nscat;
+    Stokes   st; // scattering_mode 5 (E = ener)
 };
 
 // The cosine towards the observer, at the start of walk_cells_scat
@@ -185,10 +210,32 @@ RADMC_HD bool mono_emit(const Mono &m, Rng &rng, MonoPhoton &p) {
         double    lo[3], hi[3];
         cell_bounds(m, c, lo, hi);
         random_pos_in_cell(rng, m.grid.coord, lo, hi, p.r.pos);
-        random_dir(rng, p.r.dir);
         p.r.cell = c;
         p.ener0  = m.weighted ? m.ether : m.eall;
+        if (m.aligned) { // montecarlo_aligned_randomphot
+            double a[mc_max_species];
+            for (int k = 0; k < m.nspec(); ++k)
+                a[k] = m.rho(c, k) * m.kappa_a(m.inu, k);
+            const int    sp   = pick_species(rng, a, m.nspec());
+            const double d[3] = {m.aligndir(c, 0),
+                m.aligndir(c, 1),
+                m.aligndir(c, 2)};
+            if (sp < 0 || !aligned_emission(m.align,
+                              rng,
+                              m.inu,
+                              sp,
+                              d,
+                              m.aligneff(c, 0),
+                              p.r.dir,
+                              p.st))
+                return !fail(m);
+            p.st.q = p.ener0 * p.st.q, p.st.u = p.ener0 * p.st.u;
+            p.st.v = p.ener0 * p.st.v;
+        } else random_dir(rng, p.r.dir);
     }
+    if (m.scatmode >= 5 && !(m.aligned && rn < m.cumlum) &&
+        !unpolarized(p.st, p.r.dir))
+        return !fail(m);
     p.ener    = p.ener0;
     p.nscat   = 0;
     p.mu      = obs_mu(m, p.r.dir);
@@ -223,31 +270,55 @@ mono_event(const Mono &m, Rng &rng, MonoPhoton &p, const Tally &t) {
             as     = as + asp[k];
         }
         dtau = as * ds;
-        if (m.scatsrc && m.scatmode >= 2) { // the phase function mix
+        if (m.scatsrc && (m.scatmode == 2 || m.scatmode == 3)) { // phase mix
             w = 0;
             for (int k = 0; k < m.nspec(); ++k) {
                 const double pf = m.scatmode == 2
                                       ? hg_phasefunc(m.kappa_g(m.inu, k), p.mu)
-                                      : m.scat.phasefunc(m.inu, k, p.mu);
+                                      : m.pol.t.phasefunc(m.inu, k, p.mu);
                 if (pf < 0) return fail(m);
                 w = w + pf * asp[k] / as;
             }
         }
     }
     // Absorbed continuously: the segment's mean energy is tallied, times
-    // its length (meanint) or scattering optical depth (scatsrc)
+    // its length (meanint) or scattering optical depth (scatsrc); polarized
+    // sources (modes 4, 5) per species and Stokes component
+    bool bad    = false;
     auto absorb = [&](double dtauscat, double dl) {
         const double dtauabs = dtauscat * aa / as, xp = std::exp(-dtauabs);
         const double xx =
             dtauabs > 1e-6 ? (1 - xp) / dtauabs : 1 - 0.5 * dtauabs;
         const double enerav = p.ener * xx;
-        t.add(c, (m.scatsrc ? dtauscat : dl) * enerav, m.vol(c), w);
+        if (m.scatsrc && m.scatmode >= 4) {
+            Stokes st = p.st; // mode 5: averaged over the segment
+            if (m.scatmode == 4) bad = !unpolarized(st, p.r.dir);
+            else st.q = st.q * xx, st.u = st.u * xx, st.v = st.v * xx;
+            for (int k = 0; k < m.nspec() && !bad; ++k) {
+                double src[4];
+                bad = !pol_scatsource(m.pol.t,
+                    m.inu,
+                    k,
+                    enerav,
+                    st,
+                    p.r.dir,
+                    m.obs,
+                    m.sobs,
+                    src);
+                for (int i = 0; i < 4 && !bad; ++i)
+                    atomic_add(&t.f[c + t.n * i],
+                        m.rho(c, k) * src[i] * dl / m.vol(c));
+            }
+        } else t.add(c, (m.scatsrc ? dtauscat : dl) * enerav, m.vol(c), w);
         p.ener = p.ener * xp;
+        if (m.scatmode >= 5)
+            p.st.q = p.st.q * xp, p.st.u = p.st.u * xp, p.st.v = p.st.v * xp;
     };
     if (p.tau + dtau >= p.taupath) {
         // Scattering in this cell
         const double dtauscat = p.taupath - p.tau;
         absorb(dtauscat, dtauscat / as);
+        if (bad) return fail(m);
         const double fr = (p.taupath - p.tau) / dtau;
         for (int e = 0; e < 3; ++e)
             p.r.pos[e] = prev[e] + fr * (p.r.pos[e] - prev[e]);
@@ -257,7 +328,7 @@ mono_event(const Mono &m, Rng &rng, MonoPhoton &p, const Tally &t) {
         if (sp < 0) return fail(m);
         if (p.ener <= m.rellimit * p.ener0 || destroyed) return true;
         if (++p.nscat == m.maxscat) return true;
-        if (!scat_dir(m, rng, m.inu, sp, p.r.dir)) return fail(m);
+        if (!scat_dir(m, rng, m.inu, sp, p.r.dir, p.ener, p.st)) return fail(m);
         p.mu      = obs_mu(m, p.r.dir);
         p.tau     = 0;
         p.taupath = -std::log(1 - rng.uniform());
@@ -265,6 +336,7 @@ mono_event(const Mono &m, Rng &rng, MonoPhoton &p, const Tally &t) {
     }
     if (c >= 0) {
         absorb(dtau, ds);
+        if (bad) return fail(m);
         if (p.ener <= m.rellimit * p.ener0) arrived = true;
     }
     p.tau = p.tau + dtau;

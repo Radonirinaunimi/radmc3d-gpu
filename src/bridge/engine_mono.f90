@@ -15,13 +15,14 @@ module engine_mono
   integer, parameter :: t_mc_thermemis_cum = 46   ! RADMC_TABLE_MC_*
   interface
      integer(c_int) function radmc_engine_run_mono(inu,nphot,lum,starlum, &
-          therm,maxtauabs,maxscat,scatmode,weighted,mirror,seed,fixed,obs, &
-          nevents,meanint,ld,nstop,msg,len) bind(c)
+          therm,maxtauabs,maxscat,scatmode,weighted,mirror,seed,fixed, &
+          aligned,obs,nevents,meanint,ld,ldq,nstop,msg,len) bind(c)
        import :: c_int, c_long_long, c_double, c_char, c_ptr
        integer(c_int), value :: inu, maxscat, scatmode, weighted, mirror
        integer(c_int), value :: seed, fixed
        integer(c_int), value :: len
-       integer(c_long_long), value :: nphot, ld
+       integer(c_long_long), value :: nphot, ld, ldq
+       integer(c_int), value :: aligned
        real(c_double), value :: starlum, therm, maxtauabs
        real(c_double) :: lum(*), meanint(*)
        type(c_ptr), value :: obs
@@ -83,6 +84,7 @@ function engine_mcrun(params,resetseed,scatsrc) result(done)
   use export_fields
   use export_sources
   use export_scat
+  use export_align
   use export_rays
   implicit none
   type(mc_params) :: params
@@ -90,7 +92,7 @@ function engine_mcrun(params,resetseed,scatsrc) result(done)
   character(len=256,kind=c_char) :: msg
   character(len=80) :: why
   double precision :: lum(max(nstars,1))
-  double precision, target :: obs(3)
+  double precision, target :: obs(6)
   integer(c_long_long) :: nstop, nphot, nev
   type(c_ptr) :: pobs
   integer :: inu, ierr, fixed
@@ -100,15 +102,13 @@ function engine_mcrun(params,resetseed,scatsrc) result(done)
   why = ''
   if((igrid_type.ge.100).or.((igrid_coord.ge.10).and.(igrid_coord.lt.100)) &
        .or.(igrid_coord.ge.200)) why = 'only Cartesian and spherical grids yet'
-  if(scattering_mode.gt.4) why = 'no polarized scattering yet'
-  if(scatsrc.and.(scattering_mode.gt.3)) why = 'no polarized scattering source yet'
   if(scatsrc.and.mcscat_localobserver.and.(scattering_mode.gt.1)) &
        why = 'no anisotropic scattering for a local observer'
-  if(scatsrc.and.(mcscat_nrdirs.gt.1)) why = 'one scattering direction only'
+  if(scatsrc.and.(mcscat_nrdirs.gt.1)) &
+       why = 'no 2-D axisymmetric anisotropic scattering yet'
   if((nillum.gt.0).or.(incl_extlum.ne.0).or.(incl_stellarsrc.ne.0).or. &
        (incl_heatsource.ne.0).or.(incl_thermbc.ne.0).or.(incl_quantum.ne.0)) &
        why = 'only stars and thermal dust emission as sources yet'
-  if(alignment_mode.gt.0) why = 'no aligned grains yet'
   if(dust_nr_species.gt.16) why = 'at most 16 dust species'
   if((selectscat_iscat_first.ne.1).or.(selectscat_iscat_last.ne.1000000000)) &
        why = 'no scattering selection (analysis mode) yet'
@@ -134,7 +134,8 @@ function engine_mcrun(params,resetseed,scatsrc) result(done)
   pobs  = c_null_ptr
   if(scatsrc) then
      obs(:) = 0.d0
-     if(allocated(mcscat_dirs)) obs(:) = mcscat_dirs(:,1)
+     if(allocated(mcscat_dirs)) obs(1:3) = mcscat_dirs(:,1)
+     if(allocated(mcscat_svec)) obs(4:6) = mcscat_svec(:,1)
      pobs   = c_loc(obs)
   endif
   if(mc_max_nr_scat_events.eq.0) then
@@ -145,6 +146,11 @@ function engine_mcrun(params,resetseed,scatsrc) result(done)
   call engine_export_field(field_rho_dust)
   call engine_export_field(field_volume)
   call engine_export_scat()
+  if(alignment_mode.gt.0) then
+     call engine_export_field(field_grainalign_dir)
+     call engine_export_field(field_grainalign_eff)
+     call engine_export_align()
+  endif
   if(amrray_spheres_nr.gt.0) call engine_export_spheres()
   if(igrid_coord.ge.100) call engine_export_rays()
   do inu=1,mc_nrfreq
@@ -181,7 +187,9 @@ contains
     run = radmc_engine_run_mono(inu-1,nphot,lum,starlumtot, &
          mc_thermemistot,mc_scat_maxtauabs,mc_max_nr_scat_events, &
          scattering_mode,merge(1,0,mc_weighted_photons),igrid_mirror, &
-         abs(iseed),fixed,pobs,nev,out,int(mc_nrfreq,c_long_long),nstop, &
+         abs(iseed),fixed,merge(1,0,alignment_mode.gt.0),pobs,nev,out, &
+         int(mc_nrfreq,c_long_long),merge(int(mc_nrfreq,c_long_long)* &
+         nrcellsmax,0_c_long_long,scatsrc),nstop, &
          msg,len(msg))
   end function run
 end function engine_mcrun
@@ -195,7 +203,6 @@ function engine_mctherm(params,resetseed) result(done)
   use rtglobal_module
   use amr_module
   use amrray_module, only: amrray_spheres_nr
-  use dust_module, only: alignment_mode
   use stars_module
   use montecarlo_module
   use engine_bridge
@@ -217,12 +224,10 @@ function engine_mctherm(params,resetseed) result(done)
   why = ''
   if((igrid_type.ge.100).or.((igrid_coord.ge.10).and.(igrid_coord.lt.100)) &
        .or.(igrid_coord.ge.200)) why = 'only Cartesian and spherical grids yet'
-  if(scattering_mode.gt.4) why = 'no polarized scattering yet'
   if((nstars.eq.0).or.(nillum.gt.0).or.(incl_extlum.ne.0).or. &
        (incl_stellarsrc.ne.0).or.(incl_heatsource.ne.0).or. &
        (incl_thermbc.ne.0).or.(incl_quantum.ne.0)) &
        why = 'only stars as sources yet'
-  if(alignment_mode.gt.0) why = 'no aligned grains yet'
   if(params%ifast.ne.0) why = 'no ifast yet'
   if(params%mod_random_walk) why = 'no modified random walk yet'
   if(dust_nr_species.gt.16) why = 'at most 16 dust species'

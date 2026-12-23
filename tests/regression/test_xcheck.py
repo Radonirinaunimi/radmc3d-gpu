@@ -495,14 +495,16 @@ def test_emit(model, nstars, radmc3d, tmp_path):
         ("run_simple_2_scatmat", None, {"scattering_mode_max": 4}),
         ("run_simple_1_twodustspec", None, {"scattering_mode_max": 2}),
         ("spher3dx", None, {"scattering_mode_max": 2}),
+        ("run_simple_2_scatmat", None, {"scattering_mode_max": 5}),
+        ("cart3d", None, {"scattering_mode_max": 5}),
     ],
 )
 def test_mono(model, nstars, keys, radmc3d, tmp_path):
     """The engine's monochromatic Monte Carlo == do_monte_carlo_scattering,
     bitwise, on Fortran's random numbers: stars (nstars of them; 0: none)
     and the dust's thermal emission (cold: none), scattering isotropic,
-    Henyey-Greenstein (2) and tabulated (3, 4), weighted photons on and
-    off, the scattering-event and absorption limits."""
+    Henyey-Greenstein (2), tabulated (3, 4) and polarized (5), weighted
+    photons on and off, the scattering-event and absorption limits."""
     from test_mono import mono_inputs
 
     mode = {"scattering_mode_max": keys.pop("scattering_mode_max", 1)}
@@ -518,23 +520,43 @@ def test_mono(model, nstars, keys, radmc3d, tmp_path):
     xcheck(radmc3d, d, "mono", "meanint mismatches:            0")
 
 
+def two_species(d):
+    """The model in d with its one dust species twice (the second at 0.37
+    times the density)."""
+    op = (d / "dustopac.inp").read_text().splitlines()
+    (d / "dustopac.inp").write_text("\n".join([op[0], "2", *op[2:7], *op[3:7]]))
+    t = (d / "dust_density.inp").read_text().split()
+    rho = t[3 : 3 + int(t[1])]
+    rho2 = [repr(0.37 * float(r)) for r in rho]
+    (d / "dust_density.inp").write_text(
+        "\n".join([t[0], t[1], "2", *rho, *rho2])
+    )
+
+
 @pytest.mark.parametrize(
-    "model, mode, nstars",
+    "model, mode, nstars, nspec",
     [
-        ("run_simple_1", 1, None),
-        ("run_simple_2_scatiso", 1, 0),
-        ("run_simple_2_scatiso", 2, 3),
-        ("run_simple_2_scatmat", 3, None),
-        ("run_simple_1_twodustspec", 2, None),
-        ("run_spher2d_1", 1, None),
-        ("wedge", 3, None),
-        ("cart3d", 2, None),
+        ("run_simple_1", 1, None, 1),
+        ("run_simple_2_scatiso", 1, 0, 1),
+        ("run_simple_2_scatiso", 2, 3, 1),
+        ("run_simple_2_scatmat", 3, None, 1),
+        ("run_simple_1_twodustspec", 2, None, 2),
+        ("run_spher2d_1", 1, None, 1),
+        ("wedge", 3, None, 1),
+        ("cart3d", 2, None, 1),
+        ("run_simple_2_scatmat", 4, None, 1),
+        ("run_simple_2_scatmat", 4, None, 2),
+        ("run_simple_2_scatmat", 5, 3, 1),
+        ("run_simple_2_scatmat", 5, None, 2),
+        ("sphere", 5, None, 1),
+        ("cart3d", 5, None, 1),
     ],
 )
-def test_scatsrc(model, mode, nstars, radmc3d, tmp_path):
+def test_scatsrc(model, mode, nstars, nspec, radmc3d, tmp_path):
     """The engine's scattering source for images (towards one direction)
     == do_monte_carlo_scattering with scatsrc, bitwise, on Fortran's random
-    numbers; scattering_mode mode, nstars stars (0: none) or the model's;
+    numbers; scattering_mode mode (4, 5: all Stokes components), nstars
+    stars (0: none) or the model's, nspec species (2: the model's twice);
     the scattering events counted alike."""
     from test_mono import mono_inputs
 
@@ -551,8 +573,33 @@ def test_scatsrc(model, mode, nstars, radmc3d, tmp_path):
         (d / "stars.inp").unlink()
     elif nstars:
         write_stars(d, nstars)
+    if nspec == 2 and model != "run_simple_1_twodustspec":
+        two_species(d)
     mono_inputs(d, nphot_scat=10_000)
     xcheck(radmc3d, d, "mono", "scatsrc mismatches:            0", "scatsrc")
+
+
+@pytest.mark.parametrize(
+    "mode, what", [(1, "meanint"), (5, "meanint"), (5, "scatsrc")]
+)
+def test_aligned_emission(mode, what, radmc3d, tmp_path):
+    """The engine's monochromatic Monte Carlo with the thermal emission of
+    aligned grains (directions and, with scattering_mode 5, polarization)
+    == Fortran's, bitwise: the mean intensity or the scattering source."""
+    from test_mono import mono_inputs
+
+    d = prepare(
+        "run_simple_1_align",
+        tmp_path / "align",
+        alignment_mode=1,
+        scattering_mode_max=mode,
+    )
+    n = int((d / "dust_density.inp").read_text().split()[1])
+    (d / "dust_temperature.dat").write_text(f"1\n{n}\n1\n" + "50.\n" * n)
+    mono_inputs(d, nphot_scat=5000)
+    (d / "mcmono_wavelength_micron.inp").write_text("3\n10.\n100.\n850.\n")
+    a = [what] if what == "scatsrc" else []
+    xcheck(radmc3d, d, "mono", f"{what} mismatches:            0", *a)
 
 
 @pytest.mark.parametrize(
@@ -580,6 +627,9 @@ def test_scatsrc(model, mode, nstars, radmc3d, tmp_path):
         ("run_simple_1_twodustspec", None, {"scattering_mode_max": 2}),
         ("wedge", None, {"scattering_mode_max": 2}),
         ("sphere", None, {"scattering_mode_max": 2}),
+        ("run_simple_2_scatmat", None, {"scattering_mode_max": 5}),
+        ("run_simple_2_scatmat", 3, {"scattering_mode_max": 5, "nspec": 2}),
+        ("sphere", None, {"scattering_mode_max": 5}),
     ],
 )
 def test_thermal(model, nstars, keys, radmc3d, tmp_path):
@@ -588,16 +638,23 @@ def test_thermal(model, nstars, keys, radmc3d, tmp_path):
     photons per frequency and dust temperatures; nstars stars, isotropic
     scattering, weighted photons on and off, both iranfreqmodes, two
     species with their own (itempdecoup = 1) or a common temperature;
-    scattering Henyey-Greenstein (2) and tabulated (3, 4);
+    scattering Henyey-Greenstein (2), tabulated (3, 4) and polarized (5),
+    with nspec 2 the species twice;
     Cartesian and spherical grids (with and without a mirror), regular and
     oct-trees (OCTREES, SPHER, in AU)."""
     keys = {"nphot": 20_000, "scattering_mode_max": 1, **keys}
+    nspec = keys.pop("nspec", 1)
     if model in OCTREES or model in SPHER:
-        d = mc_grid(tmp_path / model, model, "run_simple_2_scatiso", **keys)
+        src = "run_simple_2_scat" + (
+            "mat" if keys["scattering_mode_max"] > 2 else "iso"
+        )
+        d = mc_grid(tmp_path / model, model, src, **keys)
     else:
         d = prepare(model, tmp_path / model, **keys)
     if nstars:
         write_stars(d, nstars)
+    if nspec == 2:
+        two_species(d)
     out = xcheck(
         radmc3d,
         d,

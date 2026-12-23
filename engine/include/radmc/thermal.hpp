@@ -18,7 +18,7 @@ constexpr int thermal_max_species = 16;
 struct Thermal {
     Mono           m;
     EmissionDb     db;
-    bool           interpolate = false; // iranfreqmode = 1
+    bool           interpolate = false;   // iranfreqmode = 1
     double        *cumen       = nullptr; // mc_cumulener(nspec, ncells)
     std::uint64_t *spec        = nullptr; // mc_integerspec(nfreq): escaped
     std::uint64_t *fail        = nullptr; // where Fortran stops (STOP 76823)
@@ -68,8 +68,9 @@ RADMC_HD bool absorption_event(const Thermal &t, Rng &rng, ThermalPhoton &p) {
         for (int k = 0; k < ns; ++k) part[k] = p.energy * part[k] / a;
     }
     for (int k = 0; k < ns; ++k) {
-        const double e = t.cumen[k + ns * c] / (m.rho(c, k) * m.vol(c));
-        temp[k]        = t.db.temp_energy(e, k);
+        const double e =
+            atomic_read(&t.cumen[k + ns * c]) / (m.rho(c, k) * m.vol(c));
+        temp[k] = t.db.temp_energy(e, k);
         if (temp[k] < 0) return false;
     }
     p.inu = t.db.pick_freq(rng, temp, part, t.interpolate);
@@ -138,7 +139,7 @@ RADMC_HD bool thermal_event(const Thermal &t, Rng &rng, ThermalPhoton &p) {
 
 struct ThermalKernel {
     using Photon = ThermalPhoton;
-    Thermal t;
+    Thermal                            t;
     template <class Rng> RADMC_HD bool emit(Rng &rng, Photon &p) const {
         return thermal_emit(t, rng, p);
     }

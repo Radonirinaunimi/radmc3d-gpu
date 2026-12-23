@@ -72,6 +72,18 @@ RADMC_HD void atomic_add(double *p, double v) {
 #endif
 }
 
+// *p, while other threads add to it (on a GPU not from a stale cache)
+RADMC_HD double atomic_read(const double *p) {
+#ifdef __CUDA_ARCH__
+    return *static_cast<const volatile double *>(p);
+#else
+    double v;
+#pragma omp atomic read
+    v = *p;
+    return v;
+#endif
+}
+
 // *p += v, returning the old *p
 RADMC_HD std::uint64_t atomic_fetch_add(std::uint64_t *p, std::uint64_t v) {
 #ifdef __CUDA_ARCH__

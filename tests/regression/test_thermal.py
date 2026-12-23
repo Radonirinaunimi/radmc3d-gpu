@@ -1,4 +1,4 @@
-"""radmc3d mctherm on the engine (compute_backend = cpu) against an
+"""radmc3d mctherm on the engine (cpu and cuda backends) against an
 ensemble of Fortran runs with other seeds."""
 
 import numpy as np
@@ -17,17 +17,21 @@ def mctherm(radmc3d, d, backend, seed, threads):
     """Dust temperatures of one mctherm run of run_simple_1 in d."""
     d = d / f"{backend}{-seed}"
     prepare("run_simple_1", d, nphot=NPHOT, iseed=seed, compute_backend=backend)
-    r = run([radmc3d, "mctherm", "setthreads", str(threads)], d, check=True)
+    r = run([radmc3d, "mctherm", "setthreads", str(threads)], d)
+    if "built without CUDA" in r.stdout or "no CUDA-capable" in r.stdout:
+        pytest.skip("radmc3d without CUDA or no GPU")
+    assert r.returncode == 0, r.stdout[-3000:]
     assert backend == "fortran" or "runs in Fortran" not in r.stdout
     return read_dust_temperature(d / "dust_temperature.dat")
 
 
-def test_mctherm_cpu_agrees_with_fortran(radmc3d, tmp_path):
+@pytest.mark.parametrize("backend", ["cpu", "cuda"])
+def test_mctherm_engine_agrees_with_fortran(backend, radmc3d, tmp_path):
     """Seeds far apart: Fortran's threads use iseed + thread number."""
+    x = mctherm(radmc3d, tmp_path, backend, -7, 4)
     runs = [
         mctherm(radmc3d, tmp_path, "fortran", -1000 * (s + 1), 1)
         for s in range(K)
     ]
-    x = mctherm(radmc3d, tmp_path, "cpu", -7, 4)
     ok, chi2, bias = agree(x, np.array(runs))
     assert ok, f"chi2 = {chi2:.3f}, bias = {bias:+.3f}"

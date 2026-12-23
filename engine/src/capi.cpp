@@ -363,7 +363,7 @@ extern "C" int radmc_engine_run_thermal(long long nphot,
     char                                         *msg,
     int                                           len) {
     try {
-        const radmc::Model   &md = radmc::model();
+        radmc::Model         &md = radmc::model();
         radmc::Buffer<double> lumcum, estar;
         radmc::Thermal        t  = md.thermal(lum,
             starlum,
@@ -385,13 +385,43 @@ extern "C" int radmc_engine_run_thermal(long long nphot,
         t.cumen       = e.data();
         t.spec        = spec.data();
         t.fail        = spec.data() + nf;
-        *nstop =
-            radmc::run_photons<radmc::Host, radmc::PhotonRng>(radmc::Host{},
-                radmc::ThermalKernel{t},
-                nphot,
-                radmc::PhiloxIds{std::uint32_t(seed), 0},
-                4096,
-                64);
+        const radmc::PhiloxIds rng{std::uint32_t(seed), 0};
+        if (backend_in_use == RADMC_BACKEND_CUDA) {
+#ifdef RADMC_CUDA
+            DeviceCopies   dc;
+            radmc::Thermal d = t;
+            d.m              = on_device(t.m, md, dc);
+            for (auto *v : {&d.db.temp,
+                     &d.db.enertemp,
+                     &d.db.logenertemp,
+                     &d.db.cumulnorm})
+                dc.copy(*v);
+            radmc::Buffer<double, radmc::Space::Device>        de(n * ns);
+            radmc::Buffer<std::uint64_t, radmc::Space::Device> ds(nf + 1);
+            RADMC_CUDA_CHECK(cudaMemset(de.data(), 0, n * ns * sizeof(double)));
+            RADMC_CUDA_CHECK(
+                cudaMemset(ds.data(), 0, (nf + 1) * sizeof(std::uint64_t)));
+            d.cumen = de.data();
+            d.spec  = ds.data();
+            d.fail  = ds.data() + nf;
+            *nstop =
+                radmc::run_photons<radmc::Cuda, radmc::PhotonRng>(radmc::Cuda{},
+                    radmc::ThermalKernel{d},
+                    nphot,
+                    rng,
+                    1 << 18,
+                    256);
+            radmc::deep_copy(e, de);
+            radmc::deep_copy(spec, ds);
+#endif
+        } else
+            *nstop =
+                radmc::run_photons<radmc::Host, radmc::PhotonRng>(radmc::Host{},
+                    radmc::ThermalKernel{t},
+                    nphot,
+                    rng,
+                    4096,
+                    64);
         if (spec.data()[nf])
             throw std::runtime_error("Too high temperature discovered");
         for (std::size_t i = 0; i < n * ns; ++i) cumulener[i] += e.data()[i];

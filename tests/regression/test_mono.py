@@ -1,0 +1,59 @@
+"""radmc3d mcmono on the engine (compute_backend = cpu) against an ensemble
+of Fortran runs with other seeds."""
+
+import numpy as np
+import pytest
+from compare import agree, read_mean_intensity
+from conftest import prepare, run
+
+pytestmark = [pytest.mark.fortran, pytest.mark.stats, pytest.mark.scattering]
+
+K = 8
+# Calibrated with K = 8 and 8 engine seeds, on sums over blocks of 4^3
+# cells (single cells are too sparse): same code chi2 <= 1.16, |bias| <=
+# 0.17; meanint * 1.03: |bias| >= 0.34.
+CHI2_MAX, BIAS_MAX = 1.5, 0.3
+
+
+def mono_inputs(d, nphot=3000, cold=False, **keys):
+    """Inputs of radmc3d mcmono for the model in d: a dust temperature
+    (10-310 K over the cells; cold: 0 K, no thermal emission), three
+    wavelengths, nphot_mono and keys."""
+    t = (d / "dust_density.inp").read_text().split()
+    ncells, nspec = int(t[1]), int(t[2])
+    temp = [
+        0 if cold else 10 + 300 * (i * 7919 % ncells) / ncells
+        for i in range(ncells)
+    ]
+    (d / "dust_temperature.dat").write_text(
+        "\n".join(map(str, [1, ncells, nspec, *temp * nspec])) + "\n"
+    )
+    (d / "mcmono_wavelength_micron.inp").write_text("3\n0.5\n2.0\n10.0\n")
+    with open(d / "radmc3d.inp", "a") as f:
+        for k, v in {"nphot_mono": nphot, **keys}.items():
+            f.write(f"{k} = {v}\n")
+    return d
+
+
+def mcmono(radmc3d, d, backend, seed):
+    """Mean intensity of one mcmono run in d/<backend><seed>, summed over
+    blocks of 4^3 cells."""
+    d = d / f"{backend}{-seed}"
+    prepare("run_simple_2_scatiso", d, iseed=seed, compute_backend=backend,
+            scattering_mode_max=1)
+    mono_inputs(d, nphot=20_000)
+    out = run([radmc3d, "mcmono", "setthreads", "4"], d, check=True).stdout
+    assert backend == "fortran" or "runs in Fortran" not in out, out[-2000:]
+    n = [int(i) for i in (d / "amr_grid.inp").read_text().split()[7:10]]
+    j = read_mean_intensity(d / "mean_intensity.out").reshape(*n[::-1], -1)
+    b = [k // 4 for k in n[::-1]]
+    return j.reshape(b[0], 4, b[1], 4, b[2], 4, -1).sum((1, 3, 5)).ravel()
+
+
+def test_mcmono_cpu_agrees_with_fortran(radmc3d, tmp_path):
+    """Seeds far apart: Fortran's threads use iseed + thread number."""
+    runs = [mcmono(radmc3d, tmp_path, "fortran", -1000 * (s + 1))
+            for s in range(K)]
+    x = mcmono(radmc3d, tmp_path, "cpu", -7)
+    ok, chi2, bias = agree(x, np.array(runs), CHI2_MAX, BIAS_MAX)
+    assert ok, (chi2, bias)

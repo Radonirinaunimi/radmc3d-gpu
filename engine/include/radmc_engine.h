@@ -135,6 +135,10 @@ enum {
     RADMC_TABLE_SCAT_ZMATRIX, /* zmatrix(munr, nfreq, 6, nspec) */
     RADMC_TABLE_SCAT_ZCUMUL,  /* zcumul(munr, nfreq, 2, nspec) */
     RADMC_TABLE_SCAT_KAPPA_S, /* kappa_s(nfreq, nspec) (montecarlo_module) */
+    /* The Monte Carlo's own */
+    RADMC_TABLE_MC_KAPPA_A, /* kappa_a(nfreq, nspec) (montecarlo_module) */
+    RADMC_TABLE_MC_THERMEMIS_CUM, /* mc_cumulthermemis(ncells + 1), at the
+                                     frequency of the run */
     RADMC_NTABLES
 };
 enum {
@@ -149,6 +153,30 @@ enum {
 /* Copies table id; n0 = n1 = 0 removes it. Returns 0 on success. */
 int radmc_engine_set_table(int id, const double *a, long long n0, long long n1);
 int radmc_engine_set_itable(int id, const int *a, long long n0, long long n1);
+
+/* The monochromatic Monte Carlo at Monte Carlo frequency inu (0-based):
+   nphot photons, from the stars (luminosities lum(nstars), total starlum)
+   and the dust's thermal emission (therm, cumulative
+   RADMC_TABLE_MC_THERMEMIS_CUM); adds the mean intensity to
+   meanint[inu + ld * cell]. maxscat: mc_max_nr_scat_events (< 0: no
+   limit). Needs the grid, the fields RHO_DUST and VOLUME, the sources, the
+   spheres and the Monte Carlo opacities. Returns 0 on success; nstop gets
+   the photons not launched (where Fortran stops). */
+int radmc_engine_run_mono(int inu,
+    long long                 nphot,
+    const double             *lum,
+    double                    starlum,
+    double                    therm,
+    double                    maxtauabs,
+    int                       maxscat,
+    int                       weighted,
+    int                       mirror,
+    int                       seed,
+    double                   *meanint,
+    long long                 ld,
+    long long                *nstop,
+    char                     *msg,
+    int                       len);
 
 #ifdef __cplusplus
 }

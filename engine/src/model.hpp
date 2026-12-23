@@ -7,6 +7,7 @@
 #include <radmc/emission.hpp>
 #include <radmc/emit.hpp>
 #include <radmc/field.hpp>
+#include <radmc/mono.hpp>
 #include <radmc/octree.hpp>
 #include <radmc/raytrace.hpp>
 #include <radmc/sample.hpp>
@@ -66,6 +67,33 @@ struct Model {
             t(RADMC_TABLE_CONTSPH),
             itable[RADMC_ITABLE_STAR_CELL].view(),
             sph.a && sph(0) != 0};
+    }
+    // The monochromatic Monte Carlo's model at frequency inu, with its
+    // energies and source shares (mono_setup) in lumcum, estar
+    Mono mono(int       inu,
+        const double   *lum,
+        double          starlum,
+        double          therm,
+        long long       nphot,
+        bool            weighted,
+        bool            mirror,
+        Buffer<double> &lumcum,
+        Buffer<double> &estar) const {
+        Mono m{grid,
+            stars(),
+            spheres(),
+            field[RADMC_FIELD_RHO_DUST].host(),
+            field[RADMC_FIELD_VOLUME].host(),
+            table[RADMC_TABLE_MC_KAPPA_A].view(),
+            table[RADMC_TABLE_SCAT_KAPPA_S].view(),
+            table[RADMC_TABLE_MC_THERMEMIS_CUM].view(),
+            itable[RADMC_ITABLE_CELLINDEX].view(),
+            {}};
+        m.inu = inu, m.weighted = weighted, m.mirror = mirror;
+        lumcum = Buffer<double>(m.stars.n() + 1);
+        estar  = Buffer<double>(m.stars.n() + 1);
+        mono_setup(m, lum, starlum, therm, nphot, lumcum.data(), estar.data());
+        return m;
     }
     ScatTable scat() const {
         return {table[RADMC_TABLE_SCAT_MUI].view(),

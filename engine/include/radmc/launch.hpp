@@ -19,8 +19,12 @@ namespace radmc {
 
 // Host: OpenMP threads, as many as omp_set_num_threads (setthreads) gives.
 // Cuda: the current CUDA device; calls return when the kernel is done.
-struct Host {};
-struct Cuda {};
+struct Host {
+    static constexpr Space space = Space::Host;
+};
+struct Cuda {
+    static constexpr Space space = Space::Device;
+};
 
 template <class F> void launch(Host, std::size_t n, F f) {
     std::size_t i;
@@ -65,6 +69,21 @@ RADMC_HD void atomic_add(double *p, double v) {
 #else
 #pragma omp atomic
     *p += v;
+#endif
+}
+
+// *p += v, returning the old *p
+RADMC_HD std::uint64_t atomic_fetch_add(std::uint64_t *p, std::uint64_t v) {
+#ifdef __CUDA_ARCH__
+    return atomicAdd(reinterpret_cast<unsigned long long *>(p), v);
+#else
+    std::uint64_t o;
+#pragma omp atomic capture
+    {
+        o   = *p;
+        *p += v;
+    }
+    return o;
 #endif
 }
 

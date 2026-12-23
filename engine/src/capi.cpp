@@ -1,6 +1,8 @@
 #include "model.hpp"
+#include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <radmc/philox.hpp>
 #include <radmc_engine.h>
 #include <stdexcept>
 #include <string>
@@ -199,4 +201,57 @@ extern "C" int radmc_engine_init(int abi, int backend, char *msg, int len) {
     } catch (const std::exception &e) { text = e.what(); }
     std::snprintf(msg, len, "%s", text.c_str());
     return status;
+}
+
+extern "C" int radmc_engine_run_mono(int inu,
+    long long                            nphot,
+    const double                        *lum,
+    double                               starlum,
+    double                               therm,
+    double                               maxtauabs,
+    int                                  maxscat,
+    int                                  weighted,
+    int                                  mirror,
+    int                                  seed,
+    double                              *meanint,
+    long long                            ld,
+    long long                           *nstop,
+    char                                *msg,
+    int                                  len) {
+    try {
+        const radmc::Model   &md = radmc::model();
+        radmc::Buffer<double> lumcum, estar;
+        radmc::Mono           m      = md.mono(inu,
+            lum,
+            starlum,
+            therm,
+            nphot,
+            weighted != 0,
+            mirror != 0,
+            lumcum,
+            estar);
+        m.rellimit                   = std::exp(-maxtauabs);
+        m.maxscat                    = maxscat;
+        const std::size_t     ncells = md.field[RADMC_FIELD_VOLUME].ncells();
+        radmc::Buffer<double> j(ncells);
+        std::memset(j.data(), 0, ncells * sizeof(double));
+        // Photon id's random numbers: its own Philox stream, by frequency
+        const std::uint64_t base = std::uint64_t(inu) * std::uint64_t(nphot);
+        auto                rng  = [seed, base](std::uint64_t id) {
+            return radmc::PhotonRng{std::uint32_t(seed), base + id};
+        };
+        *nstop = radmc::mono_run<radmc::Host, radmc::PhotonRng>(radmc::Host{},
+            m,
+            nphot,
+            rng,
+            j.data(),
+            4096,
+            64);
+        for (std::size_t c = 0; c < ncells; ++c)
+            meanint[inu + ld * c] += j.data()[c];
+        return 0;
+    } catch (const std::exception &e) {
+        std::snprintf(msg, len, "%s", e.what());
+        return 1;
+    }
 }

@@ -1,0 +1,198 @@
+// The monochromatic Monte Carlo for the mean intensity: do_monte_carlo_
+// scattering (meanint), walk_full_path_scat and walk_cells_scat of
+// montecarlo_module, with the same arithmetic and order of random numbers.
+// Sources: stars and the dust's thermal emission; isotropic scattering;
+// regular Cartesian grids.
+#pragma once
+
+#include <cmath>
+#include <cstdint>
+#include <radmc/emit.hpp>
+#include <radmc/field.hpp>
+#include <radmc/launch.hpp>
+#include <radmc/raytrace.hpp>
+
+namespace radmc {
+
+// The model at one frequency inu of the Monte Carlo
+struct Mono {
+    RegularGrid       grid;
+    Stars             stars;   // lumcum: the driver's, see mono_setup
+    Spheres           spheres;
+    CellView<double>  rho, vol;  // dust density (nspec, ncells), volumes
+    TableView<double> kappa_a, kappa_s; // (mc_nrfreq, nspec)
+    TableView<double> thermcum; // mc_cumulthermemis(ncells + 1)
+    TableView<int>    cellindex;
+    TableView<double> estar;    // energy per photon, by star
+    int               inu = 0, maxscat = -1;
+    double            ether = 0, eall = 0; // thermal, all (not weighted)
+    double            cumlum = 0;          // mc_cumlum1..5 (all equal)
+    double            rellimit = 0;        // exp(-mc_scat_maxtauabs)
+    bool              weighted = true, mirror = false;
+    int               nspec() const { return rho.ncomp; }
+};
+
+// The driver's photon energies and source shares at one frequency, from
+// the luminosities (star_lum, starlumtot, mc_thermemistot) of
+// montecarlo_compute_freqdep_luminosities. lumcum (nstars + 1) is built
+// here: equal shares per star with weighted photons, as Fortran; else
+// cumulative by luminosity (Fortran's star_lumcum is not cumulative).
+inline void mono_setup(Mono &m, const double *lum, double starlum,
+    double therm, long long nphot, double *lumcum, double *estar) {
+    const int    n    = m.stars.n();
+    const double fact = m.mirror ? 0.5 : 1;
+    int          nst  = 0;
+    for (int i = 0; i < n; ++i) nst += lum[i] > 0;
+    lumcum[0] = 0;
+    if (m.weighted) {
+        const int nsrc = (therm > 0) + nst;
+        m.ether        = fact * therm * nsrc / nphot;
+        for (int i = 0; i < n; ++i)
+            estar[i] = m.stars.fraclum(i) * fact * lum[i] * nsrc / nphot;
+        m.cumlum = therm > 0 ? 1.0 / nsrc : 0;
+        for (int i = 0; i < n; ++i)
+            lumcum[i + 1] = lumcum[i] + (lum[i] > 0 ? 1.0 / nst : 0);
+    } else {
+        m.eall   = (therm + starlum) / nphot * fact;
+        m.cumlum = therm * (1 / (therm + starlum));
+        for (int i = 0; i < n; ++i) lumcum[i + 1] = lumcum[i] + lum[i] / starlum;
+    }
+    if (n > 0) lumcum[n] = 1;
+    m.stars.lumcum = {lumcum, std::size_t(n) + 1, 1};
+    m.estar        = {estar, std::size_t(n), 1};
+}
+
+struct MonoPhoton {
+    RayState r;
+    double   ener, ener0, taupath, tau;
+    int      nscat;
+};
+
+// Launch (walk_full_path_scat up to its scattering loop); false where
+// Fortran stops
+template <class Rng>
+RADMC_HD bool mono_emit(const Mono &m, Rng &rng, MonoPhoton &p) {
+    const double rn = m.cumlum > 0 ? rng.uniform() : 2;
+    if (rn >= m.cumlum) {
+        Launch l;
+        if (!emit_star(rng, m.stars, m.mirror, m.weighted, l)) return false;
+        for (int e = 0; e < 3; ++e) p.r.pos[e] = l.x[e], p.r.dir[e] = l.d[e];
+        p.r.cell = l.cell;
+        p.ener0  = m.weighted ? m.estar(l.star) : m.eall;
+    } else {
+        const int    icell = hunt(m.thermcum.a, int(m.thermcum.n0), rng.uniform());
+        const int    c     = m.cellindex(icell - 1) - 1;
+        double       lo[3], hi[3];
+        RegularNodes{m.grid}.bounds(c, lo, hi);
+        random_pos_in_cell(rng, m.grid.coord, lo, hi, p.r.pos);
+        random_dir(rng, p.r.dir);
+        p.r.cell = c;
+        p.ener0  = m.weighted ? m.ether : m.eall;
+    }
+    p.ener    = p.ener0;
+    p.nscat   = 0;
+    p.tau     = 0;
+    p.taupath = -std::log(1 - rng.uniform());
+    return true;
+}
+
+// One cell crossing of walk_cells_scat, and the scattering event of
+// walk_full_path_scat if there is one; true when the photon is done.
+// meanint (ncells) gets the mean-intensity tally.
+template <class Rng>
+RADMC_HD bool mono_event(const Mono &m, Rng &rng, MonoPhoton &p, double *meanint) {
+    const double  prev[3] = {p.r.pos[0], p.r.pos[1], p.r.pos[2]};
+    const double  prevdirz = p.r.dir[2];
+    const int     c        = p.r.cell;
+    const RayStep s        = next_crossing_cart(m.grid, p.r, 1e99, m.spheres);
+    if (s.nudges > max_corner_nudges) return true; // stuck in a corner
+    const bool destroyed = s.sphere < 0;            // hit a star
+    bool       arrived   = destroyed || p.r.cell < 0;
+    const double dx = p.r.pos[0] - prev[0], dy = p.r.pos[1] - prev[1],
+                 dz = p.r.pos[2] - prev[2];
+    const double ds = std::sqrt(dx * dx + dy * dy + dz * dz);
+    double       aa = 0, as = 0, dtau = 0;
+    if (c >= 0) {
+        for (int k = 0; k < m.nspec(); ++k) {
+            aa = aa + (m.rho(c, k) * m.kappa_a(m.inu, k) + 1e-99);
+            as = as + (m.rho(c, k) * m.kappa_s(m.inu, k) + 1e-99);
+        }
+        dtau = as * ds;
+    }
+    // Absorbed continuously: the segment's mean energy is tallied
+    auto absorb = [&](double dtauscat, double dl) {
+        const double dtauabs = dtauscat * aa / as, xp = std::exp(-dtauabs);
+        const double xx = dtauabs > 1e-6 ? (1 - xp) / dtauabs : 1 - 0.5 * dtauabs;
+        const double enerav = p.ener * xx;
+        atomic_add(&meanint[c], dl * enerav / (m.vol(c) * 12.566371));
+        p.ener = p.ener * xp;
+    };
+    if (p.tau + dtau >= p.taupath) {
+        // Scattering in this cell
+        const double dtauscat = p.taupath - p.tau;
+        absorb(dtauscat, dtauscat / as);
+        const double fr = (p.taupath - p.tau) / dtau;
+        for (int e = 0; e < 3; ++e)
+            p.r.pos[e] = prev[e] + fr * (p.r.pos[e] - prev[e]);
+        p.r.dir[2] = prevdirz;
+        p.r.cell   = c;
+        rng.uniform(); // Fortran draws one here (the species if anisotropic)
+        if (p.ener <= m.rellimit * p.ener0 || destroyed) return true;
+        if (++p.nscat == m.maxscat) return true;
+        random_dir(rng, p.r.dir);
+        p.tau     = 0;
+        p.taupath = -std::log(1 - rng.uniform());
+        return false;
+    }
+    if (c >= 0) {
+        absorb(dtau, ds);
+        if (p.ener <= m.rellimit * p.ener0) arrived = true;
+    }
+    p.tau = p.tau + dtau;
+    return arrived;
+}
+
+// The persistent-slot driver: nslots photons in flight, each slot taking
+// the next photon id when its photon is done, kmax events per launch.
+// make_rng(id) gives photon id's random numbers. Returns the photons
+// Fortran would have stopped on.
+template <class Exec, class Rng, class MakeRng>
+long long mono_run(Exec ex, const Mono &m, long long nphot, MakeRng make_rng,
+    double *meanint, std::size_t nslots, int kmax) {
+    struct Slot {
+        MonoPhoton p;
+        Rng        rng;
+        bool       busy;
+    };
+    Buffer<Slot, Exec::space>          slot(nslots);
+    Buffer<std::uint64_t, Exec::space> count(2); // next id, stops
+    Buffer<std::uint64_t>              c(2);
+    c.data()[0] = c.data()[1] = 0;
+    deep_copy(count, c);
+    Slot          *sl = slot.data();
+    std::uint64_t *ct = count.data();
+    launch(ex, nslots, RADMC_LAMBDA(std::size_t i) { sl[i].busy = false; });
+    for (;;) {
+        launch(ex, nslots, RADMC_LAMBDA(std::size_t i) {
+            Slot &s = sl[i];
+            for (int k = 0; k < kmax; ++k) {
+                if (!s.busy) {
+                    const std::uint64_t id = atomic_fetch_add(&ct[0], 1);
+                    if (id >= std::uint64_t(nphot)) return;
+                    s.rng  = make_rng(id);
+                    s.busy = mono_emit(m, s.rng, s.p);
+                    if (!s.busy) atomic_add(&ct[1], std::uint64_t(1));
+                    continue;
+                }
+                if (mono_event(m, s.rng, s.p, meanint)) s.busy = false;
+            }
+        });
+        const double busy = reduce_sum(ex, nslots, RADMC_LAMBDA(std::size_t i) {
+            return double(sl[i].busy);
+        });
+        deep_copy(c, count);
+        if (busy == 0 && c.data()[0] >= std::uint64_t(nphot)) return c.data()[1];
+    }
+}
+
+} // namespace radmc

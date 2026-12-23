@@ -439,3 +439,38 @@ def test_emit(model, nstars, radmc3d, tmp_path):
         write_stars(d, nstars)
     out = xcheck(radmc3d, d, "emit", "emit mismatches:            0")
     assert "fortran would stop:            0" in out, out
+
+
+@pytest.mark.parametrize(
+    "model, nstars, keys",
+    [
+        ("run_simple_1", None, {}),
+        ("run_simple_1_twodustspec", None, {}),
+        ("run_simple_2_scatiso", None, {}),
+        ("run_simple_2_scatiso", None, {"mc_weighted_photons": 0}),
+        ("run_simple_2_scatiso", 3, {}),
+        ("run_simple_2_scatiso", 2, {"mc_weighted_photons": 0}),
+        ("run_simple_2_scatiso", 0, {}),
+        ("run_simple_2_scatiso", 3, {"cold": True}),
+        (
+            "run_simple_2_scatiso",
+            None,
+            {"mc_max_nr_scat_events": 2, "mc_scat_maxtauabs": 3},
+        ),
+    ],
+)
+def test_mono(model, nstars, keys, radmc3d, tmp_path):
+    """The engine's monochromatic Monte Carlo == do_monte_carlo_scattering,
+    bitwise, on Fortran's random numbers: stars (nstars of them; 0: none)
+    and the dust's thermal emission (cold: none), isotropic scattering,
+    weighted photons on and off, the scattering-event and absorption
+    limits."""
+    from test_mono import mono_inputs
+
+    d = prepare(model, tmp_path / model, scattering_mode_max=1)
+    if nstars == 0:
+        (d / "stars.inp").unlink()
+    elif nstars:
+        write_stars(d, nstars)
+    mono_inputs(d, **keys)
+    xcheck(radmc3d, d, "mono", "meanint mismatches:            0")

@@ -25,8 +25,8 @@ struct Launch {
 // mc_weighted_photons (no spheres for stars outside the containing
 // sphere). false where Fortran stops (STOP 732, star index out of range).
 template <class Rng>
-RADMC_HD bool emit_star(
-    Rng &rng, const Stars &s, bool mirror, bool weighted, Launch &l) {
+RADMC_HD bool
+emit_star(Rng &rng, const Stars &s, bool mirror, bool weighted, Launch &l) {
     const double twopi = 6.28318530717958647692528676656;
     int          i     = 0;
     if (s.n() > 1) {
@@ -41,8 +41,8 @@ RADMC_HD bool emit_star(
         for (int e = 0; e < 3; ++e)
             l.x[e] = s.pos(e, i) + p[e] * s.r(i) * 1.000000000001;
         if (mirror && l.x[2] < 0) l.x[2] = -l.x[2];
-        l.cell        = -1;
-        double       rn = rng.uniform();
+        l.cell          = -1;
+        double rn       = rng.uniform();
         l.d[0]          = std::sqrt(rn);
         const double ph = twopi * rng.uniform();
         rn              = std::sqrt(1 - rn);
@@ -73,8 +73,7 @@ RADMC_HD bool emit_star(
 
 // Frequency (0-based) from star i's spectrum: the thermal Monte Carlo's
 // pick after the launch (the monochromatic one has its frequency)
-template <class Rng>
-RADMC_HD int star_freq(Rng &rng, const Stars &s, int i) {
+template <class Rng> RADMC_HD int star_freq(Rng &rng, const Stars &s, int i) {
     return hunt(&s.spec_cum(0, i), int(s.spec_cum.n0), rng.uniform()) - 1;
 }
 

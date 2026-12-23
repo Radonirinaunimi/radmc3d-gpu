@@ -268,3 +268,55 @@ extern "C" int xcheck_emit_star(const double *u,
     *inu = radmc::star_freq(r, s, l.star) + 1;
     return r.n;
 }
+
+// The monochromatic Monte Carlo at frequency inu on Fortran's ran2 numbers:
+// one slot, so the photons go one after the other as in Fortran on one
+// thread: ran2() gives them, reseed() restarts ran2 per frequency. Adds
+// to meanint[inu + ld * cell]; returns the photons not launched.
+struct FortranRng {
+    double (*ran2)();
+    double uniform() { return ran2(); }
+};
+extern "C" long long xcheck_mono_run(int inu,
+    long long                            nphot,
+    const double                        *lum,
+    double                               starlum,
+    double                               therm,
+    double                               maxtauabs,
+    int                                  maxscat,
+    int                                  weighted,
+    int                                  mirror,
+    double                              *meanint,
+    long long                            ld,
+    double (*ran2)(),
+    void (*reseed)()) {
+    const radmc::Model   &md = model();
+    radmc::Buffer<double> lumcum, estar;
+    radmc::Mono           m = md.mono(inu,
+        lum,
+        starlum,
+        therm,
+        nphot,
+        weighted != 0,
+        mirror != 0,
+        lumcum,
+        estar);
+    m.rellimit              = std::exp(-maxtauabs);
+    m.maxscat               = maxscat;
+    const std::size_t     n = md.field[RADMC_FIELD_VOLUME].ncells();
+    radmc::Buffer<double> j(n);
+    for (std::size_t c = 0; c < n; ++c) j.data()[c] = 0;
+    auto rng = [ran2, reseed](std::uint64_t id) {
+        if (id == 0) reseed();
+        return FortranRng{ran2};
+    };
+    const long long ns = radmc::mono_run<radmc::Host, FortranRng>(radmc::Host{},
+        m,
+        nphot,
+        rng,
+        j.data(),
+        1,
+        1 << 30);
+    for (std::size_t c = 0; c < n; ++c) meanint[inu + ld * c] += j.data()[c];
+    return ns;
+}

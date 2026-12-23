@@ -1,5 +1,6 @@
 program radmc3d
   use engine_bridge
+  use engine_mono
   use amr_module
   use rtglobal_module
   use dust_module
@@ -980,6 +981,7 @@ program radmc3d
         !
         ! Now call the monochromatic Monte Carlo
         !
+        if(.not.engine_mcmono(rt_mcparams,do_resetseed))     &
         call do_monte_carlo_scattering(rt_mcparams,ierror,   &
                resetseed=do_resetseed,meanint=.true.)
         !

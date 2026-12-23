@@ -1,7 +1,7 @@
 // The thermal Monte Carlo of Bjorkman & Wood: do_monte_carlo_bjorkmanwood,
 // walk_full_path_bjorkmanwood, walk_cells_thermal and do_absorption_event
 // of montecarlo_module, with the same arithmetic and order of random
-// numbers. Sources: stars; isotropic scattering; temperatures from the
+// numbers. Sources: stars; the scattering of mono.hpp; temperatures from the
 // cell's absorbed energy at each event (ifast = 0), per species
 // (itempdecoup = 1) or common (coupled); the grids of mono.hpp.
 #pragma once
@@ -10,8 +10,6 @@
 #include <radmc/mono.hpp>
 
 namespace radmc {
-
-constexpr int thermal_max_species = 16;
 
 // The model of the thermal Monte Carlo: m on all frequencies (inu unused;
 // energies of mono_setup without thermal emission), and its tallies
@@ -22,7 +20,6 @@ struct Thermal {
     bool           coupled     = false;   // itempdecoup = 0
     double        *cumen       = nullptr; // mc_cumulener(nspec, ncells)
     std::uint64_t *spec        = nullptr; // mc_integerspec(nfreq): escaped
-    std::uint64_t *fail        = nullptr; // where Fortran stops (STOP 76823)
 };
 
 struct ThermalPhoton {
@@ -58,7 +55,7 @@ template <class Rng>
 RADMC_HD bool absorption_event(const Thermal &t, Rng &rng, ThermalPhoton &p) {
     const Mono &m = t.m;
     const int   c = p.r.cell, ns = m.nspec();
-    double      part[thermal_max_species], temp[thermal_max_species];
+    double      part[mc_max_species], temp[mc_max_species];
     if (ns == 1) part[0] = p.energy;
     else {
         double a = 0;
@@ -100,13 +97,14 @@ RADMC_HD bool thermal_event(const Thermal &t, Rng &rng, ThermalPhoton &p) {
     const double dx = p.r.pos[0] - prev[0], dy = p.r.pos[1] - prev[1],
                  dz = p.r.pos[2] - prev[2];
     const double ds = std::sqrt(dx * dx + dy * dy + dz * dz);
-    double       aa[thermal_max_species], aat = 0, ast = 0, albedo = 0;
-    double       dtau = 0;
+    double       aa[mc_max_species], as[mc_max_species], aat = 0, ast = 0;
+    double       albedo = 0, dtau = 0;
     if (c >= 0) {
         for (int k = 0; k < ns; ++k) {
             aa[k] = m.rho(c, k) * m.kappa_a(p.inu, k);
+            as[k] = m.rho(c, k) * m.kappa_s(p.inu, k);
             aat   = aat + aa[k];
-            ast   = ast + m.rho(c, k) * m.kappa_s(p.inu, k);
+            ast   = ast + as[k];
         }
         const double at = aat + ast;
         albedo          = ast / at;
@@ -126,12 +124,12 @@ RADMC_HD bool thermal_event(const Thermal &t, Rng &rng, ThermalPhoton &p) {
         p.r.dir[2] = prevdirz;
         p.r.cell   = c;
         if (rng.uniform() >= albedo) {
-            if (!absorption_event(t, rng, p)) {
-                atomic_add(t.fail, std::uint64_t(1));
-                return true;
-            }
-        } else rng.uniform(); // Fortran draws one (the species if aniso.)
-        random_dir(rng, p.r.dir);
+            if (!absorption_event(t, rng, p)) return fail(m);
+            random_dir(rng, p.r.dir);
+        } else {
+            const int sp = scat_species(m, rng, as);
+            if (sp < 0 || !scat_dir(m, rng, p.inu, sp, p.r.dir)) return fail(m);
+        }
         new_path(rng, p);
         return false;
     }

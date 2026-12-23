@@ -13,7 +13,8 @@ pytestmark = [pytest.mark.fortran, pytest.mark.stats, pytest.mark.scattering]
 K = 8
 # Calibrated with K = 8 and 8 engine seeds, on sums over blocks of 4^3
 # cells (single cells are too sparse): same code chi2 <= 1.16, |bias| <=
-# 0.17; meanint * 1.03: |bias| >= 0.34.
+# 0.17; meanint * 1.03: |bias| >= 0.34. With Henyey-Greenstein: chi2 <=
+# 1.11, |bias| <= 0.11; * 1.03: >= 0.38.
 CHI2_MAX, BIAS_MAX = 1.5, 0.3
 
 
@@ -46,16 +47,16 @@ def mcmono_run(radmc3d, d, threads):
     return r.stdout
 
 
-def mcmono(radmc3d, d, backend, seed):
+def mcmono(radmc3d, d, backend, seed, mode=1):
     """Mean intensity of one mcmono run in d/<backend><seed>, summed over
     blocks of 4^3 cells."""
-    d = d / f"{backend}{-seed}"
+    d = d / f"{backend}{-seed}_{mode}"
     prepare(
         "run_simple_2_scatiso",
         d,
         iseed=seed,
         compute_backend=backend,
-        scattering_mode_max=1,
+        scattering_mode_max=mode,
     )
     mono_inputs(d, nphot=20_000)
     out = mcmono_run(radmc3d, d, 4)
@@ -66,12 +67,15 @@ def mcmono(radmc3d, d, backend, seed):
     return j.reshape(b[0], 4, b[1], 4, b[2], 4, -1).sum((1, 3, 5)).ravel()
 
 
+@pytest.mark.parametrize("mode", [1, 2])
 @pytest.mark.parametrize("backend", ["cpu", "cuda"])
-def test_mcmono_engine_agrees_with_fortran(backend, radmc3d, tmp_path):
-    """Seeds far apart: Fortran's threads use iseed + thread number."""
-    x = mcmono(radmc3d, tmp_path, backend, -7)
+def test_mcmono_engine_agrees_with_fortran(backend, mode, radmc3d, tmp_path):
+    """Seeds far apart: Fortran's threads use iseed + thread number. Mode:
+    scattering_mode_max (2: Henyey-Greenstein)."""
+    x = mcmono(radmc3d, tmp_path, backend, -7, mode)
     runs = [
-        mcmono(radmc3d, tmp_path, "fortran", -1000 * (s + 1)) for s in range(K)
+        mcmono(radmc3d, tmp_path, "fortran", -1000 * (s + 1), mode)
+        for s in range(K)
     ]
     ok, chi2, bias = agree(x, np.array(runs), CHI2_MAX, BIAS_MAX)
     assert ok, (chi2, bias)

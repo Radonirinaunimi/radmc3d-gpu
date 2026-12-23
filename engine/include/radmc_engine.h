@@ -139,6 +139,7 @@ enum {
     RADMC_TABLE_MC_KAPPA_A, /* kappa_a(nfreq, nspec) (montecarlo_module) */
     RADMC_TABLE_MC_THERMEMIS_CUM, /* mc_cumulthermemis(ncells + 1), at the
                                      frequency of the run */
+    RADMC_TABLE_MC_KAPPA_G, /* kappa_g(nfreq, nspec) (montecarlo_module) */
     RADMC_NTABLES
 };
 enum {
@@ -156,7 +157,8 @@ int radmc_engine_set_itable(int id, const int *a, long long n0, long long n1);
 
 /* The thermal Monte Carlo (Bjorkman & Wood): nphot photons from the stars
    (luminosities lum(nstars), total starlum), iranfreqmode = interpolate,
-   coupled: itempdecoup = 0; adds the absorbed energies to
+   coupled: itempdecoup = 0, scatmode: scattering_mode (1-4); adds the
+   absorbed energies to
    cumulener[spec + nspec * cell] and the
    escaped photons to integerspec(nfreq). Needs the grid, the fields
    RHO_DUST and VOLUME, the sources, the spheres, the Monte Carlo
@@ -169,6 +171,7 @@ int radmc_engine_run_thermal(long long nphot,
     int                                mirror,
     int                                interpolate,
     int                                coupled,
+    int                                scatmode,
     int                                seed,
     double                            *cumulener,
     double                            *integerspec,
@@ -181,10 +184,11 @@ int radmc_engine_run_thermal(long long nphot,
    and the dust's thermal emission (therm, cumulative
    RADMC_TABLE_MC_THERMEMIS_CUM); adds the mean intensity to
    meanint[inu + ld * cell]. maxscat: mc_max_nr_scat_events (< 0: no
-   limit). fixed: fixed-point tallies (tally_mode = fixed), the same for
-   any number of threads. Needs the grid, the fields RHO_DUST and VOLUME,
-   the sources, the spheres and the Monte Carlo opacities. Returns 0 on
-   success; nstop gets the photons not launched (where Fortran stops). */
+   limit), scatmode: scattering_mode (1-4). fixed: fixed-point tallies
+   (tally_mode = fixed), the same for any number of threads. Needs the grid, the
+   fields RHO_DUST and VOLUME, the sources, the spheres and the Monte Carlo
+   opacities. Returns 0 on success; nstop gets the photons not launched (where
+   Fortran stops). */
 int radmc_engine_run_mono(int inu,
     long long                 nphot,
     const double             *lum,
@@ -192,6 +196,7 @@ int radmc_engine_run_mono(int inu,
     double                    therm,
     double                    maxtauabs,
     int                       maxscat,
+    int                       scatmode,
     int                       weighted,
     int                       mirror,
     int                       seed,

@@ -237,7 +237,12 @@ struct DeviceCopies {
 radmc::Mono on_device(radmc::Mono m, radmc::Model &md, DeviceCopies &dc) {
     for (int d = 0; d < 3; ++d)
         m.grid.xi[d] = dc.copy(m.grid.xi[d], m.grid.n[d] + 1);
-    for (auto *t : {&m.stars.pos,
+    for (auto *t : {&m.kappa_g,
+             &m.scat.mui,
+             &m.scat.zmatrix,
+             &m.scat.zcumul,
+             &m.scat.kappa_s,
+             &m.stars.pos,
              &m.stars.r,
              &m.stars.fraclum,
              &m.stars.lumcum,
@@ -285,6 +290,7 @@ extern "C" int radmc_engine_run_mono(int inu,
     double                               therm,
     double                               maxtauabs,
     int                                  maxscat,
+    int                                  scatmode,
     int                                  weighted,
     int                                  mirror,
     int                                  seed,
@@ -308,6 +314,9 @@ extern "C" int radmc_engine_run_mono(int inu,
             estar);
         m.rellimit                     = std::exp(-maxtauabs);
         m.maxscat                      = maxscat;
+        m.scatmode                     = scatmode;
+        std::uint64_t nfail            = 0;
+        m.fail                         = &nfail;
         const std::size_t            n = md.field[RADMC_FIELD_VOLUME].ncells();
         radmc::Buffer<double>        j(n);
         radmc::Buffer<std::uint64_t> q(fixed ? n : 0);
@@ -331,8 +340,11 @@ extern "C" int radmc_engine_run_mono(int inu,
             std::uint64_t(inu) * std::uint64_t(nphot)};
         if (backend_in_use == RADMC_BACKEND_CUDA) {
 #ifdef RADMC_CUDA
-            DeviceCopies      dc;
-            const radmc::Mono dm = on_device(m, md, dc);
+            DeviceCopies dc;
+            radmc::Mono  dm = on_device(m, md, dc);
+            radmc::Buffer<std::uint64_t, radmc::Space::Device> df(1);
+            RADMC_CUDA_CHECK(cudaMemset(df.data(), 0, sizeof(std::uint64_t)));
+            dm.fail = df.data();
             radmc::Buffer<double, radmc::Space::Device>        dj(n);
             radmc::Buffer<std::uint64_t, radmc::Space::Device> dq(
                 fixed ? n : 0);
@@ -350,10 +362,17 @@ extern "C" int radmc_engine_run_mono(int inu,
                     256);
             radmc::deep_copy(j, dj);
             if (fixed) radmc::deep_copy(q, dq);
+            RADMC_CUDA_CHECK(cudaMemcpy(&nfail,
+                df.data(),
+                sizeof(std::uint64_t),
+                cudaMemcpyDeviceToHost));
 #endif
         } else
             *nstop = radmc::mono_run<radmc::Host,
                 radmc::PhotonRng>(radmc::Host{}, m, nphot, rng, t, 4096, 64);
+        if (nfail)
+            throw std::runtime_error("a scattering species or direction out "
+                                     "of range (where Fortran stops)");
         const radmc::CellView<double> vol = md.field[RADMC_FIELD_VOLUME].host();
         for (std::size_t c = 0; c < n; ++c) {
             if (fixed && q.data()[c] >> 62)
@@ -377,6 +396,7 @@ extern "C" int radmc_engine_run_thermal(long long nphot,
     int                                           mirror,
     int                                           interpolate,
     int                                           coupled,
+    int                                           scatmode,
     int                                           seed,
     double                                       *cumulener,
     double                                       *integerspec,
@@ -396,7 +416,7 @@ extern "C" int radmc_engine_run_thermal(long long nphot,
         const std::size_t     n  = md.field[RADMC_FIELD_VOLUME].ncells();
         const int             ns = t.m.nspec();
         const std::size_t     nf = t.m.kappa_a.n0;
-        if (ns > radmc::thermal_max_species)
+        if (ns > radmc::mc_max_species)
             throw std::runtime_error("too many dust species");
         radmc::Buffer<double>        e(n * ns);
         radmc::Buffer<std::uint64_t> spec(nf + 1); // + temperature failures
@@ -406,7 +426,8 @@ extern "C" int radmc_engine_run_thermal(long long nphot,
         t.coupled     = coupled != 0;
         t.cumen       = e.data();
         t.spec        = spec.data();
-        t.fail        = spec.data() + nf;
+        t.m.fail      = spec.data() + nf;
+        t.m.scatmode  = scatmode;
         const radmc::PhiloxIds rng{std::uint32_t(seed), 0};
         if (backend_in_use == RADMC_BACKEND_CUDA) {
 #ifdef RADMC_CUDA
@@ -423,9 +444,9 @@ extern "C" int radmc_engine_run_thermal(long long nphot,
             RADMC_CUDA_CHECK(cudaMemset(de.data(), 0, n * ns * sizeof(double)));
             RADMC_CUDA_CHECK(
                 cudaMemset(ds.data(), 0, (nf + 1) * sizeof(std::uint64_t)));
-            d.cumen = de.data();
-            d.spec  = ds.data();
-            d.fail  = ds.data() + nf;
+            d.cumen  = de.data();
+            d.spec   = ds.data();
+            d.m.fail = ds.data() + nf;
             *nstop =
                 radmc::run_photons<radmc::Cuda, radmc::PhotonRng>(radmc::Cuda{},
                     radmc::ThermalKernel{d},
@@ -445,7 +466,9 @@ extern "C" int radmc_engine_run_thermal(long long nphot,
                     4096,
                     64);
         if (spec.data()[nf])
-            throw std::runtime_error("Too high temperature discovered");
+            throw std::runtime_error("Too high temperature discovered, or a "
+                                     "scattering species or direction out of "
+                                     "range (where Fortran stops)");
         for (std::size_t i = 0; i < n * ns; ++i) cumulener[i] += e.data()[i];
         for (std::size_t i = 0; i < nf; ++i) integerspec[i] += spec.data()[i];
         return 0;

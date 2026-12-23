@@ -113,21 +113,26 @@ def write_octree(d, coord, xi, layers=None, levels=3, p=0.4, seed=1):
     return d
 
 
-def mc_octree(d, name, model, **keys):
-    """model's stars and dust on oct-tree name of OCTREES, its lengths in
-    AU (so that the temperatures fit the tables), one density per leaf."""
-    coord, xi = OCTREES[name]
+def mc_grid(d, name, model, **keys):
+    """model's stars and dust on grid name of OCTREES (oct-trees) or SPHER
+    (regular spherical), its lengths in AU (so that the temperatures fit
+    the tables), one density per cell."""
+    coord, xi = OCTREES[name] if name in OCTREES else (100, SPHER[name])
     au = 1.496e13
     xi = [
         [v * au for v in x] if coord < 100 or k == 0 else x
         for k, x in enumerate(xi)
     ]
-    write_octree(d, coord, xi)
+    if name in OCTREES:
+        write_octree(d, coord, xi)
+        n = int((d / "amr_grid.inp").read_text().split("\n")[6].split()[1])
+    else:
+        write_grid(d, xi, coord)
+        n = math.prod(len(x) - 1 for x in xi)
     src = prepare(model, d.parent / f"{d.name}_model", **keys)
     for f in src.iterdir():
         if f.is_file() and f.name not in ("amr_grid.inp", "dust_density.inp"):
             shutil.copy(f, d / f.name)
-    n = int((d / "amr_grid.inp").read_text().split("\n")[6].split()[1])
     rho = [1e-16 * (1 + i * 7919 % n / n) for i in range(n)]
     (d / "dust_density.inp").write_text(
         "\n".join(map(str, [1, n, 1, *rho])) + "\n"
@@ -485,25 +490,26 @@ def test_emit(model, nstars, radmc3d, tmp_path):
         ("run_spher2d_1_nomirror", None, {}),
         ("cart3d", None, {}),
         ("spher3dm", None, {}),
+        ("run_simple_2_scatiso", None, {"scattering_mode_max": 2}),
+        ("run_simple_2_scatmat", None, {"scattering_mode_max": 3}),
+        ("run_simple_2_scatmat", None, {"scattering_mode_max": 4}),
+        ("run_simple_1_twodustspec", None, {"scattering_mode_max": 2}),
+        ("spher3dx", None, {"scattering_mode_max": 2}),
     ],
 )
 def test_mono(model, nstars, keys, radmc3d, tmp_path):
     """The engine's monochromatic Monte Carlo == do_monte_carlo_scattering,
     bitwise, on Fortran's random numbers: stars (nstars of them; 0: none)
-    and the dust's thermal emission (cold: none), isotropic scattering,
-    weighted photons on and off, the scattering-event and absorption
-    limits."""
+    and the dust's thermal emission (cold: none), scattering isotropic,
+    Henyey-Greenstein (2) and tabulated (3, 4), weighted photons on and
+    off, the scattering-event and absorption limits."""
     from test_mono import mono_inputs
 
-    if model in OCTREES:
-        d = mc_octree(
-            tmp_path / model,
-            model,
-            "run_simple_2_scatiso",
-            scattering_mode_max=1,
-        )
+    mode = {"scattering_mode_max": keys.pop("scattering_mode_max", 1)}
+    if model in OCTREES or model in SPHER:
+        d = mc_grid(tmp_path / model, model, "run_simple_2_scatiso", **mode)
     else:
-        d = prepare(model, tmp_path / model, scattering_mode_max=1)
+        d = prepare(model, tmp_path / model, **mode)
     if nstars == 0:
         (d / "stars.inp").unlink()
     elif nstars:
@@ -531,6 +537,12 @@ def test_mono(model, nstars, keys, radmc3d, tmp_path):
         ("cart3d", None, {}),
         ("spher2d", None, {}),
         ("spher3dm", None, {}),
+        ("run_simple_2_scatiso", None, {"scattering_mode_max": 2}),
+        ("run_simple_2_scatmat", None, {"scattering_mode_max": 3}),
+        ("run_simple_2_scatmat", 3, {"scattering_mode_max": 4}),
+        ("run_simple_1_twodustspec", None, {"scattering_mode_max": 2}),
+        ("wedge", None, {"scattering_mode_max": 2}),
+        ("sphere", None, {"scattering_mode_max": 2}),
     ],
 )
 def test_thermal(model, nstars, keys, radmc3d, tmp_path):
@@ -539,11 +551,12 @@ def test_thermal(model, nstars, keys, radmc3d, tmp_path):
     photons per frequency and dust temperatures; nstars stars, isotropic
     scattering, weighted photons on and off, both iranfreqmodes, two
     species with their own (itempdecoup = 1) or a common temperature;
+    scattering Henyey-Greenstein (2) and tabulated (3, 4);
     Cartesian and spherical grids (with and without a mirror), regular and
-    oct-trees (OCTREES, in AU)."""
+    oct-trees (OCTREES, SPHER, in AU)."""
     keys = {"nphot": 20_000, "scattering_mode_max": 1, **keys}
-    if model in OCTREES:
-        d = mc_octree(tmp_path / model, model, "run_simple_2_scatiso", **keys)
+    if model in OCTREES or model in SPHER:
+        d = mc_grid(tmp_path / model, model, "run_simple_2_scatiso", **keys)
     else:
         d = prepare(model, tmp_path / model, **keys)
     if nstars:

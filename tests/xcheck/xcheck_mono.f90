@@ -42,10 +42,10 @@ program xcheck_mono
   implicit none
   interface
      integer(c_long_long) function xcheck_mono_run(inu,nphot,lum,starlum, &
-          therm,maxtauabs,maxscat,weighted,mirror,meanint,ld,rnd,reseed) &
-          bind(c)
+          therm,maxtauabs,maxscat,scatmode,weighted,mirror,meanint,ld,rnd, &
+          reseed) bind(c)
        import :: c_int, c_long_long, c_double, c_funptr
-       integer(c_int), value :: inu, maxscat, weighted, mirror
+       integer(c_int), value :: inu, maxscat, scatmode, weighted, mirror
        integer(c_long_long), value :: nphot, ld
        real(c_double), value :: starlum, therm, maxtauabs
        real(c_double) :: lum(*), meanint(*)
@@ -122,13 +122,13 @@ program xcheck_mono
      if(nstars.gt.0) then
         nstop = nstop + xcheck_mono_run(inu-1,rt_mcparams%nphot_mono, &
              star_lum,starlumtot,mc_thermemistot,mc_scat_maxtauabs, &
-             mc_max_nr_scat_events,iwgt,igrid_mirror,e, &
+             mc_max_nr_scat_events,scattering_mode,iwgt,igrid_mirror,e, &
              int(mc_nrfreq,c_long_long),c_funloc(xcheck_ran2), &
              c_funloc(xcheck_ran2_reseed))
      else
         nstop = nstop + xcheck_mono_run(inu-1,rt_mcparams%nphot_mono, &
              dum,starlumtot,mc_thermemistot,mc_scat_maxtauabs, &
-             mc_max_nr_scat_events,iwgt,igrid_mirror,e, &
+             mc_max_nr_scat_events,scattering_mode,iwgt,igrid_mirror,e, &
              int(mc_nrfreq,c_long_long),c_funloc(xcheck_ran2), &
              c_funloc(xcheck_ran2_reseed))
      endif

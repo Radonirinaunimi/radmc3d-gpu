@@ -92,6 +92,7 @@ struct Model {
             {}};
         m.inu = inu, m.weighted = weighted, m.mirror = mirror;
         m.tree = tree, m.has_tree = has_tree;
+        m.kappa_g = table[RADMC_TABLE_MC_KAPPA_G].view(), m.scat = scat();
         if (grid.coord >= 100) m.faces = spher_faces();
         lumcum = Buffer<double>(m.stars.n() + 1);
         estar  = Buffer<double>(m.stars.n() + 1);

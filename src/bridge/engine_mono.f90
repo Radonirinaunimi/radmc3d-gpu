@@ -14,10 +14,11 @@ module engine_mono
   integer, parameter :: t_mc_thermemis_cum = 46   ! RADMC_TABLE_MC_*
   interface
      integer(c_int) function radmc_engine_run_mono(inu,nphot,lum,starlum, &
-          therm,maxtauabs,maxscat,weighted,mirror,seed,fixed,meanint,ld, &
-          nstop,msg,len) bind(c)
+          therm,maxtauabs,maxscat,scatmode,weighted,mirror,seed,fixed, &
+          meanint,ld,nstop,msg,len) bind(c)
        import :: c_int, c_long_long, c_double, c_char
-       integer(c_int), value :: inu, maxscat, weighted, mirror, seed, fixed
+       integer(c_int), value :: inu, maxscat, scatmode, weighted, mirror
+       integer(c_int), value :: seed, fixed
        integer(c_int), value :: len
        integer(c_long_long), value :: nphot, ld
        real(c_double), value :: starlum, therm, maxtauabs
@@ -26,10 +27,11 @@ module engine_mono
        character(kind=c_char) :: msg(*)
      end function radmc_engine_run_mono
      integer(c_int) function radmc_engine_run_thermal(nphot,lum,starlum, &
-          weighted,mirror,interpolate,coupled,seed,cumulener,integerspec, &
-          nstop,msg,len) bind(c)
+          weighted,mirror,interpolate,coupled,scatmode,seed,cumulener, &
+          integerspec,nstop,msg,len) bind(c)
        import :: c_int, c_long_long, c_double, c_char
        integer(c_int), value :: weighted, mirror, interpolate, coupled, seed
+       integer(c_int), value :: scatmode
        integer(c_int), value :: len
        integer(c_long_long), value :: nphot
        real(c_double), value :: starlum
@@ -71,11 +73,12 @@ function engine_mcmono(params,resetseed) result(done)
   why = ''
   if((igrid_type.ge.100).or.((igrid_coord.ge.10).and.(igrid_coord.lt.100)) &
        .or.(igrid_coord.ge.200)) why = 'only Cartesian and spherical grids yet'
-  if(scattering_mode.gt.1) why = 'only isotropic scattering yet'
+  if(scattering_mode.gt.4) why = 'no polarized scattering yet'
   if((nillum.gt.0).or.(incl_extlum.ne.0).or.(incl_stellarsrc.ne.0).or. &
        (incl_heatsource.ne.0).or.(incl_thermbc.ne.0).or.(incl_quantum.ne.0)) &
        why = 'only stars and thermal dust emission as sources yet'
   if(alignment_mode.gt.0) why = 'no aligned grains yet'
+  if(dust_nr_species.gt.16) why = 'at most 16 dust species'
   if((selectscat_iscat_first.ne.1).or.(selectscat_iscat_last.ne.1000000000)) &
        why = 'no scattering selection (analysis mode) yet'
   if((params%debug_write_stats.ne.0).or.(params%debug_write_path.ne.0)) &
@@ -118,14 +121,16 @@ function engine_mcmono(params,resetseed) result(done)
      if(nstars.gt.0) then
         ierr = radmc_engine_run_mono(inu-1,params%nphot_mono,star_lum, &
              starlumtot,mc_thermemistot,mc_scat_maxtauabs, &
-             mc_max_nr_scat_events,merge(1,0,mc_weighted_photons), &
+             mc_max_nr_scat_events,scattering_mode, &
+             merge(1,0,mc_weighted_photons), &
              igrid_mirror,abs(iseed),tally_mode,mcscat_meanint, &
              int(mc_nrfreq,c_long_long), &
              nstop,msg,len(msg))
      else
         ierr = radmc_engine_run_mono(inu-1,params%nphot_mono,dum, &
              starlumtot,mc_thermemistot,mc_scat_maxtauabs, &
-             mc_max_nr_scat_events,merge(1,0,mc_weighted_photons), &
+             mc_max_nr_scat_events,scattering_mode, &
+             merge(1,0,mc_weighted_photons), &
              igrid_mirror,abs(iseed),tally_mode,mcscat_meanint, &
              int(mc_nrfreq,c_long_long), &
              nstop,msg,len(msg))
@@ -172,7 +177,7 @@ function engine_mctherm(params,resetseed) result(done)
   why = ''
   if((igrid_type.ge.100).or.((igrid_coord.ge.10).and.(igrid_coord.lt.100)) &
        .or.(igrid_coord.ge.200)) why = 'only Cartesian and spherical grids yet'
-  if(scattering_mode.gt.1) why = 'only isotropic scattering yet'
+  if(scattering_mode.gt.4) why = 'no polarized scattering yet'
   if((nstars.eq.0).or.(nillum.gt.0).or.(incl_extlum.ne.0).or. &
        (incl_stellarsrc.ne.0).or.(incl_heatsource.ne.0).or. &
        (incl_thermbc.ne.0).or.(incl_quantum.ne.0)) &
@@ -226,7 +231,8 @@ function engine_mctherm(params,resetseed) result(done)
   if(igrid_coord.ge.100) call engine_export_rays()
   ierr = radmc_engine_run_thermal(params%nphot_therm,star_lum,starlumtot, &
        merge(1,0,mc_weighted_photons),igrid_mirror,params%iranfreqmode, &
-       merge(1,0,params%itempdecoup.eq.0),abs(iseed),mc_cumulener, &
+       merge(1,0,params%itempdecoup.eq.0),scattering_mode,abs(iseed), &
+       mc_cumulener, &
        mc_integerspec,nstop,msg,len(msg))
   if(ierr.ne.0) then
      write(stdo,*) 'ERROR: compute_backend: ',msg(1:index(msg,c_null_char)-1)

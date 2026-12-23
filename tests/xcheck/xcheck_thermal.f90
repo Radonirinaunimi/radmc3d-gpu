@@ -46,11 +46,11 @@ program xcheck_thermal
   implicit none
   interface
      integer(c_long_long) function xcheck_thermal_run(nphot,lum,starlum, &
-          weighted,mirror,interpolate,coupled,cumulener,integerspec,rnd, &
-          reseed) &
-          bind(c)
+          weighted,mirror,interpolate,coupled,scatmode,cumulener, &
+          integerspec,rnd,reseed) bind(c)
        import :: c_int, c_long_long, c_double, c_funptr
        integer(c_int), value :: weighted, mirror, interpolate, coupled
+       integer(c_int), value :: scatmode
        integer(c_long_long), value :: nphot
        real(c_double), value :: starlum
        real(c_double) :: lum(*), cumulener(*), integerspec(*)
@@ -132,7 +132,7 @@ program xcheck_thermal
   if(igrid_coord.ge.100) call engine_export_rays()
   nstop = xcheck_thermal_run(rt_mcparams%nphot_therm,star_lum,starlumtot, &
        iwgt,igrid_mirror,rt_mcparams%iranfreqmode, &
-       merge(1,0,rt_mcparams%itempdecoup.eq.0),mc_cumulener, &
+       merge(1,0,rt_mcparams%itempdecoup.eq.0),scattering_mode,mc_cumulener, &
        mc_integerspec,c_funloc(xcheck_ran2),c_funloc(xcheck_ran2_reseed))
   call engine_final_dusttemp(rt_mcparams)
   nbad(1) = count(mc_cumulener(:,1:nrcells).ne.fe)

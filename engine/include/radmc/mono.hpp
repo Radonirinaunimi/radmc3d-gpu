@@ -1,7 +1,8 @@
 // The monochromatic Monte Carlo for the mean intensity: do_monte_carlo_
 // scattering (meanint), walk_full_path_scat and walk_cells_scat of
 // montecarlo_module, with the same arithmetic and order of random numbers.
-// Sources: stars and the dust's thermal emission; isotropic scattering;
+// Sources: stars and the dust's thermal emission; scattering isotropic,
+// Henyey-Greenstein or tabulated (scattering_mode 1-4, unpolarized);
 // Cartesian and spherical grids, regular or oct-tree.
 #pragma once
 
@@ -12,8 +13,11 @@
 #include <radmc/launch.hpp>
 #include <radmc/philox.hpp>
 #include <radmc/raytrace.hpp>
+#include <radmc/sample.hpp>
 
 namespace radmc {
+
+constexpr int mc_max_species = 16;
 
 // The model at one frequency inu of the Monte Carlo
 struct Mono {
@@ -32,9 +36,55 @@ struct Mono {
     bool              weighted = true, mirror = false;
     Octree            tree{}; // if has_tree (tree.base == grid)
     bool              has_tree = false;
-    SpherFaces        faces{}; // spherical grids
+    SpherFaces        faces{};        // spherical grids
+    int               scatmode = 1;   // scattering_mode, 1-4
+    TableView<double> kappa_g{};      // (mc_nrfreq, nspec), mode 2
+    ScatTable         scat{};         // modes 3, 4
+    std::uint64_t    *fail = nullptr; // photons where Fortran stops
     RADMC_HD int      nspec() const { return rho.ncomp; }
 };
+
+// The photon ends where Fortran would stop; counted in m.fail
+RADMC_HD bool fail(const Mono &m) {
+    if (m.fail) atomic_add(m.fail, std::uint64_t(1));
+    return true;
+}
+
+// The scattering species (0-based), by its share of the scattering
+// opacities as (alphacum of walk_cells_*); with isotropic scattering the
+// number Fortran draws anyway. -1 where Fortran stops.
+template <class Rng>
+RADMC_HD int scat_species(const Mono &m, Rng &rng, const double *as) {
+    const int ns = m.nspec();
+    if (m.scatmode <= 1) {
+        rng.uniform();
+        return 0;
+    }
+    double cum[mc_max_species + 1];
+    cum[0] = 0;
+    for (int k = 0; k < ns; ++k) cum[k + 1] = cum[k] + as[k];
+    if (cum[ns] <= 0) return -1;
+    for (int k = 0; k < ns; ++k) cum[k] = cum[k] / cum[ns];
+    cum[ns]     = 1;
+    const int j = hunt(cum, ns + 1, rng.uniform());
+    return j < 1 || j > ns ? -1 : j - 1;
+}
+
+// The direction after scattering by species s at frequency inu, as
+// walk_full_path_*; false where Fortran stops
+template <class Rng>
+RADMC_HD bool scat_dir(const Mono &m, Rng &rng, int inu, int s, double dir[3]) {
+    if (m.scatmode <= 1) {
+        random_dir(rng, dir);
+        return true;
+    }
+    double d[3];
+    if (m.scatmode == 2) hg_random_dir(rng, m.kappa_g(inu, s), d);
+    else if (!m.scat.random_dir(rng, inu, s, d)) return false;
+    rotate_vec(d, dir);
+    for (int e = 0; e < 3; ++e) dir[e] = d[e];
+    return true;
+}
 
 // The photon's next cell crossing, on m's kind of grid
 RADMC_HD RayStep next_crossing(const Mono &m, RayState &r) {
@@ -154,11 +204,12 @@ mono_event(const Mono &m, Rng &rng, MonoPhoton &p, const Tally &t) {
     const double dx = p.r.pos[0] - prev[0], dy = p.r.pos[1] - prev[1],
                  dz = p.r.pos[2] - prev[2];
     const double ds = std::sqrt(dx * dx + dy * dy + dz * dz);
-    double       aa = 0, as = 0, dtau = 0;
+    double       aa = 0, as = 0, dtau = 0, asp[mc_max_species];
     if (c >= 0) {
         for (int k = 0; k < m.nspec(); ++k) {
-            aa = aa + (m.rho(c, k) * m.kappa_a(m.inu, k) + 1e-99);
-            as = as + (m.rho(c, k) * m.kappa_s(m.inu, k) + 1e-99);
+            asp[k] = m.rho(c, k) * m.kappa_s(m.inu, k) + 1e-99;
+            aa     = aa + (m.rho(c, k) * m.kappa_a(m.inu, k) + 1e-99);
+            as     = as + asp[k];
         }
         dtau = as * ds;
     }
@@ -178,12 +229,13 @@ mono_event(const Mono &m, Rng &rng, MonoPhoton &p, const Tally &t) {
         const double fr = (p.taupath - p.tau) / dtau;
         for (int e = 0; e < 3; ++e)
             p.r.pos[e] = prev[e] + fr * (p.r.pos[e] - prev[e]);
-        p.r.dir[2] = prevdirz;
-        p.r.cell   = c;
-        rng.uniform(); // Fortran draws one here (the species if anisotropic)
+        p.r.dir[2]   = prevdirz;
+        p.r.cell     = c;
+        const int sp = scat_species(m, rng, asp);
+        if (sp < 0) return fail(m);
         if (p.ener <= m.rellimit * p.ener0 || destroyed) return true;
         if (++p.nscat == m.maxscat) return true;
-        random_dir(rng, p.r.dir);
+        if (!scat_dir(m, rng, m.inu, sp, p.r.dir)) return fail(m);
         p.tau     = 0;
         p.taupath = -std::log(1 - rng.uniform());
         return false;

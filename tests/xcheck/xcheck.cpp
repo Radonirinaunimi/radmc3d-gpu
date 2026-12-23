@@ -284,6 +284,7 @@ extern "C" long long xcheck_mono_run(int inu,
     double                               therm,
     double                               maxtauabs,
     int                                  maxscat,
+    int                                  scatmode,
     int                                  weighted,
     int                                  mirror,
     double                              *meanint,
@@ -303,6 +304,9 @@ extern "C" long long xcheck_mono_run(int inu,
         estar);
     m.rellimit              = std::exp(-maxtauabs);
     m.maxscat               = maxscat;
+    m.scatmode              = scatmode;
+    std::uint64_t nfail     = 0;
+    m.fail                  = &nfail;
     const std::size_t     n = md.field[RADMC_FIELD_VOLUME].ncells();
     radmc::Buffer<double> j(n);
     for (std::size_t c = 0; c < n; ++c) j.data()[c] = 0;
@@ -318,7 +322,7 @@ extern "C" long long xcheck_mono_run(int inu,
         1,
         1 << 30);
     for (std::size_t c = 0; c < n; ++c) meanint[inu + ld * c] += j.data()[c];
-    return ns;
+    return ns + nfail;
 }
 
 // The thermal Monte Carlo on Fortran's ran2 numbers, one slot: adds to
@@ -330,6 +334,7 @@ extern "C" long long xcheck_thermal_run(long long nphot,
     int                                           mirror,
     int                                           interpolate,
     int                                           coupled,
+    int                                           scatmode,
     double                                       *cumulener,
     double                                       *integerspec,
     double (*ran2)(),
@@ -353,7 +358,8 @@ extern "C" long long xcheck_thermal_run(long long nphot,
     t.coupled     = coupled != 0;
     t.cumen       = e.data();
     t.spec        = spec.data();
-    t.fail        = spec.data() + nf;
+    t.m.fail      = spec.data() + nf;
+    t.m.scatmode  = scatmode;
     auto rng      = [ran2, reseed](std::uint64_t id) {
         if (id == 0) reseed();
         return FortranRng{ran2};

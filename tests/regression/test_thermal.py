@@ -3,7 +3,7 @@ ensemble of Fortran runs with other seeds."""
 
 import numpy as np
 import pytest
-from compare import agree, read_dust_temperature
+from compare import BIAS_MAX, agree, read_dust_temperature
 from conftest import prepare, run, thicken
 
 pytestmark = [pytest.mark.fortran, pytest.mark.stats]
@@ -18,7 +18,11 @@ pytestmark = [pytest.mark.fortran, pytest.mark.stats]
 # walk: chi2 <= 1.75, |bias| <= 0.30, >= 3.5;
 # run_simple_1_thermbc: chi2 <= 1.03, |bias| <= 0.06, >= 0.94;
 # run_simple_1 with all sources: chi2 <= 1.05, |bias| <= 0.02, * 1.05:
-# >= 0.85 (* 1.03: 0.52, not caught)
+# >= 0.85 (* 1.03: 0.52, not caught);
+# run_1dpp_dust (a slab: its cells move together, so the bias of the same
+# code scatters more), 12 seeds of each: Fortran |bias| <= 0.69, cpu <=
+# 1.21 (means -0.22, -0.35), * 1.03: >= 16.8; with a beam, 4 seeds: Fortran
+# <= 1.07, cpu <= 0.84, * 1.03: >= 8.5. Their limit: bias 2.
 K, NPHOT = 8, 100_000
 
 
@@ -30,19 +34,25 @@ MODELS = [
     ("run_ppdisk_simple_1", {"modified_random_walk": 1, "thick": 1e3}),
     ("run_simple_1_thermbc", {}),
     ("run_simple_1", {"sources": 1}),
+    ("run_1dpp_dust", {"bias": 2}),
+    ("run_1dpp_dust", {"illum": 1, "bias": 2}),
 ]
 
 
 def mctherm(radmc3d, d, model, keys, backend, seed, threads):
     """Dust temperatures of one mctherm run of model in d (densities times
     keys' thick; with keys' sources all kinds, no star spheres: Fortran
-    stops on them in Cartesian grids)."""
-    from test_xcheck import add_sources
+    stops on them in Cartesian grids; with keys' illum, a beam)."""
+    from test_xcheck import add_illum, add_sources
 
     d, keys = d / f"{backend}{-seed}", dict(keys)
     f, src = keys.pop("thick", 1), keys.pop("sources", 0)
+    illum = keys.pop("illum", 0)
+    keys.pop("bias", 0)
     prepare(model, d, nphot=NPHOT, iseed=seed, compute_backend=backend, **keys)
     thicken(d, f)
+    if illum:  # a beam at 80 degrees (as the example's commented one)
+        add_illum(d, [(80, 0, 1e-10)])
     if src:
         add_sources(d, thermbc=True, spheres=False)
     r = run([radmc3d, "mctherm", "setthreads", str(threads)], d)
@@ -64,7 +74,9 @@ def test_mctherm_engine_agrees_with_fortran(
         mctherm(radmc3d, tmp_path, model, keys, "fortran", -1000 * (s + 1), 1)
         for s in range(K)
     ]
-    ok, chi2, bias = agree(x, np.array(runs))
+    ok, chi2, bias = agree(
+        x, np.array(runs), bias_max=keys.get("bias", BIAS_MAX)
+    )
     assert ok, f"chi2 = {chi2:.3f}, bias = {bias:+.3f}"
 
 

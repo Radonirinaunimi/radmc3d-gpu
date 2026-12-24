@@ -257,6 +257,10 @@ radmc::Mono on_device(radmc::Mono m, radmc::Model &md, DeviceCopies &dc) {
              &m.stars.lumcum,
              &m.stars.spec_cum,
              &m.stars.contsph,
+             &m.stars.ill_cost,
+             &m.stars.ill_phi,
+             &m.stars.ill_flux,
+             &m.stars.ill_spec,
              &m.spheres.s,
              &m.kappa_a,
              &m.kappa_s,
@@ -364,8 +368,11 @@ extern "C" int radmc_engine_run_mono(int inu,
             // times 2^-38 (a segment is shorter than the diagonal)
             double e = m.eall, l2 = 0;
             for (double x : m.esrc) e = std::max(e, x);
-            for (int i = 0; i < m.stars.n(); ++i) e = std::max(e, m.estar(i));
-            for (int d = 0; d < 3; ++d) {
+            for (int i = 0; i < m.stars.n() + m.stars.nill(); ++i)
+                e = std::max(e, m.estar(i));
+            // (plane-parallel: the active dimensions; x, y walls at 1e90)
+            for (int d = m.grid.coord == 10 ? 2 : m.grid.coord == 20; d < 3;
+                ++d) {
                 const double w = m.grid.xi[d][m.grid.n[d]] - m.grid.xi[d][0];
                 l2             = l2 + w * w;
             }

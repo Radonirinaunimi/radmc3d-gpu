@@ -67,7 +67,11 @@ struct Model {
             t(RADMC_TABLE_STAR_SPEC_CUM),
             t(RADMC_TABLE_CONTSPH),
             itable[RADMC_ITABLE_STAR_CELL].view(),
-            sph.a && sph(0) != 0};
+            sph.a && sph(0) != 0,
+            t(RADMC_TABLE_ILLUM_COSTHETA),
+            t(RADMC_TABLE_ILLUM_PHI),
+            t(RADMC_TABLE_ILLUM_FLUXTOT),
+            t(RADMC_TABLE_ILLUM_SPEC_CUM)};
     }
     // The monochromatic Monte Carlo's model at frequency inu, with its
     // energies and source shares (mono_setup) in lumcum, estar
@@ -97,8 +101,8 @@ struct Model {
             table[RADMC_TABLE_SCAT_THETAI].view(),
             table[RADMC_TABLE_POL_PHI].view()};
         if (grid.coord >= 100) m.faces = spher_faces();
-        lumcum              = Buffer<double>(m.stars.n() + 1);
-        estar               = Buffer<double>(m.stars.n() + 1);
+        lumcum              = Buffer<double>(m.stars.n() + m.stars.nill() + 1);
+        estar               = Buffer<double>(m.stars.n() + m.stars.nill() + 1);
         auto t              = [&](int id) { return table[id].view(); };
         m.src               = {t(RADMC_TABLE_HEATSOURCE_CUM),
             t(RADMC_TABLE_EXTLUM_CUM),

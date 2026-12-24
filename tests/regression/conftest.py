@@ -68,7 +68,9 @@ def prepare(model, d, **inp):
     if BACKEND != "fortran":
         inp = {"compute_backend": BACKEND, **inp}
     shutil.copytree(ROOT / "examples" / model, d)
-    env = {**os.environ, "PYTHONPATH": str(ROOT / "python" / "radmc3dPy")}
+    py = ROOT / "python"  # radmc3d_tools imports its modules by bare name
+    path = [py / "radmc3dPy", py, py / "radmc3d_tools"]
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(map(str, path))}
     run([sys.executable, "problem_setup.py"], d, check=True, env=env)
     f = d / "radmc3d.inp"
     lines = [

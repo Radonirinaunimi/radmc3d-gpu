@@ -63,14 +63,24 @@ RADMC_HD bool thermal_emit(const Thermal &t, Rng &rng, ThermalPhoton &p) {
     p.same   = 0;
     if (k == 5) {
         Launch l;
-        if (!emit_star(rng, m.stars, m.mirror, m.weighted, l)) return false;
+        if (!(m.stars.n() > 0 ? emit_star(rng, m.stars, m.mirror, m.weighted, l)
+                              : emit_illum(rng, m.stars, m.grid, l)))
+            return false;
         for (int e = 0; e < 3; ++e) p.r.pos[e] = l.x[e], p.r.dir[e] = l.d[e];
         p.r.cell = l.cell;
         if (m.weighted) p.energy = m.estar(l.star);
         p.inu = star_freq(rng, m.stars, l.star);
     } else if (k == 4) {
         int idir, ilr;
-        if (!emit_bc(rng, sr, m.grid.xi, m.grid.n, p.r.pos, p.r.dir, idir, ilr))
+        if (!emit_bc(rng,
+                sr,
+                m.grid.xi,
+                m.grid.n,
+                m.grid.coord,
+                p.r.pos,
+                p.r.dir,
+                idir,
+                ilr))
             return !fail(m);
         p.r.cell = locate(m, p.r.pos);
         p.inu    = freq(&sr.bc_spec(0, ilr + 2 * idir));

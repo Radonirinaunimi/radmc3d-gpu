@@ -120,10 +120,16 @@ def mc_grid(d, name, model, **keys):
     """model's stars and dust on grid name of OCTREES (oct-trees) or SPHER
     (regular spherical), its lengths in AU (so that the temperatures fit
     the tables), one density per cell."""
-    coord, xi = OCTREES[name] if name in OCTREES else (100, SPHER[name])
+    coord, xi = (
+        OCTREES[name]
+        if name in OCTREES
+        else PARALLEL.get(name, (100, SPHER.get(name)))
+    )
     au = 1.496e13
     xi = [
-        [v * au for v in x] if coord < 100 or k == 0 else x
+        [v * au if abs(v) < 1e80 else v for v in x]
+        if coord < 100 or k == 0
+        else x
         for k, x in enumerate(xi)
     ]
     if name in OCTREES:
@@ -133,8 +139,10 @@ def mc_grid(d, name, model, **keys):
         write_grid(d, xi, coord)
         n = math.prod(len(x) - 1 for x in xi)
     src = prepare(model, d.parent / f"{d.name}_model", **keys)
+    skip = ("amr_grid.inp", "dust_density.inp")
+    skip += ("stars.inp",) if name in PARALLEL else ()  # Fortran stops
     for f in src.iterdir():
-        if f.is_file() and f.name not in ("amr_grid.inp", "dust_density.inp"):
+        if f.is_file() and f.name not in skip:
             shutil.copy(f, d / f.name)
     rho = [1e-16 * (1 + i * 7919 % n / n) for i in range(n)]
     (d / "dust_density.inp").write_text(
@@ -434,6 +442,17 @@ def test_sample_pos(name, radmc3d, tmp_path):
     else:
         prepare(name, d)
     xcheck(radmc3d, d, "sample", "sample mismatches:            0", "pos")
+
+
+def add_illum(d, beams):
+    """illum.inp with beams (inclination, phi in degrees, flux): fluxes
+    per wavelength of wavelength_micron.inp, flux * (1, 2, 3, 1, ...)."""
+    lam = (d / "wavelength_micron.inp").read_text().split()[1:]
+    lines = [2, f"{len(beams)} {len(lam)}"]
+    lines += [f"{float(i)} {float(p)}" for i, p, _ in beams] + lam
+    for _, _, f in beams:
+        lines += [f * (1 + i % 3) for i in range(len(lam))]
+    (d / "illum.inp").write_text("\n".join(map(str, lines)) + "\n")
 
 
 def write_stars(d, n=3):
@@ -779,6 +798,11 @@ SOURCE_FILES = {
         ("run_spher2d_1_nomirror", "ext ssrc", {}),
         ("cart3d", "ext heat ssrc bc", {}),
         ("spher3dm", "ext heat ssrc", {"scattering_mode_max": 2}),
+        ("pp1d", "illum bc", {}),
+        ("pp1d", "illum bc heat ssrc", {"mc_weighted_photons": 0}),
+        ("pp1d", "heat", {}),
+        ("pp2d", "bc heat ssrc", {}),
+        ("pp2d", "bc", {"mc_weighted_photons": 0}),
     ],
 )
 def test_mc_sources(model, kinds, keys, what, radmc3d, tmp_path):
@@ -789,14 +813,15 @@ def test_mc_sources(model, kinds, keys, what, radmc3d, tmp_path):
     by one and
     together, weighted photons on and off; spherical grids with and
     without a mirror, oct-trees; stars as spheres in spherical grids
-    (Fortran stops on them in Cartesian ones)."""
+    (Fortran stops on them in Cartesian ones); plane-parallel grids, with
+    illumination beams (illum) in 1-D, without stars (Fortran stops)."""
     from test_mono import mono_inputs
 
     keys = dict(keys)  # shared by both values of what
     mode = {"scattering_mode_max": keys.pop("scattering_mode_max", 1)}
     if what == "thermal":
         mode |= {"nphot": 20_000, **keys}
-    if model in OCTREES or model in SPHER:
+    if model in OCTREES or model in SPHER or model in PARALLEL:
         d = mc_grid(tmp_path / model, model, "run_simple_2_scatiso", **mode)
     else:
         d = prepare(model, tmp_path / model, **mode)
@@ -806,6 +831,12 @@ def test_mc_sources(model, kinds, keys, what, radmc3d, tmp_path):
         for k, files in SOURCE_FILES.items():
             for f in files if k not in kinds else []:
                 (d / f).unlink()
+    if model in PARALLEL:  # no external field: its sphere would be 1e90
+        (d / "external_source.inp").unlink(missing_ok=True)
+        with open(d / "radmc3d.inp", "a") as f:
+            f.write("thermal_boundary_yl = 60.\n" if model == "pp2d" else "")
+    if "illum" in kinds:  # from above at 30 degrees, from below at 120
+        add_illum(d, [(30, 0, 1e-9), (120, 40, 2e-9)])
     if what == "mono":
         mono_inputs(d, **keys)
         xcheck(radmc3d, d, "mono", "meanint mismatches:            0")

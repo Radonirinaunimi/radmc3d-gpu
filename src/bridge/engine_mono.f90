@@ -107,11 +107,10 @@ function engine_mcrun(params,resetseed,scatsrc) result(done)
   done = .false.
   if(compute_backend.eq.0) return
   why = ''
-  if((igrid_type.ge.100).or.((igrid_coord.ge.10).and.(igrid_coord.lt.100)) &
-       .or.(igrid_coord.ge.200)) why = 'only Cartesian and spherical grids yet'
+  if((igrid_type.ge.100).or.(igrid_coord.ge.200)) &
+       why = 'only Cartesian and spherical grids yet'
   if(scatsrc.and.(mcscat_nrdirs.gt.1).and..not.dust_2daniso) &
        why = 'several scattering directions'
-  if(nillum.gt.0) why = 'no illumination of plane-parallel slabs yet'
   if(incl_quantum.ne.0) why = 'quantum-heated grains (Fortran stops on them)'
   if(dust_nr_species.gt.16) why = 'at most 16 dust species'
   if((debug_check_all.ne.0).and.(igrid_coord.ge.100)) &
@@ -236,9 +235,8 @@ function engine_mctherm(params,resetseed) result(done)
   if(compute_backend.eq.0) return
   call read_dustdata(1)  ! as montecarlo_init, for scattering_mode and species
   why = ''
-  if((igrid_type.ge.100).or.((igrid_coord.ge.10).and.(igrid_coord.lt.100)) &
-       .or.(igrid_coord.ge.200)) why = 'only Cartesian and spherical grids yet'
-  if(nillum.gt.0) why = 'no illumination of plane-parallel slabs yet'
+  if((igrid_type.ge.100).or.(igrid_coord.ge.200)) &
+       why = 'only Cartesian and spherical grids yet'
   if(incl_quantum.ne.0) why = 'quantum-heated grains (Fortran stops on them)'
   if(params%ifast.ne.0) why = 'no ifast yet'
   if(params%mod_random_walk.and.(scattering_mode.ge.5)) &

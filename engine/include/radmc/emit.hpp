@@ -4,16 +4,21 @@
 #pragma once
 
 #include <cmath>
+#include <radmc/grid.hpp>
 #include <radmc/sample.hpp>
 
 namespace radmc {
 
-// The stars as montecarlo_compute_total_luminosities leaves them
+// The stars as montecarlo_compute_total_luminosities leaves them; without
+// stars, the illumination beams of a 1-D plane-parallel grid (illum_*;
+// lumcum, the driver's estar and the frequency pick are then theirs)
 struct Stars {
     TableView<double> pos, r, fraclum, lumcum, spec_cum, contsph;
     TableView<int>    cell; // star_cellindex: 1-based, 0 outside the grid
     bool              sphere = false; // star_sphere
+    TableView<double> ill_cost{}, ill_phi{}, ill_flux{}, ill_spec{};
     RADMC_HD int      n() const { return int(r.n0); }
+    RADMC_HD int      nill() const { return n() > 0 ? 0 : int(ill_flux.n0); }
 };
 
 // The other sources, as montecarlo_compute_total_luminosities (thermal) or
@@ -81,13 +86,15 @@ RADMC_HD void emit_extlum(Rng &rng,
 }
 
 // From a thermal boundary of the Cartesian grid xi (n cells per
-// dimension): position x, direction d, the wall (idir 0-2, ilr 0 lower,
-// 1 upper); false where Fortran stops
+// dimension, igrid_coord coord): position x, direction d, the wall (idir
+// 0-2, ilr 0 lower, 1 upper); false where Fortran stops. (Fortran's stop
+// on plane-parallel x, y walls is unreachable: they have no luminosity.)
 template <class Rng>
 RADMC_HD bool emit_bc(Rng &rng,
     const Sources         &s,
     const double *const   *xi,
     const int             *n,
+    int                    coord,
     double                 x[3],
     double                 d[3],
     int                   &idir,
@@ -105,9 +112,13 @@ RADMC_HD bool emit_bc(Rng &rng,
     const double eps = s.bc_eps(ilr, idir);
     x[idir]          = ilr == 0 ? xi[idir][0] + eps : xi[idir][n[idir]] - eps;
     d[idir]          = ilr == 0 ? perp : -perp;
-    for (int e = 0; e < 3; ++e)
-        if (e != idir)
-            x[e] = xi[e][0] + rng.uniform() * (xi[e][n[e] - 1] - xi[e][0]);
+    for (int e = 0; e < 3; ++e) // plane-parallel x (and for 1-D y) is 0
+        if (e != idir) {
+            const double rn = rng.uniform();
+            x[e] = e < (coord == 10 ? 2 : coord == 20)
+                       ? 0
+                       : xi[e][0] + rn * (xi[e][n[e] - 1] - xi[e][0]);
+        }
     return true;
 }
 
@@ -166,10 +177,33 @@ emit_star(Rng &rng, const Stars &s, bool mirror, bool weighted, Launch &l) {
     return true;
 }
 
-// Frequency (0-based) from star i's spectrum: the thermal Monte Carlo's
-// pick after the launch (the monochromatic one has its frequency)
+// An illumination beam (by lumcum) of the 1-D plane-parallel grid g: from
+// x = y = 0, a grid height above (or below) the slab, along -(its
+// direction to the source); false where Fortran stops
+template <class Rng>
+RADMC_HD bool
+emit_illum(Rng &rng, const Stars &s, const RegularGrid &g, Launch &l) {
+    int i = 0;
+    if (s.nill() > 1) {
+        i = hunt(s.lumcum.a, s.nill() + 1, rng.uniform()) - 1;
+        if (i < 0 || i >= s.nill()) return false;
+    }
+    const double z0 = g.xi[2][0], z1 = g.xi[2][g.n[2]], c = s.ill_cost(i);
+    l.star = i, l.cell = -1;
+    l.x[0] = l.x[1] = 0;
+    l.x[2]          = c > 0 ? z1 + std::fabs(z1 - z0) : z0 - std::fabs(z1 - z0);
+    l.d[2]          = -c;
+    const double dum = std::sqrt(1 - c * c);
+    l.d[1]           = dum * std::cos(s.ill_phi(i)),
+    l.d[0]           = dum * std::sin(s.ill_phi(i));
+    return true;
+}
+
+// Frequency (0-based) from star (or beam) i's spectrum: the thermal Monte
+// Carlo's pick after the launch (the monochromatic one has its frequency)
 template <class Rng> RADMC_HD int star_freq(Rng &rng, const Stars &s, int i) {
-    return hunt(&s.spec_cum(0, i), int(s.spec_cum.n0), rng.uniform()) - 1;
+    const TableView<double> &c = s.n() > 0 ? s.spec_cum : s.ill_spec;
+    return hunt(&c(0, i), int(c.n0), rng.uniform()) - 1;
 }
 
 } // namespace radmc

@@ -172,7 +172,10 @@ RADMC_HD int cell_source(const Mono &m,
 // (monochromatic) or heatsourcelumtot (thermal), emisquanttot, extlumtot,
 // stellarsrclumtot, mc_bc_lumall. lumcum (nstars + 1) is built here: equal
 // shares per star with weighted photons, as Fortran; else cumulative by
-// luminosity (Fortran's star_lumcum is not cumulative).
+// luminosity (Fortran's star_lumcum is not cumulative). Without stars the
+// illumination beams take their place (fluxes illum_fluxtot, in starlum),
+// as Fortran: energies without the mirror factor, and cumulative fluxes
+// over starlum.
 inline void mono_setup(Mono &m,
     const double            *lum,
     double                   starlum,
@@ -180,9 +183,11 @@ inline void mono_setup(Mono &m,
     long long                nphot,
     double                  *lumcum,
     double                  *estar) {
-    const int    n    = m.stars.n();
+    const bool   ill  = m.stars.nill() > 0;
+    const int    n    = ill ? m.stars.nill() : m.stars.n();
     const double fact = m.mirror ? 0.5 : 1;
-    int          nst  = 0;
+    if (ill) lum = m.stars.ill_flux.a;
+    int nst = 0;
     for (int i = 0; i < n; ++i) nst += lum[i] > 0;
     lumcum[0] = 0;
     if (m.weighted) {
@@ -190,7 +195,8 @@ inline void mono_setup(Mono &m,
         for (int k = 0; k < 5; ++k) nsrc += src[k] > 0;
         for (int k = 0; k < 5; ++k) m.esrc[k] = fact * src[k] * nsrc / nphot;
         for (int i = 0; i < n; ++i)
-            estar[i] = m.stars.fraclum(i) * fact * lum[i] * nsrc / nphot;
+            estar[i] = ill ? lum[i] * nsrc / nphot
+                           : m.stars.fraclum(i) * fact * lum[i] * nsrc / nphot;
         for (int k = 0; k < 5; ++k)
             m.cumlum[k] =
                 (k > 0 ? m.cumlum[k - 1] : 0) + (src[k] > 0 ? 1.0 / nsrc : 0);
@@ -206,8 +212,10 @@ inline void mono_setup(Mono &m,
             c           = c + src[k];
             m.cumlum[k] = c * inv;
         }
+        c = 0;
         for (int i = 0; i < n; ++i)
-            lumcum[i + 1] = lumcum[i] + lum[i] / starlum;
+            c             = c + lum[i],
+            lumcum[i + 1] = ill ? c / starlum : lumcum[i] + lum[i] / starlum;
     }
     if (n > 0) lumcum[n] = 1;
     m.stars.lumcum = {lumcum, std::size_t(n) + 1, 1};
@@ -250,7 +258,9 @@ RADMC_HD bool mono_emit(const Mono &m, Rng &rng, MonoPhoton &p) {
     p.ener0     = m.weighted ? m.esrc[k < 5 ? k : 0] : m.eall;
     if (k == 5) {
         Launch l;
-        if (!emit_star(rng, m.stars, m.mirror, m.weighted, l)) return false;
+        if (!(m.stars.n() > 0 ? emit_star(rng, m.stars, m.mirror, m.weighted, l)
+                              : emit_illum(rng, m.stars, m.grid, l)))
+            return false;
         for (int e = 0; e < 3; ++e) p.r.pos[e] = l.x[e], p.r.dir[e] = l.d[e];
         p.r.cell = l.cell;
         if (m.weighted) p.ener0 = m.estar(l.star);
@@ -260,6 +270,7 @@ RADMC_HD bool mono_emit(const Mono &m, Rng &rng, MonoPhoton &p) {
                 m.src,
                 m.grid.xi,
                 m.grid.n,
+                m.grid.coord,
                 p.r.pos,
                 p.r.dir,
                 idir,

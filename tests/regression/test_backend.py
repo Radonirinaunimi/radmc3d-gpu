@@ -42,3 +42,26 @@ def test_unknown_backend_is_an_error(radmc3d, tmp_path):
     out, d = mctherm(radmc3d, tmp_path, "gpu")
     assert "ERROR" in out and "not gpu" in out
     assert not (d / "dust_temperature.dat").exists()
+
+
+@pytest.mark.parametrize("cmd", ["mctherm", "mcmono"])
+def test_quantum_grains_stop_as_in_fortran(cmd, radmc3d, tmp_path):
+    """Quantum heating is not functional in Fortran (quantum_init is never
+    called): with incl_quantum the engine hands over, and Fortran stops
+    with the same error as on its own."""
+    from test_mono import mono_inputs
+
+    err = []
+    for backend in ("fortran", "cpu"):
+        d = prepare(
+            "run_simple_1",
+            tmp_path / backend,
+            nphot=1000,
+            compute_backend=backend,
+            incl_quantum=-2,
+        )
+        mono_inputs(d, nphot=1000)
+        out = run([radmc3d, cmd], d).stdout
+        assert (backend == "cpu") == ("the Monte Carlo runs in Fortran" in out)
+        err += [[x for x in out.splitlines() if "ERROR" in x]]
+    assert err[0] and err[0] == err[1], err

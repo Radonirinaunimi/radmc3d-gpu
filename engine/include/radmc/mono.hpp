@@ -261,7 +261,7 @@ RADMC_HD bool mono_emit(const Mono &m, Rng &rng, MonoPhoton &p) {
     } else if (k == 2) {
         emit_extlum(rng, m.stars.contsph, m.mirror, p.r.pos, p.r.dir);
         p.r.cell = -1;
-    } else if (k == 1) return !fail(m); // quantum-heated grains
+    } else if (k == 1) return !fail(m); // quantum: never
     else {
         const int c = cell_source(m, rng, m.thermcum, p.r.pos);
         p.r.cell    = c;

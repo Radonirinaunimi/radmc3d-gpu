@@ -33,7 +33,8 @@ struct Sources {
 
 // The source of a photon, as walk_full_path_*'s rn against mc_cumlum1..5
 // (cumlum[0..4]): 5 stars, 4 thermal boundaries, 3 stellar sources, 2 the
-// external field, 1 quantum-heated grains, 0 the dust's thermal emission
+// external field, 1 quantum-heated grains (never: emisquanttot is 0, they
+// stop Fortran), 0 the dust's thermal emission
 // (monochromatic) or heat sources (thermal)
 template <class Rng> RADMC_HD int pick_source(Rng &rng, const double *cumlum) {
     const double rn = cumlum[4] > 0 ? rng.uniform() : 2;

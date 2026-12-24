@@ -108,7 +108,7 @@ function engine_mcrun(params,resetseed,scatsrc) result(done)
   if(scatsrc.and.(mcscat_nrdirs.gt.1)) &
        why = 'no 2-D axisymmetric anisotropic scattering yet'
   if(nillum.gt.0) why = 'no illumination of plane-parallel slabs yet'
-  if(incl_quantum.ne.0) why = 'no quantum-heated grains yet'
+  if(incl_quantum.ne.0) why = 'quantum-heated grains (Fortran stops on them)'
   if(dust_nr_species.gt.16) why = 'at most 16 dust species'
   if((selectscat_iscat_first.ne.1).or.(selectscat_iscat_last.ne.1000000000)) &
        why = 'no scattering selection (analysis mode) yet'
@@ -228,7 +228,7 @@ function engine_mctherm(params,resetseed) result(done)
   if((igrid_type.ge.100).or.((igrid_coord.ge.10).and.(igrid_coord.lt.100)) &
        .or.(igrid_coord.ge.200)) why = 'only Cartesian and spherical grids yet'
   if(nillum.gt.0) why = 'no illumination of plane-parallel slabs yet'
-  if(incl_quantum.ne.0) why = 'no quantum-heated grains yet'
+  if(incl_quantum.ne.0) why = 'quantum-heated grains (Fortran stops on them)'
   if(params%ifast.ne.0) why = 'no ifast yet'
   if(params%mod_random_walk.and.(scattering_mode.ge.5)) &
        why = 'no modified random walk with polarized scattering'

@@ -110,7 +110,7 @@ struct Model {
             t(RADMC_TABLE_BC_CUMSPEC),
             t(RADMC_TABLE_BC_EPS)};
         // starlumtot, extlumtot, heatsourcelumtot, stellarsrclumtot,
-        // mc_bc_lumall; emisquanttot 0 (no quantum-heated grains yet)
+        // mc_bc_lumall; emisquanttot 0 (quantum heating stops Fortran)
         const double src[5] = {therm, 0, total(1), total(3), total(4)};
         mono_setup(m, lum, starlum, src, nphot, lumcum.data(), estar.data());
         return m;

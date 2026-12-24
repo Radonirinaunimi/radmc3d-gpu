@@ -4513,7 +4513,9 @@ subroutine walk_full_path_bjorkmanwood(params,ierror)
         endif
         !
         ! Now put the photon package well above the grid to start
+        ! BUGFIX: outside the grid (ray_index was the last photon's cell).
         !
+        ray_index   = 0
         ray_cart_x  = 0.d0
         ray_cart_y  = 0.d0
         if(illum_costheta(illum).gt.0.d0) then
@@ -4629,7 +4631,9 @@ subroutine walk_full_path_bjorkmanwood(params,ierror)
            ray_cart_diry = -dir_perp
         endif
         rn = ran2(iseed)
-        if(igrid_coord.eq.10) then
+        ! BUGFIX: also in 2-D pencil-parallel mode x must be 0 (as for the
+        !         z-boundaries), else the photon starts at x = -1e90.
+        if((igrid_coord.eq.10).or.(igrid_coord.eq.20)) then
            ray_cart_x = 0.d0
         else
            ray_cart_x = amr_grid_xi(1,1) + rn * &
@@ -5768,7 +5772,9 @@ subroutine walk_full_path_scat(params,inu,ierror)
         endif
         !
         ! Now put the photon package well above the grid to start
+        ! BUGFIX: outside the grid (ray_index was the last photon's cell).
         !
+        ray_index   = 0
         ray_cart_x  = 0.d0
         ray_cart_y  = 0.d0
         if(illum_costheta(illum).gt.0.d0) then
@@ -5872,7 +5878,9 @@ subroutine walk_full_path_scat(params,inu,ierror)
            ray_cart_diry = -dir_perp
         endif
         rn = ran2(iseed)
-        if(igrid_coord.eq.10) then
+        ! BUGFIX: also in 2-D pencil-parallel mode x must be 0 (as for the
+        !         z-boundaries), else the photon starts at x = -1e90.
+        if((igrid_coord.eq.10).or.(igrid_coord.eq.20)) then
            ray_cart_x = 0.d0
         else
            ray_cart_x = amr_grid_xi(1,1) + rn * &

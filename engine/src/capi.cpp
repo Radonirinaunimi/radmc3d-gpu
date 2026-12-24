@@ -1,16 +1,23 @@
 #include "model.hpp"
+#include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <radmc/philox.hpp>
 #include <radmc_engine.h>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
+#include <vector>
 
 #ifdef _OPENMP
 #include <omp.h>
 #endif
 
 namespace {
+
+int         backend_in_use = RADMC_BACKEND_CPU; // set by radmc_engine_init
+long long   countwrite     = 0;                 // radmc_engine_set_countwrite
 
 std::string describe(int backend) {
     if (backend == RADMC_BACKEND_CPU) {
@@ -185,7 +192,9 @@ radmc_engine_set_itable(int id, const int *a, long long n0, long long n1) {
     return set_table(radmc::model().itable, RADMC_NITABLES, id, a, n0, n1);
 }
 
-extern "C" int radmc_engine_init(int abi, int backend, char *msg, int len) {
+extern "C" void radmc_engine_set_countwrite(long long n) { countwrite = n; }
+
+extern "C" int  radmc_engine_init(int abi, int backend, char *msg, int len) {
     int         status = 1;
     std::string text;
     try {
@@ -194,9 +203,355 @@ extern "C" int radmc_engine_init(int abi, int backend, char *msg, int len) {
                                      std::to_string(abi) +
                                      " requested, but the engine has " +
                                      std::to_string(RADMC_ENGINE_ABI));
-        text   = describe(backend);
-        status = 0;
+        text           = describe(backend);
+        backend_in_use = backend;
+        status         = 0;
     } catch (const std::exception &e) { text = e.what(); }
     std::snprintf(msg, len, "%s", text.c_str());
     return status;
+}
+
+namespace {
+
+#ifdef RADMC_CUDA
+// Device copies of the tables a Mono reads, kept while it runs
+struct DeviceCopies {
+    std::vector<radmc::Buffer<double, radmc::Space::Device>> d;
+    std::vector<radmc::Buffer<int, radmc::Space::Device>>    i;
+    template <class T> const T *copy(const T *a, std::size_t n) {
+        if (!a || !n) return nullptr;
+        auto &v = [this]() -> auto & {
+            if constexpr (std::is_same_v<T, int>) return i;
+            else return d;
+        }();
+        v.emplace_back(n);
+        RADMC_CUDA_CHECK(cudaMemcpy(v.back().data(),
+            a,
+            n * sizeof(T),
+            cudaMemcpyHostToDevice));
+        return v.back().data();
+    }
+    template <class T> void copy(radmc::TableView<T> &t) {
+        t.a = copy(t.a, t.n0 * t.n1);
+    }
+};
+
+// m with device pointers: the fields' cached copies, the rest copied now
+radmc::Mono on_device(radmc::Mono m, radmc::Model &md, DeviceCopies &dc) {
+    for (int d = 0; d < 3; ++d)
+        m.grid.xi[d] = dc.copy(m.grid.xi[d], m.grid.n[d] + 1);
+    for (auto *t : {&m.kappa_g,
+             &m.pol.t.mui,
+             &m.pol.t.zmatrix,
+             &m.pol.t.zcumul,
+             &m.pol.t.kappa_s,
+             &m.pol.thetai,
+             &m.pol.phi,
+             &m.align.mu,
+             &m.align.orth,
+             &m.align.para,
+             &m.align.opcumul,
+             &m.stars.pos,
+             &m.stars.r,
+             &m.stars.fraclum,
+             &m.stars.lumcum,
+             &m.stars.spec_cum,
+             &m.stars.contsph,
+             &m.stars.ill_cost,
+             &m.stars.ill_phi,
+             &m.stars.ill_flux,
+             &m.stars.ill_spec,
+             &m.spheres.s,
+             &m.kappa_a,
+             &m.kappa_s,
+             &m.thermcum,
+             &m.estar,
+             &m.src.heatcum,
+             &m.src.extcum,
+             &m.src.ssrc_cum,
+             &m.src.ssrc_dens,
+             &m.src.ssrc_lum,
+             &m.src.ssrc_spec,
+             &m.src.bc_cum,
+             &m.src.bc_spec,
+             &m.src.bc_eps})
+        dc.copy(*t);
+    dc.copy(m.stars.cell);
+    dc.copy(m.spheres.idx);
+    dc.copy(m.cellindex);
+    if (m.has_tree) {
+        const std::size_t nn = md.child0.size(), nc = md.node.size();
+        auto             &t = m.tree;
+        t.base              = m.grid;
+        t.child0 = dc.copy(t.child0, nn), t.cell = dc.copy(t.cell, nn);
+        t.level = dc.copy(t.level, nn), t.ixyzf = dc.copy(t.ixyzf, 3 * nn);
+        t.nbr = dc.copy(t.nbr, 6 * nn), t.node = dc.copy(t.node, nc);
+    }
+    for (auto *t : {&m.faces.sintsq1,
+             &m.faces.sintsq2,
+             &m.faces.costsq1,
+             &m.faces.costsq2,
+             &m.faces.sinp1,
+             &m.faces.sinp2,
+             &m.faces.cosp1,
+             &m.faces.cosp2,
+             &m.faces.edges})
+        dc.copy(*t);
+    m.rho = md.field[RADMC_FIELD_RHO_DUST].device();
+    m.vol = md.field[RADMC_FIELD_VOLUME].device();
+    if (m.aligned) {
+        m.aligndir = md.field[RADMC_FIELD_GRAINALIGN_DIR].device();
+        m.aligneff = md.field[RADMC_FIELD_GRAINALIGN_EFF].device();
+    }
+    return m;
+}
+#endif
+
+} // namespace
+
+extern "C" int radmc_engine_run_mono(int inu,
+    long long                            nphot,
+    const double                        *lum,
+    double                               starlum,
+    double                               therm,
+    double                               maxtauabs,
+    int                                  maxscat,
+    int                                  selfirst,
+    int                                  sellast,
+    int                                  scatmode,
+    int                                  nphi,
+    int                                  weighted,
+    int                                  mirror,
+    int                                  seed,
+    int                                  fixed,
+    int                                  aligned,
+    const double                        *obs,
+    long long                           *nevents,
+    double                              *meanint,
+    long long                            ld,
+    long long                            ldq,
+    long long                           *nstop,
+    char                                *msg,
+    int                                  len) {
+    try {
+        radmc::Model         &md = radmc::model();
+        radmc::Buffer<double> lumcum, estar;
+        radmc::Mono           m = md.mono(inu,
+            lum,
+            starlum,
+            therm,
+            nphot,
+            weighted != 0,
+            mirror != 0,
+            lumcum,
+            estar);
+        m.rellimit              = std::exp(-maxtauabs);
+        m.maxscat               = maxscat;
+        m.sel[0] = selfirst, m.sel[1] = sellast;
+        m.scatmode             = scatmode;
+        m.nphi                 = nphi;
+        std::uint64_t nfail[2] = {0, 0}; // failures, events
+        m.fail = nfail, m.events = nfail + 1, m.scatsrc = obs != nullptr;
+        for (int e = 0; obs && e < 3; ++e)
+            m.obs[e] = obs[e], m.sobs[e] = obs[3 + e];
+        if (aligned) md.align(m);
+        const std::size_t n  = md.field[RADMC_FIELD_VOLUME].ncells();
+        // Stokes components, for nphi + 1 azimuths
+        const int         nq = m.scatsrc && scatmode >= 4 ? 4 * (nphi + 1) : 1;
+        radmc::Buffer<double>        j(n * nq);
+        radmc::Buffer<std::uint64_t> q(fixed ? n : 0);
+        std::memset(j.data(), 0, n * nq * sizeof(double));
+        if (fixed) std::memset(q.data(), 0, n * sizeof(std::uint64_t));
+        radmc::Tally t{j.data(), q.data(), 0, n};
+        if (fixed) {
+            // Unit: the largest photon energy over the grid's diagonal,
+            // times 2^-38 (a segment is shorter than the diagonal)
+            double e = m.eall, l2 = 0;
+            for (double x : m.esrc) e = std::max(e, x);
+            for (int i = 0; i < m.stars.n() + m.stars.nill(); ++i)
+                e = std::max(e, m.estar(i));
+            // (plane-parallel: the active dimensions; x, y walls at 1e90)
+            for (int d = m.grid.coord == 10 ? 2 : m.grid.coord == 20; d < 3;
+                ++d) {
+                const double w = m.grid.xi[d][m.grid.n[d]] - m.grid.xi[d][0];
+                l2             = l2 + w * w;
+            }
+            if (m.grid.coord >= 100) // the diameter of the outer sphere
+                l2 = 4 * m.grid.xi[0][m.grid.n[0]] * m.grid.xi[0][m.grid.n[0]];
+            t.unit = e * std::sqrt(l2) * 0x1p-38;
+        }
+        const radmc::PhiloxIds rng{std::uint32_t(seed),
+            std::uint64_t(inu) * std::uint64_t(nphot)};
+        if (backend_in_use == RADMC_BACKEND_CUDA) {
+#ifdef RADMC_CUDA
+            DeviceCopies dc;
+            radmc::Mono  dm = on_device(m, md, dc);
+            radmc::Buffer<std::uint64_t, radmc::Space::Device> df(2);
+            RADMC_CUDA_CHECK(cudaMemset(df.data(), 0, sizeof(nfail)));
+            dm.fail = df.data(), dm.events = df.data() + 1;
+            radmc::Buffer<double, radmc::Space::Device>        dj(n * nq);
+            radmc::Buffer<std::uint64_t, radmc::Space::Device> dq(
+                fixed ? n : 0);
+            RADMC_CUDA_CHECK(cudaMemset(dj.data(), 0, n * nq * sizeof(double)));
+            if (fixed)
+                RADMC_CUDA_CHECK(
+                    cudaMemset(dq.data(), 0, n * sizeof(std::uint64_t)));
+            *nstop =
+                radmc::mono_run<radmc::Cuda, radmc::PhotonRng>(radmc::Cuda{},
+                    dm,
+                    nphot,
+                    rng,
+                    radmc::Tally{dj.data(), dq.data(), t.unit, n},
+                    1 << 18,
+                    256,
+                    countwrite);
+            radmc::deep_copy(j, dj);
+            if (fixed) radmc::deep_copy(q, dq);
+            RADMC_CUDA_CHECK(cudaMemcpy(nfail,
+                df.data(),
+                sizeof(nfail),
+                cudaMemcpyDeviceToHost));
+#endif
+        } else
+            *nstop =
+                radmc::mono_run<radmc::Host, radmc::PhotonRng>(radmc::Host{},
+                    m,
+                    nphot,
+                    rng,
+                    t,
+                    4096,
+                    64,
+                    countwrite);
+        *nevents = (long long)nfail[1];
+        if (nfail[0])
+            throw std::runtime_error("a photon where Fortran stops (scattering "
+                                     "species, direction or polarization)");
+        const radmc::CellView<double> vol = md.field[RADMC_FIELD_VOLUME].host();
+        for (std::size_t c = 0; c < n; ++c) {
+            if (fixed && q.data()[c] >> 62)
+                throw std::runtime_error("fixed-point tally overflow: use "
+                                         "fewer photons or tally_mode = float");
+            meanint[inu + ld * c] +=
+                fixed ? q.data()[c] * t.unit / (vol(c) * 12.566371)
+                      : j.data()[c];
+            for (int k = 1; k < nq; ++k)
+                meanint[inu + ld * c + ldq * k] += j.data()[c + n * k];
+        }
+        return 0;
+    } catch (const std::exception &e) {
+        std::snprintf(msg, len, "%s", e.what());
+        return 1;
+    }
+}
+
+extern "C" int radmc_engine_run_thermal(long long nphot,
+    const double                                 *lum,
+    double                                        starlum,
+    int                                           weighted,
+    int                                           mirror,
+    int                                           interpolate,
+    int                                           coupled,
+    int                                           scatmode,
+    const double                                 *mrw,
+    int                                           seed,
+    double                                       *cumulener,
+    double                                       *integerspec,
+    double                                       *photcount,
+    long long                                    *nstop,
+    char                                         *msg,
+    int                                           len) {
+    try {
+        radmc::Model                &md = radmc::model();
+        radmc::Buffer<double>        lumcum, estar;
+        radmc::Thermal               t  = md.thermal(lum,
+            starlum,
+            nphot,
+            weighted != 0,
+            mirror != 0,
+            lumcum,
+            estar);
+        const std::size_t            n  = md.field[RADMC_FIELD_VOLUME].ncells();
+        const int                    ns = t.m.nspec();
+        const std::size_t            nf = t.m.kappa_a.n0;
+        radmc::Buffer<double>        e(n * ns);
+        radmc::Buffer<std::uint64_t> spec(nf + 1); // + temperature failures
+        std::memset(e.data(), 0, n * ns * sizeof(double));
+        std::memset(spec.data(), 0, (nf + 1) * sizeof(std::uint64_t));
+        t.interpolate = interpolate != 0;
+        t.coupled     = coupled != 0;
+        t.cumen       = e.data();
+        t.spec        = spec.data();
+        t.m.fail      = spec.data() + nf;
+        t.m.scatmode  = scatmode;
+        radmc::Buffer<std::uint64_t> vis(photcount ? 2 * n : 0); // last, visits
+        std::memset(vis.data(), 0, vis.size() * sizeof(std::uint64_t));
+        if (photcount) t.last = vis.data(), t.visits = vis.data() + n;
+        radmc::Buffer<double> ms(mrw ? 3 * n : 0);
+        if (mrw) {
+            std::memset(ms.data(), 0, ms.size() * sizeof(double));
+            md.mrw(t, mrw, ms.data());
+        }
+        const radmc::PhiloxIds rng{std::uint32_t(seed), 0};
+        if (backend_in_use == RADMC_BACKEND_CUDA) {
+#ifdef RADMC_CUDA
+            DeviceCopies   dc;
+            radmc::Thermal d = t;
+            d.m              = on_device(t.m, md, dc);
+            for (auto *v : {&d.db.temp,
+                     &d.db.enertemp,
+                     &d.db.logenertemp,
+                     &d.db.cumulnorm})
+                dc.copy(*v);
+            for (auto *v : {&d.mrw.temp, &d.mrw.kplanck, &d.mrw.freq})
+                dc.copy(*v);
+            radmc::Buffer<double, radmc::Space::Device> dms(ms.size());
+            RADMC_CUDA_CHECK(
+                cudaMemset(dms.data(), 0, ms.size() * sizeof(double)));
+            d.mrw.state = dms.data();
+            radmc::Buffer<double, radmc::Space::Device>        de(n * ns);
+            radmc::Buffer<std::uint64_t, radmc::Space::Device> ds(nf + 1);
+            RADMC_CUDA_CHECK(cudaMemset(de.data(), 0, n * ns * sizeof(double)));
+            RADMC_CUDA_CHECK(
+                cudaMemset(ds.data(), 0, (nf + 1) * sizeof(std::uint64_t)));
+            d.cumen  = de.data();
+            d.spec   = ds.data();
+            d.m.fail = ds.data() + nf;
+            radmc::Buffer<std::uint64_t, radmc::Space::Device> dv(vis.size());
+            RADMC_CUDA_CHECK(
+                cudaMemset(dv.data(), 0, vis.size() * sizeof(std::uint64_t)));
+            if (photcount) d.last = dv.data(), d.visits = dv.data() + n;
+            *nstop =
+                radmc::run_photons<radmc::Cuda, radmc::PhotonRng>(radmc::Cuda{},
+                    radmc::ThermalKernel{d},
+                    nphot,
+                    rng,
+                    1 << 18,
+                    256,
+                    countwrite);
+            radmc::deep_copy(e, de);
+            radmc::deep_copy(spec, ds);
+            radmc::deep_copy(vis, dv);
+#endif
+        } else
+            *nstop =
+                radmc::run_photons<radmc::Host, radmc::PhotonRng>(radmc::Host{},
+                    radmc::ThermalKernel{t},
+                    nphot,
+                    rng,
+                    4096,
+                    64,
+                    countwrite);
+        if (spec.data()[nf])
+            throw std::runtime_error("Too high temperature discovered, or a "
+                                     "photon where Fortran stops (scattering "
+                                     "species, direction or polarization)");
+        for (std::size_t i = 0; i < n * ns; ++i) cumulener[i] += e.data()[i];
+        for (std::size_t i = 0; i < nf; ++i) integerspec[i] += spec.data()[i];
+        for (std::size_t c = 0; photcount && c < n; ++c)
+            photcount[c] += double(vis.data()[n + c]);
+        return 0;
+    } catch (const std::exception &e) {
+        std::snprintf(msg, len, "%s", e.what());
+        return 1;
+    }
 }

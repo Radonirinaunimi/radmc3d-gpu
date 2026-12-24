@@ -1,8 +1,8 @@
 # Python tooling for the tests only; radmc3dPy keeps its own setup.py.
-# Run the tests with: uv run --group test pytest tests/regression
+# Run the tests with: uv run --group test pytest tests/regression [-n auto]
 
 [dependency-groups]
-test = ["pytest", "numpy", "matplotlib", "scipy"]
+test = ["pytest", "pytest-xdist", "numpy", "matplotlib", "scipy", "tqdm"]
 
 [tool.ruff]
 line-length = 80

@@ -23,4 +23,14 @@ RADMC_HD int hunt(const double *xx, int n, double x) {
     return hunt_by(n, [xx](int i) { return xx[i]; }, x);
 }
 
+// As hunt, trying first the bracket guess and its neighbours (the same
+// result: the bracket is unique)
+RADMC_HD int hunt(const double *xx, int n, double x, int guess) {
+    const bool ascnd = xx[n - 1] > xx[0];
+    for (int j = guess - 1; j <= guess + 1; ++j)
+        if (j >= 1 && j < n && (x > xx[j - 1]) == ascnd && (x > xx[j]) != ascnd)
+            return j;
+    return hunt(xx, n, x);
+}
+
 } // namespace radmc

@@ -5,13 +5,16 @@
 !     fortran   the Fortran code of RADMC-3D (default)
 !     cpu       the engine on the host (OpenMP)
 !     cuda      the engine on a CUDA GPU
+!  and tally_mode how the engine's Monte Carlo adds up its tallies:
+!     float     in double precision (default)
+!     fixed     in integers, the same for any number of threads (tests)
 !=======================================================================
 module engine_bridge
   use iso_c_binding
   use constants_module, only: stdo
   implicit none
   private
-  public :: compute_backend, engine_parse_namelist, engine_start, &
+  public :: compute_backend, tally_mode, engine_parse_namelist, engine_start, &
             engine_export_grid, engine_put_table, engine_put_itable, &
             engine_put
   !
@@ -25,6 +28,7 @@ module engine_bridge
   ! 0 = fortran, otherwise RADMC_BACKEND_CPU (1) or RADMC_BACKEND_CUDA (2)
   !
   integer, save :: compute_backend = 0
+  integer, save :: tally_mode = 0      ! 0 = float, 1 = fixed
   integer(c_int), parameter :: engine_abi = 1   ! RADMC_ENGINE_ABI
   !
   interface
@@ -64,7 +68,8 @@ module engine_bridge
 contains
 
 !-----------------------------------------------------------------------
-!  Read compute_backend from radmc3d.inp; called by read_radmcinp_file.
+!  Read compute_backend and tally_mode from radmc3d.inp; called by
+!  read_radmcinp_file.
 !-----------------------------------------------------------------------
 subroutine engine_parse_namelist()
   use namelist_module
@@ -84,6 +89,19 @@ subroutine engine_parse_namelist()
   case default
      write(stdo,*) 'ERROR in radmc3d.inp: compute_backend must be fortran,'
      write(stdo,*) '      cpu or cuda, not ',word(1:len)
+     stop
+  end select
+  word = 'float'
+  len  = 5
+  call parse_input_word('tally_mode@                   ',word,len)
+  select case (word(1:len))
+  case ('float')
+     tally_mode = 0
+  case ('fixed')
+     tally_mode = 1
+  case default
+     write(stdo,*) 'ERROR in radmc3d.inp: tally_mode must be float or fixed,'
+     write(stdo,*) '      not ',word(1:len)
      stop
   end select
 end subroutine engine_parse_namelist

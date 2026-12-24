@@ -18,7 +18,10 @@
 #                              then matches the Fortran code bitwise. FMA
 #                              rounds differently, GCC fuses differently in
 #                              Fortran and C++, and it can change the face a
-#                              ray crosses at a cell corner.
+#                              ray crosses at a cell corner. OFF also keeps
+#                              gfortran from vectorizing loops: GCC >= 15
+#                              then calls glibc's vector exp/pow/sin/cos,
+#                              which round differently from the scalar ones.
 #     RADMC_USERDEF_FILE  src/userdef_module.f90
 #                              userdef_module.f90 to compile in. Point it to a
 #                              model directory's own file, e.g.
@@ -78,6 +81,7 @@ endif()
 if(NOT RADMC_FMA)
   add_compile_options(
     $<$<COMPILE_LANG_AND_ID:Fortran,GNU>:-ffp-contract=off>
+    $<$<COMPILE_LANG_AND_ID:Fortran,GNU>:-fno-tree-loop-vectorize>
     $<$<COMPILE_LANG_AND_ID:CXX,GNU,Clang,AppleClang>:-ffp-contract=off>
     $<$<COMPILE_LANGUAGE:CUDA>:--fmad=false>
     $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=-ffp-contract=off>)
@@ -121,6 +125,7 @@ set(RADMC_FORTRAN_SOURCES
   src/bridge/export_align.f90
   src/bridge/export_scat.f90
   src/bridge/export_rays.f90
+  src/bridge/engine_mono.f90
 )
 
 # The modules are compiled once into radmc_fortran, which radmc3d (main.f90)
@@ -169,6 +174,10 @@ if(RADMC_CUDA)
   endif()
   enable_language(CUDA)
   find_package(CUDAToolkit REQUIRED)
+  # The engine's kernels: the same code as on the host, compiled by nvcc
+  set_source_files_properties(engine/src/capi.cpp PROPERTIES LANGUAGE CUDA)
+  set_target_properties(radmc_engine PROPERTIES
+                        CUDA_ARCHITECTURES "${CMAKE_CUDA_ARCHITECTURES}")
   target_link_libraries(radmc_engine PUBLIC CUDA::cudart)
   target_compile_definitions(radmc_engine PUBLIC RADMC_CUDA)
   target_compile_features(radmc_engine PUBLIC cuda_std_20)
@@ -184,6 +193,11 @@ if(RADMC_OPENMP)
       $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=${OpenMP_CXX_FLAGS}>)
   endif()
 endif()
+if(NOT OpenMP_CXX_FOUND) # serial: the omp pragmas are ignored on purpose
+  target_compile_options(radmc_engine PUBLIC
+    $<$<COMPILE_LANGUAGE:CXX>:-Wno-unknown-pragmas>
+    $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=-Wno-unknown-pragmas>)
+endif()
 
 if(BUILD_TESTING)
   enable_testing()
@@ -195,7 +209,8 @@ if(BUILD_TESTING)
   add_executable(unit_tests tests/unit/test_core.cpp tests/unit/test_philox.cpp
                             tests/unit/test_buffer.cpp tests/unit/test_launch.cpp
                             tests/unit/test_grid.cpp tests/unit/test_field.cpp
-                            tests/unit/test_sample.cpp)
+                            tests/unit/test_sample.cpp
+                            tests/unit/test_polarization.cpp)
   if(RADMC_CUDA)
     set_source_files_properties(tests/unit/test_launch.cpp PROPERTIES
                                 LANGUAGE CUDA)
@@ -203,7 +218,7 @@ if(BUILD_TESTING)
   target_link_libraries(unit_tests PRIVATE radmc_engine Catch2::Catch2WithMain)
   add_test(NAME unit_tests COMMAND unit_tests)
   # Run in a model directory by tests/regression/test_xcheck.py
-  foreach(x grid fields dust sources emission align rays sphere sample)
+  foreach(x grid fields dust sources emission align rays sphere sample emit mono thermal)
     add_executable(xcheck_${x} tests/xcheck/xcheck_${x}.f90
                                tests/xcheck/xcheck.cpp)
     target_include_directories(xcheck_${x} PRIVATE engine/src)

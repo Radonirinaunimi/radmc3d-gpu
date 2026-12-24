@@ -1,7 +1,9 @@
+import functools
 import os
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -27,6 +29,17 @@ def pytest_addoption(parser):
 def pytest_configure(config):
     global BACKEND
     BACKEND = config.getoption("--backend")
+    # pytest-xdist worker gw<i> on GPU i mod len(RADMC_TEST_GPUS), e.g. "0,1"
+    gpus = os.environ.get("RADMC_TEST_GPUS", "").split(",")
+    worker = os.environ.get("PYTEST_XDIST_WORKER", "")
+    if gpus[0] and worker.startswith("gw"):
+        os.environ["CUDA_VISIBLE_DEVICES"] = gpus[int(worker[2:]) % len(gpus)]
+    # Share the cores between the workers: thousands of OpenBLAS and OpenMP
+    # threads exhaust the process limit and crash programs at random
+    if worker:
+        n = int(os.environ.get("PYTEST_XDIST_WORKER_COUNT", "1"))
+        os.environ["OPENBLAS_NUM_THREADS"] = "1"
+        os.environ["OMP_NUM_THREADS"] = str(max(1, os.cpu_count() // n))
     markers = (
         "fortran stats mctherm image sed lines scattering polarization "
         "multispecies spherical amr layers thermbc userdef"
@@ -43,7 +56,30 @@ def radmc3d(request):
     return exe
 
 
+# The processors this process may use (radmc3d counts those on Linux)
+PROCS = len(
+    getattr(os, "sched_getaffinity", lambda _: range(os.cpu_count()))(0)
+)
+
+
+@functools.cache
+def openmp(exe):
+    """Whether radmc3d exe takes setthreads (an OpenMP build)."""
+    with tempfile.TemporaryDirectory() as d:
+        r = subprocess.run([exe, "setthreads", "1"], cwd=d, capture_output=True)
+    return b"option setthreads" not in r.stdout
+
+
 def run(args, cwd, check=False, **kw):
+    """args in cwd; without OpenMP setthreads n is dropped (one thread),
+    with it n is at most the processors (radmc3d stops above that)."""
+    args = [str(a) for a in args]
+    if "setthreads" in args:
+        i = args.index("setthreads")
+        if not openmp(args[0]):
+            args = args[:i] + args[i + 2 :]
+        else:
+            args[i + 1] = str(min(int(args[i + 1]), PROCS))
     r = subprocess.run(args, cwd=cwd, capture_output=True, text=True, **kw)
     assert not check or r.returncode == 0, (
         f"{r.stdout[-3000:]}{r.stderr[-3000:]}"
@@ -57,7 +93,9 @@ def prepare(model, d, **inp):
     if BACKEND != "fortran":
         inp = {"compute_backend": BACKEND, **inp}
     shutil.copytree(ROOT / "examples" / model, d)
-    env = {**os.environ, "PYTHONPATH": str(ROOT / "python" / "radmc3dPy")}
+    py = ROOT / "python"  # radmc3d_tools imports its modules by bare name
+    path = [py / "radmc3dPy", py, py / "radmc3d_tools"]
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(map(str, path))}
     run([sys.executable, "problem_setup.py"], d, check=True, env=env)
     f = d / "radmc3d.inp"
     lines = [
@@ -80,3 +118,12 @@ def userdef_build(src, build):
     )
     run(["cmake", "--build", build, "-j"], ROOT, check=True)
     return build / "radmc3d"
+
+
+def thicken(d, f):
+    """The dust densities of the model in d times f."""
+    if f == 1:
+        return
+    t = (d / "dust_density.inp").read_text().split()
+    rho = [repr(f * float(r)) for r in t[3:]]
+    (d / "dust_density.inp").write_text("\n".join([*t[:3], *rho]) + "\n")

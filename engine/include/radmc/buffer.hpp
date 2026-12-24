@@ -47,17 +47,19 @@ template <class T, Space S = Space::Host> class Buffer {
             if (n && !(p = std::malloc(n * sizeof(T)))) throw std::bad_alloc();
         }
 #ifdef RADMC_CUDA
-        else if constexpr (S == Space::Pinned)
-            RADMC_CUDA_CHECK(cudaMallocHost(&p, n * sizeof(T)));
-        else RADMC_CUDA_CHECK(cudaMalloc(&p, n * sizeof(T)));
+        // no CUDA call without memory: the first one creates a context
+        else if constexpr (S == Space::Pinned) {
+            if (n) RADMC_CUDA_CHECK(cudaMallocHost(&p, n * sizeof(T)));
+        } else if (n) RADMC_CUDA_CHECK(cudaMalloc(&p, n * sizeof(T)));
 #endif
         p_ = static_cast<T *>(p);
     }
     ~Buffer() {
         if constexpr (S == Space::Host) std::free(p_);
 #ifdef RADMC_CUDA
-        else if constexpr (S == Space::Pinned) cudaFreeHost(p_);
-        else cudaFree(p_);
+        else if constexpr (S == Space::Pinned) {
+            if (p_) cudaFreeHost(p_);
+        } else if (p_) cudaFree(p_);
 #endif
     }
     Buffer(Buffer &&o) noexcept { *this = std::move(o); }

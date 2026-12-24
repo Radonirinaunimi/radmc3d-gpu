@@ -1,8 +1,10 @@
 import math
 import random
+import re
+import shutil
 
 import pytest
-from conftest import prepare, run
+from conftest import prepare, run, thicken
 
 # Models with a regular grid, Cartesian and spherical (1-D to 3-D)
 MODELS = [
@@ -69,6 +71,8 @@ SPHER = {
     # mirror symmetry at the equator (theta ends at pi/2)
     "mwedge": [R, [0.3, 0.9, PI / 2], [0.4, 1.7, 3.1]],
     "msphere": [R, [0, 0.7, 1.2, PI / 2], [0, 2.1, 4.0, 2 * PI]],
+    # axisymmetric (one phi cell): 2-D
+    "disc2d": [R, [0, 0.7, 1.2, PI / 2, 2.0, PI], [0, 2 * PI]],
 }
 
 
@@ -109,6 +113,41 @@ def write_octree(d, coord, xi, layers=None, levels=3, p=0.4, seed=1):
     lines += layers or flags
     d.mkdir()
     (d / "amr_grid.inp").write_text("\n".join(map(str, lines)) + "\n")
+    return d
+
+
+def mc_grid(d, name, model, **keys):
+    """model's stars and dust on grid name of OCTREES (oct-trees) or SPHER
+    (regular spherical), its lengths in AU (so that the temperatures fit
+    the tables), one density per cell."""
+    coord, xi = (
+        OCTREES[name]
+        if name in OCTREES
+        else PARALLEL.get(name, (100, SPHER.get(name)))
+    )
+    au = 1.496e13
+    xi = [
+        [v * au if abs(v) < 1e80 else v for v in x]
+        if coord < 100 or k == 0
+        else x
+        for k, x in enumerate(xi)
+    ]
+    if name in OCTREES:
+        write_octree(d, coord, xi)
+        n = int((d / "amr_grid.inp").read_text().split("\n")[6].split()[1])
+    else:
+        write_grid(d, xi, coord)
+        n = math.prod(len(x) - 1 for x in xi)
+    src = prepare(model, d.parent / f"{d.name}_model", **keys)
+    skip = ("amr_grid.inp", "dust_density.inp")
+    skip += ("stars.inp",) if name in PARALLEL else ()  # Fortran stops
+    for f in src.iterdir():
+        if f.is_file() and f.name not in skip:
+            shutil.copy(f, d / f.name)
+    rho = [1e-16 * (1 + i * 7919 % n / n) for i in range(n)]
+    (d / "dust_density.inp").write_text(
+        "\n".join(map(str, [1, n, 1, *rho])) + "\n"
+    )
     return d
 
 
@@ -192,11 +231,11 @@ def test_dust(model, radmc3d, tmp_path):
     xcheck(radmc3d, d, "dust", "kappa mismatches:            0")
 
 
-def add_sources(d, thermbc):
+def add_sources(d, thermbc, spheres=True):
     """Adds every kind of source to the model in d: an external source,
     an internal heat source, two stellar-source templates (a blackbody
-    and a spectrum), stars as spheres and, if thermbc, two thermal
-    boundaries."""
+    and a spectrum), stars as spheres (if spheres) and, if thermbc, two
+    thermal boundaries."""
     lam = (d / "wavelength_micron.inp").read_text().split()[1:]
     ncells = int((d / "dust_density.inp").read_text().split()[1])
 
@@ -225,7 +264,8 @@ def add_sources(d, thermbc):
     dens = [1e-30 * (1 + i % 3) for i in range(ncells)]
     write("stellarsrc_density.inp", 1, ncells, 2, *dens, *dens[::-1])
     with open(d / "radmc3d.inp", "a") as f:
-        f.write("istar_sphere = 1\n")
+        if spheres:
+            f.write("istar_sphere = 1\n")
         if thermbc:
             f.write("thermal_boundary_xl = 50.\nthermal_boundary_zr = 80.\n")
 
@@ -402,3 +442,480 @@ def test_sample_pos(name, radmc3d, tmp_path):
     else:
         prepare(name, d)
     xcheck(radmc3d, d, "sample", "sample mismatches:            0", "pos")
+
+
+def add_illum(d, beams):
+    """illum.inp with beams (inclination, phi in degrees, flux): fluxes
+    per wavelength of wavelength_micron.inp, flux * (1, 2, 3, 1, ...)."""
+    lam = (d / "wavelength_micron.inp").read_text().split()[1:]
+    lines = [2, f"{len(beams)} {len(lam)}"]
+    lines += [f"{float(i)} {float(p)}" for i, p, _ in beams] + lam
+    for _, _, f in beams:
+        lines += [f * (1 + i % 3) for i in range(len(lam))]
+    (d / "illum.inp").write_text("\n".join(map(str, lines)) + "\n")
+
+
+def write_stars(d, n=3):
+    """n stars of different radii and temperatures: at the centre, a larger
+    one far outside the grid, a smaller one off the centre (and off the
+    midplane). On the z-axis in spherical grids."""
+    t = (d / "stars.inp").read_text().split()
+    nlam, r, m = int(t[2]), float(t[3]), t[4]
+    spher = int((d / "amr_grid.inp").read_text().split()[2]) >= 100
+    stars = [(r, 0, 0), (2 * r, 1e18, 0), (0.5 * r, 5 * r, 5 * r)][:n]
+    if spher:
+        stars = [(a, 0, x + z) for a, x, z in stars]
+    lines = [2, f"{n} {nlam}"]
+    lines += [f"{a!r} {m} {x!r} 0.0 {z!r}" for a, x, z in stars]
+    lines += t[8 : 8 + nlam] + [-5780, -3000, -10000][:n]
+    (d / "stars.inp").write_text("\n".join(map(str, lines)) + "\n")
+
+
+@pytest.mark.parametrize(
+    "model, nstars",
+    [
+        ("run_simple_1", 0),
+        ("run_spher2d_1", 0),
+        ("run_simple_1", 3),
+        ("run_spher2d_1_nomirror", 2),
+    ],
+)
+def test_emit(model, nstars, radmc3d, tmp_path):
+    """The engine's photon launch from the stars == Fortran's on the same
+    random numbers: star, position, direction, cell and frequency, point
+    stars and spheres, weighted photons on and off; nstars stars (one far
+    outside the grid: launched into the cone towards it) or the model's."""
+    d = prepare(model, tmp_path / model)
+    if nstars:
+        write_stars(d, nstars)
+    out = xcheck(radmc3d, d, "emit", "emit mismatches:            0")
+    assert "fortran would stop:            0" in out, out
+
+
+@pytest.mark.parametrize(
+    "model, nstars, keys",
+    [
+        ("run_simple_1", None, {}),
+        ("run_simple_1_twodustspec", None, {}),
+        ("run_simple_2_scatiso", None, {}),
+        ("run_simple_2_scatiso", None, {"mc_weighted_photons": 0}),
+        ("run_simple_2_scatiso", 3, {}),
+        ("run_simple_2_scatiso", 2, {"mc_weighted_photons": 0}),
+        ("run_simple_2_scatiso", 0, {}),
+        ("run_simple_2_scatiso", 3, {"cold": True}),
+        (
+            "run_simple_2_scatiso",
+            None,
+            {"mc_max_nr_scat_events": 2, "mc_scat_maxtauabs": 3},
+        ),
+        ("run_spher1d_1", None, {}),
+        ("run_spher2d_1", None, {}),
+        ("run_spher2d_1_nomirror", None, {}),
+        ("cart3d", None, {}),
+        ("spher3dm", None, {}),
+        ("run_simple_2_scatiso", None, {"scattering_mode_max": 2}),
+        ("run_simple_2_scatmat", None, {"scattering_mode_max": 3}),
+        ("run_simple_2_scatmat", None, {"scattering_mode_max": 4}),
+        ("run_simple_1_twodustspec", None, {"scattering_mode_max": 2}),
+        ("spher3dx", None, {"scattering_mode_max": 2}),
+        ("run_simple_2_scatmat", None, {"scattering_mode_max": 5}),
+        ("cart3d", None, {"scattering_mode_max": 5}),
+    ],
+)
+def test_mono(model, nstars, keys, radmc3d, tmp_path):
+    """The engine's monochromatic Monte Carlo == do_monte_carlo_scattering,
+    bitwise, on Fortran's random numbers: stars (nstars of them; 0: none)
+    and the dust's thermal emission (cold: none), scattering isotropic,
+    Henyey-Greenstein (2), tabulated (3, 4) and polarized (5), weighted
+    photons on and off, the scattering-event and absorption limits."""
+    from test_mono import mono_inputs
+
+    mode = {"scattering_mode_max": keys.pop("scattering_mode_max", 1)}
+    if model in OCTREES or model in SPHER:
+        d = mc_grid(tmp_path / model, model, "run_simple_2_scatiso", **mode)
+    else:
+        d = prepare(model, tmp_path / model, **mode)
+    if nstars == 0:
+        (d / "stars.inp").unlink()
+    elif nstars:
+        write_stars(d, nstars)
+    mono_inputs(d, **keys)
+    xcheck(radmc3d, d, "mono", "meanint mismatches:            0")
+
+
+def more_species(d, n=2):
+    """The model in d with its one dust species n times (the k-th, k > 1,
+    at 0.37 + 0.03 (k - 2) times the density); for n > 2 with opacities
+    (dustkappa) of their own: absorption and scattering times 1 + 0.05 k
+    and 1 - 0.03 k, g times 1 - 0.02 k (k from 1)."""
+    op = (d / "dustopac.inp").read_text().splitlines()
+    name, more = op[5].split()[0], []
+    for k in range(1, n):
+        src = d / f"dustkappa_{name}.inp"
+        if n == 2 or not src.exists():
+            more += op[3:7]
+            continue
+        t = [x for x in src.read_text().splitlines() if not x.startswith("#")]
+        f = (1 + 0.05 * k, 1 - 0.03 * k, 1 - 0.02 * k)
+        rows = [r.split() for r in t[2:] if r.strip()]
+        rows = [
+            [r[0]] + [repr(float(v) * f[i]) for i, v in enumerate(r[1:])]
+            for r in rows
+        ]
+        (d / f"dustkappa_{name}{k}.inp").write_text(
+            "\n".join([*t[:2], *(" ".join(r) for r in rows)]) + "\n"
+        )
+        more += [*op[3:5], f"{name}{k}", op[6]]
+    (d / "dustopac.inp").write_text(
+        "\n".join([*op[:1], str(n), *op[2:7], *more])
+    )
+    t = (d / "dust_density.inp").read_text().split()
+    rho = t[3 : 3 + int(t[1])]
+    more = [
+        repr((0.34 + 0.03 * k) * float(r)) for k in range(1, n) for r in rho
+    ]
+    (d / "dust_density.inp").write_text(
+        "\n".join([t[0], t[1], str(n), *rho, *more])
+    )
+
+
+@pytest.mark.parametrize(
+    "model, mode, nstars, nspec",
+    [
+        ("run_simple_1", 1, None, 1),
+        ("run_simple_2_scatiso", 1, 0, 1),
+        ("run_simple_2_scatiso", 2, 3, 1),
+        ("run_simple_2_scatmat", 3, None, 1),
+        ("run_simple_1_twodustspec", 2, None, 2),
+        ("run_spher2d_1", 1, None, 1),
+        ("wedge", 3, None, 1),
+        ("cart3d", 2, None, 1),
+        ("run_simple_2_scatmat", 4, None, 1),
+        ("run_simple_2_scatmat", 4, None, 2),
+        ("run_simple_2_scatmat", 5, 3, 1),
+        ("run_simple_2_scatmat", 5, None, 2),
+        ("sphere", 5, None, 1),
+        ("cart3d", 5, None, 1),
+        ("run_simple_2_scatiso", 2, None, 20),
+    ],
+)
+def test_scatsrc(model, mode, nstars, nspec, radmc3d, tmp_path):
+    """The engine's scattering source for images (towards one direction)
+    == do_monte_carlo_scattering with scatsrc, bitwise, on Fortran's random
+    numbers; scattering_mode mode (4, 5: all Stokes components), nstars
+    stars (0: none) or the model's, nspec species (the model's nspec times);
+    the scattering events counted alike."""
+    from test_mono import mono_inputs
+
+    if model in OCTREES or model in SPHER:
+        d = mc_grid(
+            tmp_path / model,
+            model,
+            "run_simple_2_scatmat",
+            scattering_mode_max=mode,
+        )
+    else:
+        d = prepare(model, tmp_path / model, scattering_mode_max=mode)
+    if nstars == 0:
+        (d / "stars.inp").unlink()
+    elif nstars:
+        write_stars(d, nstars)
+    if nspec > 1 and model != "run_simple_1_twodustspec":
+        more_species(d, nspec)
+    mono_inputs(d, nphot_scat=10_000)
+    xcheck(radmc3d, d, "mono", "scatsrc mismatches:            0", "scatsrc")
+
+
+@pytest.mark.parametrize("nphi, nspec", [(8, 1), (8, 2), (360, 1)])
+def test_2daniso(nphi, nspec, radmc3d, tmp_path):
+    """As test_scatsrc, on a 2-D spherical grid with scattering_mode 5, where
+    the camera tallies for dust_2daniso_nphi + 1 azimuths: all of them
+    bitwise (Fortran allows no mirror symmetry with polarization)."""
+    grid = "disc2d"
+    from test_mono import mono_inputs
+
+    d = mc_grid(
+        tmp_path / grid,
+        grid,
+        "run_simple_2_scatmat",
+        scattering_mode_max=5,
+        dust_2daniso_nphi=nphi,
+    )
+    if nspec == 2:
+        more_species(d)
+    mono_inputs(d, nphot_scat=3_000)
+    out = xcheck(
+        radmc3d, d, "mono", "scatsrc mismatches:            0", "scatsrc"
+    )
+    assert f"directions: {nphi + 1:12d}" in out
+
+
+@pytest.mark.parametrize(
+    "mode, what", [(1, "meanint"), (5, "meanint"), (5, "scatsrc")]
+)
+def test_aligned_emission(mode, what, radmc3d, tmp_path):
+    """The engine's monochromatic Monte Carlo with the thermal emission of
+    aligned grains (directions and, with scattering_mode 5, polarization)
+    == Fortran's, bitwise: the mean intensity or the scattering source."""
+    from test_mono import mono_inputs
+
+    d = prepare(
+        "run_simple_1_align",
+        tmp_path / "align",
+        alignment_mode=1,
+        scattering_mode_max=mode,
+    )
+    n = int((d / "dust_density.inp").read_text().split()[1])
+    (d / "dust_temperature.dat").write_text(f"1\n{n}\n1\n" + "50.\n" * n)
+    mono_inputs(d, nphot_scat=5000)
+    (d / "mcmono_wavelength_micron.inp").write_text("3\n10.\n100.\n850.\n")
+    a = [what] if what == "scatsrc" else []
+    xcheck(radmc3d, d, "mono", f"{what} mismatches:            0", *a)
+
+
+@pytest.mark.parametrize(
+    "model, nstars, keys",
+    [
+        ("run_simple_1", None, {}),
+        ("run_simple_1", None, {"iranfreqmode": 0}),
+        ("run_simple_1_twodustspec", None, {}),
+        ("run_simple_1_twodustspec", None, {"itempdecoup": 0}),
+        ("run_simple_1_twodustspec", 3, {"itempdecoup": 0, "iranfreqmode": 0}),
+        ("run_simple_2_scatiso", None, {}),
+        ("run_simple_2_scatiso", None, {"mc_weighted_photons": 0}),
+        ("run_simple_2_scatiso", 3, {}),
+        ("run_simple_2_scatiso", 2, {"mc_weighted_photons": 0}),
+        ("run_spher1d_1", None, {}),
+        ("run_spher2d_1", None, {}),
+        ("run_spher2d_1_nomirror", 2, {}),
+        ("run_ppdisk_simple_1", None, {}),
+        ("cart3d", None, {}),
+        ("spher2d", None, {}),
+        ("spher3dm", None, {}),
+        ("run_simple_2_scatiso", None, {"scattering_mode_max": 2}),
+        ("run_simple_2_scatmat", None, {"scattering_mode_max": 3}),
+        ("run_simple_2_scatmat", 3, {"scattering_mode_max": 4}),
+        ("run_simple_1_twodustspec", None, {"scattering_mode_max": 2}),
+        ("wedge", None, {"scattering_mode_max": 2}),
+        ("sphere", None, {"scattering_mode_max": 2}),
+        ("run_simple_2_scatmat", None, {"scattering_mode_max": 5}),
+        ("run_simple_2_scatmat", 3, {"scattering_mode_max": 5, "nspec": 2}),
+        ("sphere", None, {"scattering_mode_max": 5}),
+        ("run_simple_2_scatiso", None, {"scattering_mode_max": 2, "nspec": 20}),
+        ("run_simple_2_scatiso", None, {"itempdecoup": 0, "nspec": 20}),
+    ],
+)
+def test_thermal(model, nstars, keys, radmc3d, tmp_path):
+    """The engine's thermal Monte Carlo == do_monte_carlo_bjorkmanwood,
+    bitwise, on Fortran's random numbers: absorbed energies, escaped
+    photons per frequency and dust temperatures; nstars stars, isotropic
+    scattering, weighted photons on and off, both iranfreqmodes, two
+    species with their own (itempdecoup = 1) or a common temperature;
+    scattering Henyey-Greenstein (2), tabulated (3, 4) and polarized (5),
+    with nspec the species nspec times (more than 16 too);
+    Cartesian and spherical grids (with and without a mirror), regular and
+    oct-trees (OCTREES, SPHER, in AU)."""
+    keys = {"nphot": 20_000, "scattering_mode_max": 1, **keys}
+    nspec = keys.pop("nspec", 1)
+    if model in OCTREES or model in SPHER:
+        src = "run_simple_2_scat" + (
+            "mat" if keys["scattering_mode_max"] > 2 else "iso"
+        )
+        d = mc_grid(tmp_path / model, model, src, **keys)
+    else:
+        d = prepare(model, tmp_path / model, **keys)
+    if nstars:
+        write_stars(d, nstars)
+    if nspec > 1:
+        more_species(d, nspec)
+    out = xcheck(
+        radmc3d,
+        d,
+        "thermal",
+        "energy, spectrum, temperature mismatches:            0           0"
+        "           0",
+    )
+    assert "stops:                     0" in out, out
+
+
+@pytest.mark.parametrize(
+    "model, f, nphot, keys",
+    [
+        ("run_ppdisk_simple_1", 1e3, 20_000, {}),
+        ("run_spher2d_1", 1e3, 20_000, {}),
+        ("run_simple_1", 1e2, 1000, {}),
+        ("run_simple_1", 1e2, 300, {"scattering_mode_max": 2}),
+        ("run_simple_1_twodustspec", 1e2, 500, {}),
+        ("run_simple_1_twodustspec", 1e2, 500, {"itempdecoup": 0}),
+        ("cart3d", 1e4, 1000, {}),
+        ("spher3dm", 1e2, 300, {}),
+        ("wedge", 1e3, 1000, {"scattering_mode_max": 2}),
+        ("run_simple_2_scatmat", 1e4, 300, {"scattering_mode_max": 5}),
+        ("wedge", 1e3, 1000, {"scattering_mode_max": 5}),
+        ("run_simple_1", 1e2, 500, {"nspec": 20}),
+    ],
+)
+def test_mrw(model, f, nphot, keys, radmc3d, tmp_path):
+    """The engine's modified random walk == Fortran's, bitwise (as
+    test_thermal), in models made optically thick (densities times f), the
+    walk triggered after 10 events in a cell; Cartesian and spherical,
+    regular and oct-trees, two species, Henyey-Greenstein scattering;
+    polarized scattering, where the next scattering after a walk starts
+    from the direction before it (photpkg keeps it); 20 species."""
+    keys = {"nphot": nphot, "scattering_mode_max": 1, **keys}
+    nspec = keys.pop("nspec", 1)
+    keys |= {"modified_random_walk": 1, "mrw_count_trigger": 10}
+    if model in OCTREES or model in SPHER:
+        src = "mat" if keys["scattering_mode_max"] > 2 else "iso"
+        d = mc_grid(tmp_path / model, model, f"run_simple_2_scat{src}", **keys)
+    else:
+        d = prepare(model, tmp_path / model, **keys)
+    if nspec > 1:
+        more_species(d, nspec)
+    thicken(d, f)
+    out = xcheck(
+        radmc3d,
+        d,
+        "thermal",
+        "energy, spectrum, temperature mismatches:            0           0"
+        "           0",
+    )
+    assert "stops:                     0" in out, out
+    assert re.search(r"used the random walk: +[1-9]", out), out
+
+
+@pytest.mark.parametrize(
+    "model, f, keys",
+    [
+        ("run_simple_1", 1, {}),
+        ("sphere", 1, {"scattering_mode_max": 2}),
+        ("cart3d", 1, {}),
+        ("run_simple_1", 1e2, {"modified_random_walk": 1}),
+    ],
+)
+def test_photon_statistics(model, f, keys, radmc3d, tmp_path):
+    """With debug_write_stats, the engine's photons through each cell
+    (mc_iphotcount) == walk_cells_thermal's, bitwise (as test_thermal);
+    also with the modified random walk (densities times f)."""
+    keys = {"nphot": 2000, "scattering_mode_max": 1, **keys}
+    keys |= {"debug_write_stats": 1, "mrw_count_trigger": 10}
+    if model in OCTREES or model in SPHER:
+        d = mc_grid(tmp_path / model, model, "run_simple_2_scatiso", **keys)
+    else:
+        d = prepare(model, tmp_path / model, **keys)
+    thicken(d, f)
+    out = xcheck(radmc3d, d, "thermal", "photon count mismatches:            0")
+    assert "stops:                     0" in out, out
+    n = re.search(r"through the cells fortran: +(\S+)", out)
+    assert float(n.group(1)) > keys["nphot"], out
+
+
+SOURCE_FILES = {
+    "ext": ["external_source.inp"],
+    "heat": ["heatsource.inp"],
+    "ssrc": ["stellarsrc_templates.inp", "stellarsrc_density.inp"],
+}
+
+
+@pytest.mark.parametrize("what", ["mono", "thermal"])
+@pytest.mark.parametrize(
+    "model, kinds, keys",
+    [
+        ("run_simple_1_thermbc", "", {}),
+        ("run_simple_1_thermbc", "", {"mc_weighted_photons": 0}),
+        ("run_simple_1", "ext", {}),
+        ("run_simple_1", "heat", {}),
+        ("run_simple_1_twodustspec", "heat", {}),
+        ("run_simple_1", "ssrc", {}),
+        ("run_simple_1", "ext heat ssrc bc", {}),
+        ("run_simple_1", "ext heat ssrc bc", {"mc_weighted_photons": 0}),
+        ("run_spher2d_1", "ext heat ssrc", {}),
+        ("run_spher2d_1_nomirror", "ext ssrc", {}),
+        ("cart3d", "ext heat ssrc bc", {}),
+        ("spher3dm", "ext heat ssrc", {"scattering_mode_max": 2}),
+        ("pp1d", "illum bc", {}),
+        ("pp1d", "illum bc heat ssrc", {"mc_weighted_photons": 0}),
+        ("pp1d", "heat", {}),
+        ("pp2d", "bc heat ssrc", {}),
+        ("pp2d", "bc", {"mc_weighted_photons": 0}),
+    ],
+)
+def test_mc_sources(model, kinds, keys, what, radmc3d, tmp_path):
+    """The engine's Monte Carlo with the other sources == Fortran's,
+    bitwise (as test_mono and test_thermal): thermal boundaries (bc, or
+    the model's own), the external field (ext), heat sources (heat, in the
+    thermal Monte Carlo only; two species) and stellar sources (ssrc), one
+    by one and
+    together, weighted photons on and off; spherical grids with and
+    without a mirror, oct-trees; stars as spheres in spherical grids
+    (Fortran stops on them in Cartesian ones); plane-parallel grids, with
+    illumination beams (illum) in 1-D, without stars (Fortran stops)."""
+    from test_mono import mono_inputs
+
+    keys = dict(keys)  # shared by both values of what
+    mode = {"scattering_mode_max": keys.pop("scattering_mode_max", 1)}
+    if what == "thermal":
+        mode |= {"nphot": 20_000, **keys}
+    if model in OCTREES or model in SPHER or model in PARALLEL:
+        d = mc_grid(tmp_path / model, model, "run_simple_2_scatiso", **mode)
+    else:
+        d = prepare(model, tmp_path / model, **mode)
+    spher = int((d / "amr_grid.inp").read_text().split()[2]) >= 100
+    if kinds:  # Fortran stops on star spheres in Cartesian grids
+        add_sources(d, thermbc="bc" in kinds, spheres=spher)
+        for k, files in SOURCE_FILES.items():
+            for f in files if k not in kinds else []:
+                (d / f).unlink()
+    if model in PARALLEL:  # no external field: its sphere would be 1e90
+        (d / "external_source.inp").unlink(missing_ok=True)
+        with open(d / "radmc3d.inp", "a") as f:
+            f.write("thermal_boundary_yl = 60.\n" if model == "pp2d" else "")
+    if "illum" in kinds:  # from above at 30 degrees, from below at 120
+        add_illum(d, [(30, 0, 1e-9), (120, 40, 2e-9)])
+    if what == "mono":
+        mono_inputs(d, **keys)
+        xcheck(radmc3d, d, "mono", "meanint mismatches:            0")
+        return
+    out = xcheck(
+        radmc3d,
+        d,
+        "thermal",
+        "energy, spectrum, temperature mismatches:            0           0"
+        "           0",
+    )
+    assert "stops:                     0" in out, out
+
+
+@pytest.mark.parametrize(
+    "model, mode, sel, what",
+    [
+        ("run_simple_2_scatiso", 1, (1, 1), "meanint"),
+        ("run_simple_2_scatiso", 1, (2, 1_000_000_000), "meanint"),
+        ("run_simple_2_scatiso", 2, (2, 3), "meanint"),
+        ("run_spher2d_1", 1, (2, 2), "meanint"),
+        ("run_simple_2_scatiso", 1, (2, 2), "scatsrc"),
+        ("run_simple_2_scatmat", 3, (1, 1), "scatsrc"),
+        ("run_simple_2_scatmat", 4, (3, 1_000_000_000), "scatsrc"),
+        ("run_simple_2_scatmat", 5, (2, 1_000_000_000), "scatsrc"),
+    ],
+)
+def test_selectscat(model, mode, sel, what, radmc3d, tmp_path):
+    """selectscat (the analysis mode): tallies only from scattering sel[0]
+    to sel[1] (1: before the first), bitwise as test_mono and
+    test_scatsrc; mean intensity and scattering source, scattering modes
+    1-5, Cartesian and spherical."""
+    from test_mono import mono_inputs
+
+    if model in SPHER:
+        d = mc_grid(tmp_path / model, model, "run_simple_2_scatiso")
+    else:
+        d = prepare(model, tmp_path / model, scattering_mode_max=mode)
+    mono_inputs(
+        d,
+        nphot_scat=10_000,
+        selectscat_iscat_first=sel[0],
+        selectscat_iscat_last=sel[1],
+    )
+    a = [what] if what == "scatsrc" else []
+    out = xcheck(radmc3d, d, "mono", f"{what} mismatches:            0", *a)
+    assert float(re.search(r"sum fortran: +(\S+)", out)[1]) > 0, out

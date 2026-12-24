@@ -240,7 +240,173 @@ extern "C" int xcheck_pick_freq(const double *u,
     const double                             *enerpart,
     int                                       interpolate,
     int                                      *inu) {
-    Replay r{u};
-    *inu = model().emission().pick_freq(r, temp, enerpart, interpolate != 0);
+    Replay      r{u};
+    const auto &db = model().emission();
+    const int   s  = db.pick_spec(r, [&](int k) { return enerpart[k]; });
+    *inu           = s < 0 ? -1 : db.pick_freq(r, s, temp[s], interpolate != 0);
     return r.n;
+}
+
+// Stellar launch, then (freq) its frequency; x, d, cell (1-based, 0
+// outside), star (1-based); ok 0 where Fortran stops. Returns the draws used.
+extern "C" int xcheck_emit_star(const double *u,
+    int                                       sphere,
+    int                                       weighted,
+    int                                       mirror,
+    double                                   *x,
+    double                                   *d,
+    int                                      *cell,
+    int                                      *star,
+    int                                      *inu,
+    int                                      *ok) {
+    Replay       r{u};
+    radmc::Stars s = model().stars();
+    s.sphere       = sphere != 0;
+    radmc::Launch l{};
+    *ok = radmc::emit_star(r, s, mirror != 0, weighted != 0, l);
+    if (!*ok) return r.n;
+    for (int e = 0; e < 3; ++e) x[e] = l.x[e], d[e] = l.d[e];
+    *cell = l.cell + 1, *star = l.star + 1;
+    *inu = radmc::star_freq(r, s, l.star) + 1;
+    return r.n;
+}
+
+// The monochromatic Monte Carlo at frequency inu on Fortran's ran2 numbers:
+// one slot, so the photons go one after the other as in Fortran on one
+// thread: ran2() gives them, reseed() restarts ran2 per frequency. Adds
+// to meanint[inu + ld * cell]; returns the photons not launched.
+struct FortranRng {
+    double (*ran2)();
+    double uniform() { return ran2(); }
+};
+extern "C" long long xcheck_mono_run(int inu,
+    long long                            nphot,
+    const double                        *lum,
+    double                               starlum,
+    double                               therm,
+    double                               maxtauabs,
+    int                                  maxscat,
+    int                                  selfirst,
+    int                                  sellast,
+    int                                  scatmode,
+    int                                  nphi,
+    int                                  weighted,
+    int                                  mirror,
+    int                                  aligned,
+    const double                        *obs,
+    long long                           *nevents,
+    double                              *meanint,
+    long long                            ld,
+    long long                            ldq,
+    double (*ran2)(),
+    void (*reseed)()) {
+    const radmc::Model   &md = model();
+    radmc::Buffer<double> lumcum, estar;
+    radmc::Mono           m = md.mono(inu,
+        lum,
+        starlum,
+        therm,
+        nphot,
+        weighted != 0,
+        mirror != 0,
+        lumcum,
+        estar);
+    m.rellimit              = std::exp(-maxtauabs);
+    m.maxscat               = maxscat;
+    m.sel[0] = selfirst, m.sel[1] = sellast;
+    m.scatmode             = scatmode;
+    m.nphi                 = nphi;
+    std::uint64_t nfail[2] = {0, 0}; // failures, events
+    m.fail = nfail, m.events = nfail + 1, m.scatsrc = obs != nullptr;
+    for (int e = 0; obs && e < 3; ++e)
+        m.obs[e] = obs[e], m.sobs[e] = obs[3 + e];
+    if (aligned) md.align(m);
+    const std::size_t     n  = md.field[RADMC_FIELD_VOLUME].ncells();
+    const int             nq = m.scatsrc && scatmode >= 4 ? 4 * (nphi + 1) : 1;
+    radmc::Buffer<double> j(n * nq);
+    for (std::size_t c = 0; c < n * nq; ++c) j.data()[c] = 0;
+    auto rng = [ran2, reseed](std::uint64_t id) {
+        if (id == 0) reseed();
+        return FortranRng{ran2};
+    };
+    const long long ns = radmc::mono_run<radmc::Host, FortranRng>(radmc::Host{},
+        m,
+        nphot,
+        rng,
+        radmc::Tally{j.data(), nullptr, 0, n},
+        1,
+        1 << 30);
+    for (std::size_t c = 0; c < n; ++c)
+        for (int k = 0; k < nq; ++k)
+            meanint[inu + ld * c + ldq * k] += j.data()[c + n * k];
+    *nevents = (long long)nfail[1];
+    return ns + (long long)nfail[0];
+}
+
+// The thermal Monte Carlo on Fortran's ran2 numbers, one slot: adds to
+// cumulener and integerspec; returns the photons not launched
+extern "C" long long xcheck_thermal_run(long long nphot,
+    const double                                 *lum,
+    double                                        starlum,
+    int                                           weighted,
+    int                                           mirror,
+    int                                           interpolate,
+    int                                           coupled,
+    int                                           scatmode,
+    const double                                 *mrw,
+    double                                       *cumulener,
+    double                                       *integerspec,
+    double                                       *photcount,
+    double (*ran2)(),
+    void (*reseed)()) {
+    const radmc::Model   &md = model();
+    radmc::Buffer<double> lumcum, estar;
+    radmc::Thermal        t = md.thermal(lum,
+        starlum,
+        nphot,
+        weighted != 0,
+        mirror != 0,
+        lumcum,
+        estar);
+    const std::size_t n  = md.field[RADMC_FIELD_VOLUME].ncells() * t.m.nspec(),
+                      nf = t.m.kappa_a.n0;
+    radmc::Buffer<double>        e(n);
+    radmc::Buffer<std::uint64_t> spec(nf + 1);
+    for (std::size_t i = 0; i < n; ++i) e.data()[i] = 0;
+    for (std::size_t i = 0; i <= nf; ++i) spec.data()[i] = 0;
+    t.interpolate                   = interpolate != 0;
+    t.coupled                       = coupled != 0;
+    t.cumen                         = e.data();
+    t.spec                          = spec.data();
+    t.m.fail                        = spec.data() + nf;
+    t.m.scatmode                    = scatmode;
+    const std::size_t            nc = md.field[RADMC_FIELD_VOLUME].ncells();
+    radmc::Buffer<std::uint64_t> vis(2 * nc); // last, visits
+    for (std::size_t i = 0; i < 2 * nc; ++i) vis.data()[i] = 0;
+    if (photcount) t.last = vis.data(), t.visits = vis.data() + nc;
+    radmc::Buffer<double> ms(3 * md.field[RADMC_FIELD_VOLUME].ncells());
+    for (std::size_t i = 0; i < ms.size(); ++i) ms.data()[i] = 0;
+    if (mrw) md.mrw(t, mrw, ms.data());
+    auto rng = [ran2, reseed](std::uint64_t id) {
+        if (id == 0) reseed();
+        return FortranRng{ran2};
+    };
+    const long long ns =
+        radmc::run_photons<radmc::Host, FortranRng>(radmc::Host{},
+            radmc::ThermalKernel{t},
+            nphot,
+            rng,
+            1,
+            1 << 30);
+    if (mrw) {
+        std::size_t k = 0;
+        for (std::size_t i = 2; i < ms.size(); i += 3) k += ms.data()[i] != 0;
+        std::printf(" cells that used the random walk: %zu\n", k);
+        std::fflush(stdout);
+    }
+    for (std::size_t i = 0; i < n; ++i) cumulener[i] += e.data()[i];
+    for (std::size_t i = 0; i < nf; ++i) integerspec[i] += spec.data()[i];
+    for (std::size_t c = 0; photcount && c < nc; ++c)
+        photcount[c] += double(vis.data()[nc + c]);
+    return ns + spec.data()[nf];
 }

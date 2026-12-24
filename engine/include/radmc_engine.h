@@ -15,12 +15,16 @@ enum { RADMC_BACKEND_CPU = 1, RADMC_BACKEND_CUDA = 2 };
 /* Starts the engine with the given backend, for the rest of the process.
    Writes a one-line description of the backend, or the error, to msg (at
    most len bytes, null-terminated). Returns 0 on success. */
-int radmc_engine_init(int abi, int backend, char *msg, int len);
+int  radmc_engine_init(int abi, int backend, char *msg, int len);
+
+/* The Monte Carlo runs print " Photon nr" at each countwrite-th photon
+   launched (0: never). */
+void radmc_engine_set_countwrite(long long countwrite);
 
 /* Copies a regular grid (amr_style = 0) into the engine: coordinate system
    (igrid_coord), cells per dimension, which dimensions are cyclic (0/1) and
    the n[d] + 1 cell interfaces of each dimension. Returns 0 on success. */
-int radmc_engine_set_regular_grid(int coord,
+int  radmc_engine_set_regular_grid(int coord,
     const int                         n[3],
     const int                         cyclic[3],
     const double                     *xi0,
@@ -33,7 +37,7 @@ int radmc_engine_set_regular_grid(int coord,
    (-1: leaf), cell id (-1: no leaf), level, ixyzf[3] and the neighbour node
    at the lower and upper face of each dimension, nbr[6] (-1: none).
    Returns 0 on success. */
-int radmc_engine_set_octree(int nnodes,
+int  radmc_engine_set_octree(int nnodes,
     const int                   active[3],
     const int                  *child0,
     const int                  *cell,
@@ -135,6 +139,17 @@ enum {
     RADMC_TABLE_SCAT_ZMATRIX, /* zmatrix(munr, nfreq, 6, nspec) */
     RADMC_TABLE_SCAT_ZCUMUL,  /* zcumul(munr, nfreq, 2, nspec) */
     RADMC_TABLE_SCAT_KAPPA_S, /* kappa_s(nfreq, nspec) (montecarlo_module) */
+    /* The Monte Carlo's own */
+    RADMC_TABLE_MC_KAPPA_A, /* kappa_a(nfreq, nspec) (montecarlo_module) */
+    RADMC_TABLE_MC_THERMEMIS_CUM, /* mc_cumulthermemis(ncells + 1), at the
+                                     frequency of the run */
+    RADMC_TABLE_MC_KAPPA_G,  /* kappa_g(nfreq, nspec) (montecarlo_module) */
+    RADMC_TABLE_SCAT_THETAI, /* scat_thetai_grid(munr) */
+    RADMC_TABLE_POL_PHI,     /* pol_lin, pol_intcos2phi, pol_intsin2phi
+                                (pol_nphi + 1, 3) (polarization_module) */
+    RADMC_TABLE_MRW_FREQ,    /* freq_nu, freq_dnu (nfreq, 2) */
+    RADMC_TABLE_BC_EPS,      /* epsdist of the thermal boundaries (2, 3), as
+                                walk_full_path_* compute it */
     RADMC_NTABLES
 };
 enum {
@@ -149,6 +164,80 @@ enum {
 /* Copies table id; n0 = n1 = 0 removes it. Returns 0 on success. */
 int radmc_engine_set_table(int id, const double *a, long long n0, long long n1);
 int radmc_engine_set_itable(int id, const int *a, long long n0, long long n1);
+
+/* The thermal Monte Carlo (Bjorkman & Wood): nphot photons from the stars
+   (luminosities lum(nstars), total starlum) and the other sources (the
+   RADMC_TABLE_SOURCE_TOTALS), iranfreqmode = interpolate,
+   coupled: itempdecoup = 0, scatmode: scattering_mode (1-5); mrw: NULL,
+   or the modified random walk's mrw_count_trigger, _enthres, _tauthres,
+   _gamma, _taustepback, _tempthres (needs the MRW tables); adds the
+   absorbed energies to cumulener[spec + nspec * cell] and the
+   escaped photons to integerspec(nfreq); if photcount is not NULL
+   (debug_write_stats), the photons through each cell to photcount[cell]
+   (mc_iphotcount). Needs the grid, the fields
+   RHO_DUST and VOLUME, the sources, the spheres, the Monte Carlo
+   opacities and the emission tables. Returns 0 on success; nstop gets the
+   photons not launched (where Fortran stops). */
+int radmc_engine_run_thermal(long long nphot,
+    const double                      *lum,
+    double                             starlum,
+    int                                weighted,
+    int                                mirror,
+    int                                interpolate,
+    int                                coupled,
+    int                                scatmode,
+    const double                      *mrw,
+    int                                seed,
+    double                            *cumulener,
+    double                            *integerspec,
+    double                            *photcount,
+    long long                         *nstop,
+    char                              *msg,
+    int                                len);
+
+/* The monochromatic Monte Carlo at Monte Carlo frequency inu (0-based):
+   nphot photons, from the stars (luminosities lum(nstars), total starlum),
+   the dust's thermal emission (therm, cumulative
+   RADMC_TABLE_MC_THERMEMIS_CUM) and the other sources at inu (the
+   RADMC_TABLE_SOURCE_TOTALS); adds the mean intensity to
+   meanint[inu + ld * cell]. maxscat: mc_max_nr_scat_events (< 0: no
+   limit); tallied only from scattering selfirst to sellast
+   (selectscat_iscat_first, _last; 1 = before the first), scatmode:
+   scattering_mode (1-5). fixed: fixed-point tallies (tally_mode = fixed), the
+   same for any number of threads. aligned: alignment_mode > 0 (needs the ALIGN
+   tables and GRAINALIGN fields). obs: if not null, adds instead the scattering
+   source towards the direction obs[0..2] (mcscat_dirs(:, 1)) to meanint, as
+   mcscat_scatsrc_iquv(inu, cell, 1, 1); with scatmode 4, 5 also its Q (about
+   obs[3..5], mcscat_svec(:, 1)), U and V at meanint[... + ldq * k]; nphi > 0
+   (dust_2daniso_nphi, scatmode 5): for nphi + 1 azimuths d, at k + 4 * d.
+   nevents gets the scattering events (ieventcounttot). Needs the grid, the
+   fields RHO_DUST and VOLUME, the sources, the spheres and the Monte Carlo
+   opacities. Returns 0 on success; nstop gets the photons not launched (where
+   Fortran stops). */
+int radmc_engine_run_mono(int inu,
+    long long                 nphot,
+    const double             *lum,
+    double                    starlum,
+    double                    therm,
+    double                    maxtauabs,
+    int                       maxscat,
+    int                       selfirst,
+    int                       sellast,
+    int                       scatmode,
+    int                       nphi,
+    int                       weighted,
+    int                       mirror,
+    int                       seed,
+    int                       fixed,
+    int                       aligned,
+    const double             *obs,
+    long long                *nevents,
+    double                   *meanint,
+    long long                 ld,
+    long long                 ldq,
+    long long                *nstop,
+    char                     *msg,
+    int                       len);
 
 #ifdef __cplusplus
 }

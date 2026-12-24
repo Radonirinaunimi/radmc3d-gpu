@@ -15,7 +15,13 @@ def read_dust_temperature(path):
     return np.array(path.read_text().split()[3:], float)
 
 
-def agree(x, runs):
+def read_mean_intensity(path):
+    """All values of a formatted mean_intensity.out, as one array."""
+    t = path.read_text().split()
+    return np.array(t[3 + int(t[2]) :], float)
+
+
+def agree(x, runs, chi2_max=CHI2_MAX, bias_max=BIAS_MAX):
     """Is x statistically one more member of runs (one seed per row)?
 
     z is the deviation of x from the ensemble mean per cell, in units of
@@ -30,4 +36,4 @@ def agree(x, runs):
     z = (x[cells] - mean[cells]) / (std[cells] * np.sqrt(1 + 1 / k))
     chi2 = np.mean(z**2) * (k - 3) / (k - 1)
     bias = np.mean(z)
-    return chi2 < CHI2_MAX and abs(bias) < BIAS_MAX, chi2, bias
+    return chi2 < chi2_max and abs(bias) < bias_max, chi2, bias

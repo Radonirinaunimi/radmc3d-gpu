@@ -9172,6 +9172,11 @@ function compute_dusttemp_coupled_bd(nspec,entotal,rho,vol)
   !       a log, and that might kill all the advantage of the log
   !       search. So we will keep this linear.
   !
+  ! BUGFIX: itemp was used as hunt_temp's initial guess uninitialised,
+  !         which made it read past db_enertemp (random SIGBUS). With
+  !         itemp=0 it bisects from scratch; the bracket is the same.
+  !
+  itemp = 0
   call hunt_temp(rho,entot,itemp)
   !
   ! Check if we are in range

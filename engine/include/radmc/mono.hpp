@@ -373,6 +373,7 @@ mono_event(const Mono &m, Rng &rng, MonoPhoton &p, const Tally &t) {
                 cd = std::cos(6.28318530717958647692528676656 / m.nphi);
                 sd = std::sin(6.28318530717958647692528676656 / m.nphi);
             }
+            int jmu = 0; // the mu bracket of the last azimuth
             for (int d = 0; d <= m.nphi && !bad; ++d) {
                 for (int k = 0; k < m.nspec() && !bad; ++k) {
                     double src[4];
@@ -384,7 +385,8 @@ mono_event(const Mono &m, Rng &rng, MonoPhoton &p, const Tally &t) {
                         n,
                         m.obs,
                         m.sobs,
-                        src);
+                        src,
+                        &jmu);
                     for (int i = 0; i < 4 && !bad; ++i)
                         atomic_add(&t.f[c + t.n * (i + 4 * d)],
                             m.rho(c, k) * src[i] * dl / m.vol(c));

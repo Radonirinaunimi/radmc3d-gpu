@@ -127,7 +127,8 @@ RADMC_HD bool pol_scatter(const PolTable &p,
 
 // polarization_randomorient_scatsource: the Stokes vector src that
 // species s scatters towards nobs (Q about sobs), per unit density, from
-// a photon (e, st) travelling along n; false where Fortran stops
+// a photon (e, st) travelling along n; false where Fortran stops. jmu:
+// if not null, the mu bracket to try first, and then the one found
 RADMC_HD bool pol_scatsource(const ScatTable &t,
     int                                       inu,
     int                                       s,
@@ -136,7 +137,8 @@ RADMC_HD bool pol_scatsource(const ScatTable &t,
     const double                              n[3],
     const double                              nobs[3],
     const double                              sobs[3],
-    double                                    src[4]) {
+    double                                    src[4],
+    int                                      *jmu = nullptr) {
     if (!unit_pair(n, st.s) || !unit_pair(nobs, sobs)) return false;
     const bool pol   = !(st.q == 0 && st.u == 0 && st.v == 0);
     double     sc[3] = {n[1] * nobs[2] - n[2] * nobs[1],
@@ -164,7 +166,9 @@ RADMC_HD bool pol_scatsource(const ScatTable &t,
     }
     const int    nmu = t.mui.n0;
     const double mu  = n[0] * nobs[0] + n[1] * nobs[1] + n[2] * nobs[2];
-    const int    j   = hunt(&t.mui(0), nmu, mu);
+    const int    j =
+        jmu ? hunt(&t.mui(0), nmu, mu, *jmu) : hunt(&t.mui(0), nmu, mu);
+    if (jmu) *jmu = j;
     if (j < 1 || j >= nmu) return false;
     const double eps  = (mu - t.mui(j - 1)) / (t.mui(j) - t.mui(j - 1));
     const double eps1 = 1 - eps;

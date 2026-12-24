@@ -33,6 +33,8 @@ struct ThermalPhoton {
     double        energy, taupath, tau;
     int           inu;
     Stokes        st;   // scattering_mode 5 (E = energy)
+    double        n[3]; // its direction (photpkg%n): the modified random
+                        // walk turns r.dir only, as Fortran
     int           prev; // the cell at the start of the path (index_prev)
     int           same; // count_samecell
     std::uint64_t id;   // 1-based, as mc_iphotcurr
@@ -106,6 +108,7 @@ RADMC_HD bool thermal_emit(const Thermal &t, Rng &rng, ThermalPhoton &p) {
         random_dir(rng, p.r.dir);
     }
     if (m.scatmode >= 5 && !unpolarized(p.st, p.r.dir)) return !fail(m);
+    for (int e = 0; e < 3; ++e) p.n[e] = p.r.dir[e];
     new_path(rng, p);
     return true;
 }
@@ -280,10 +283,13 @@ RADMC_HD bool thermal_event(const Thermal &t, Rng &rng, ThermalPhoton &p) {
             if (!absorption_event(t, rng, p)) return fail(m);
             random_dir(rng, p.r.dir);
             if (m.scatmode >= 5 && !unpolarized(p.st, p.r.dir)) return fail(m);
-        } else {
+            for (int e = 0; e < 3; ++e) p.n[e] = p.r.dir[e];
+        } else { // mode 5 from photpkg's direction
             const int sp = scat_species(m, rng, as);
-            if (sp < 0 || !scat_dir(m, rng, p.inu, sp, p.r.dir, p.energy, p.st))
+            double   *d  = m.scatmode >= 5 ? p.n : p.r.dir;
+            if (sp < 0 || !scat_dir(m, rng, p.inu, sp, d, p.energy, p.st))
                 return fail(m);
+            for (int e = 0; e < 3; ++e) p.r.dir[e] = d[e];
         }
         if (t.mrw.on && !mrw_event(t, rng, p)) return fail(m);
         new_path(rng, p);

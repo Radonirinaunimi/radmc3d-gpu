@@ -239,8 +239,6 @@ function engine_mctherm(params,resetseed) result(done)
        why = 'only Cartesian and spherical grids yet'
   if(incl_quantum.ne.0) why = 'quantum-heated grains (Fortran stops on them)'
   if(params%ifast.ne.0) why = 'no ifast yet'
-  if(params%mod_random_walk.and.(scattering_mode.ge.5)) &
-       why = 'no modified random walk with polarized scattering'
   if(dust_nr_species.gt.16) why = 'at most 16 dust species'
   if((debug_check_all.ne.0).and.(igrid_coord.ge.100)) &
        why = 'self-checks in spherical grids (Fortran stops on them)'

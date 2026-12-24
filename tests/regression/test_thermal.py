@@ -80,14 +80,15 @@ def test_mctherm_engine_agrees_with_fortran(
     assert ok, f"chi2 = {chi2:.3f}, bias = {bias:+.3f}"
 
 
-def test_mrw_with_polarized_scattering_falls_back(radmc3d, tmp_path):
-    """Fortran's photon keeps its old polarization frame after the walk
-    (photpkg is not reset), so this case stays in Fortran."""
+def test_mrw_with_polarized_scattering_on_the_engine(radmc3d, tmp_path):
+    """No fallback: the engine keeps photpkg's direction across the walk
+    (bitwise in test_xcheck.py's test_mrw)."""
     d = tmp_path / "m"
     keys = {"scattering_mode_max": 5, "modified_random_walk": 1}
     prepare(
         "run_simple_2_scatmat", d, nphot=1000, compute_backend="cpu", **keys
     )
+    thicken(d, 1e4)
     r = run([radmc3d, "mctherm"], d)
     assert r.returncode == 0, r.stdout[-3000:]
-    assert "no modified random walk with polarized scattering" in r.stdout
+    assert "runs in Fortran" not in r.stdout, r.stdout[-3000:]

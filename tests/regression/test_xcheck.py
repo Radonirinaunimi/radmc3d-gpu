@@ -724,17 +724,22 @@ def test_thermal(model, nstars, keys, radmc3d, tmp_path):
         ("cart3d", 1e4, 1000, {}),
         ("spher3dm", 1e2, 300, {}),
         ("wedge", 1e3, 1000, {"scattering_mode_max": 2}),
+        ("run_simple_2_scatmat", 1e4, 300, {"scattering_mode_max": 5}),
+        ("wedge", 1e3, 1000, {"scattering_mode_max": 5}),
     ],
 )
 def test_mrw(model, f, nphot, keys, radmc3d, tmp_path):
     """The engine's modified random walk == Fortran's, bitwise (as
     test_thermal), in models made optically thick (densities times f), the
     walk triggered after 10 events in a cell; Cartesian and spherical,
-    regular and oct-trees, two species, Henyey-Greenstein scattering."""
+    regular and oct-trees, two species, Henyey-Greenstein scattering;
+    polarized scattering, where the next scattering after a walk starts
+    from the direction before it (photpkg keeps it)."""
     keys = {"nphot": nphot, "scattering_mode_max": 1, **keys}
     keys |= {"modified_random_walk": 1, "mrw_count_trigger": 10}
     if model in OCTREES or model in SPHER:
-        d = mc_grid(tmp_path / model, model, "run_simple_2_scatiso", **keys)
+        src = "mat" if keys["scattering_mode_max"] > 2 else "iso"
+        d = mc_grid(tmp_path / model, model, f"run_simple_2_scat{src}", **keys)
     else:
         d = prepare(model, tmp_path / model, **keys)
     thicken(d, f)

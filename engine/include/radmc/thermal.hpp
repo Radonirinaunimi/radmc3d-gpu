@@ -119,34 +119,29 @@ template <class Rng>
 RADMC_HD bool absorption_event(const Thermal &t, Rng &rng, ThermalPhoton &p) {
     const Mono &m = t.m;
     const int   c = p.r.cell, ns = m.nspec();
-    double      part[mc_max_species], temp[mc_max_species];
-    if (p.inu < 0) { // a heat source: shared by density
-        double a = 0;
-        for (int k = 0; k < ns; ++k) a = a + m.rho(c, k);
-        for (int k = 0; k < ns; ++k) part[k] = p.energy * m.rho(c, k) / a;
-    } else if (ns == 1) part[0] = p.energy;
-    else {
-        double a = 0;
-        for (int k = 0; k < ns; ++k) {
-            part[k] = m.rho(c, k) * m.kappa_a(p.inu, k);
-            a       = a + part[k];
-        }
-        for (int k = 0; k < ns; ++k) part[k] = p.energy * part[k] / a;
-    }
+    double      a = 0; // the species' share of the energy: part(k) / a
+    for (int k = 0; k < ns && (p.inu < 0 || ns > 1); ++k)
+        a = a + (p.inu < 0 ? m.rho(c, k) : m.rho(c, k) * m.kappa_a(p.inu, k));
+    const int s  = t.db.pick_spec(rng, [&](int k) {
+        return p.inu < 0 ? p.energy * m.rho(c, k) / a
+                         : p.energy * (m.rho(c, k) * m.kappa_a(p.inu, k)) / a;
+    });
+    double    ts = -1; // its temperature; all checked, as Fortran
     if (t.coupled) {
         double e = 0;
         for (int k = 0; k < ns; ++k) e = e + atomic_read(&t.cumen[k + ns * c]);
-        temp[0] = t.db.temp_coupled(&m.rho(c, 0), e, m.vol(c));
-        for (int k = 1; k < ns; ++k) temp[k] = temp[0];
+        ts = t.db.temp_coupled(&m.rho(c, 0), e, m.vol(c));
+        if (ts < 0) return false;
     } else
         for (int k = 0; k < ns; ++k) {
             const double e =
                 atomic_read(&t.cumen[k + ns * c]) / (m.rho(c, k) * m.vol(c));
-            temp[k] = t.db.temp_energy(e, k);
+            const double tk = t.db.temp_energy(e, k);
+            if (tk < 0) return false;
+            if (k == s) ts = tk;
         }
-    for (int k = 0; k < ns; ++k)
-        if (temp[k] < 0) return false;
-    p.inu = t.db.pick_freq(rng, temp, part, t.interpolate);
+    if (s < 0) return false;
+    p.inu = t.db.pick_freq(rng, s, ts, t.interpolate);
     return p.inu >= 0;
 }
 
@@ -164,8 +159,9 @@ RADMC_HD bool mrw_event(const Thermal &t, Rng &rng, ThermalPhoton &p) {
     double     *st = w.state + 3 * c, *cumen = t.cumen + ns * c;
     if (m.spheres.idx.a && m.spheres.idx(c) != 0) return true;
     if (p.same < w.trigger && atomic_read(st + 2) == 0) return true;
-    double e0[mc_max_species], e = 0, temp = -1, aross;
-    for (int k = 0; k < ns; ++k) e0[k] = atomic_read(&cumen[k]), e = e + e0[k];
+    double e = 0, temp = -1, aross;
+    for (int k = 0; k < ns; ++k) e = e + atomic_read(&cumen[k]);
+    const double e0 = e;
     if (std::fabs(e / (atomic_read(st) + 1e-90) - 1) > w.enthres ||
         atomic_read(st + 1) <= 0) {
         temp = t.db.temp_coupled(&m.rho(c, 0), e, m.vol(c));
@@ -194,8 +190,11 @@ RADMC_HD bool mrw_event(const Thermal &t, Rng &rng, ThermalPhoton &p) {
     if (!(size * aross > w.tauthres)) return true;
     atomic_write(st + 2, 1);
     if (temp < 0) temp = t.db.temp_coupled(&m.rho(c, 0), e, m.vol(c));
-    double ap[mc_max_species], atot;
-    if (temp < 0 || !planck_abs(m, w, c, temp, ap, atot)) return false;
+    if (temp < 0) return false;
+    const PlanckAbs ap(m, w, c, temp);
+    if (!ap.ok) return false;
+    double atot = 0;
+    for (int k = 0; k < ns; ++k) atot = atot + ap(k);
     const double enthres =
         temp > w.tempthres ? atomic_read(st) * (1 + w.enthres) : 1e99;
     for (int j = 0; j < 2; ++j) {
@@ -225,13 +224,28 @@ RADMC_HD bool mrw_event(const Thermal &t, Rng &rng, ThermalPhoton &p) {
         return false;
     temp = t.db.temp_coupled(&m.rho(c, 0), e, m.vol(c));
     if (temp < 0) return false;
-    double tk[mc_max_species], de[mc_max_species];
-    for (int k = 0; k < ns; ++k) { // as setting mc_cumulener, also while
-        const double n = e * ap[k] / atot; // other photons add to it
-        if (!atomic_cas(&cumen[k], e0[k], n)) atomic_add(&cumen[k], n - e0[k]);
-        tk[k] = temp, de[k] = n - e0[k] < 0 ? 0 : n - e0[k];
+    // Each species' energy to its share of e and of what other photons
+    // added meanwhile (none in one thread), the emitting species by the
+    // energy added to it (as setting mc_cumulener)
+    double now = 0;
+    for (int k = 0; k < ns; ++k) now = now + atomic_read(&cumen[k]);
+    const double et = e + (now - e0);
+    auto         de = [&](int k, double cur) {
+        const double n = et * ap(k) / atot;
+        return n - cur < 0 ? 0 : n - cur;
+    };
+    double tot = 0, cum = 0;
+    for (int k = 0; k < ns; ++k) tot = tot + de(k, atomic_read(&cumen[k]));
+    const double x = ns > 1 ? rng.uniform() * tot : 0;
+    int          s = ns > 1 ? -1 : 0; // the last with cum(s) < x, as hunt
+    for (int k = 0; k < ns; ++k) {
+        const double cur = atomic_read(&cumen[k]), n = et * ap(k) / atot;
+        if (ns > 1 && cum < x) s = k;
+        cum = cum + de(k, cur);
+        if (!atomic_cas(&cumen[k], cur, n)) atomic_add(&cumen[k], n - cur);
     }
-    p.inu = t.db.pick_freq(rng, tk, de, t.interpolate);
+    if (s < 0) return false;
+    p.inu = t.db.pick_freq(rng, s, temp, t.interpolate);
     return p.inu >= 0;
 }
 
@@ -250,17 +264,13 @@ RADMC_HD bool thermal_event(const Thermal &t, Rng &rng, ThermalPhoton &p) {
     if (s.nudges > max_corner_nudges) return true; // stuck in a corner
     const bool   destroyed = s.sphere < 0;         // hit a star
     const double dx = p.r.pos[0] - prev[0], dy = p.r.pos[1] - prev[1],
-                 dz = p.r.pos[2] - prev[2];
-    const double ds = std::sqrt(dx * dx + dy * dy + dz * dz);
-    double       aa[mc_max_species], as[mc_max_species], aat = 0, ast = 0;
-    double       albedo = 0, dtau = 0;
+                 dz  = p.r.pos[2] - prev[2];
+    const double ds  = std::sqrt(dx * dx + dy * dy + dz * dz);
+    auto         aa  = [&](int k) { return m.rho(c, k) * m.kappa_a(p.inu, k); };
+    auto         as  = [&](int k) { return m.rho(c, k) * m.kappa_s(p.inu, k); };
+    double       aat = 0, ast = 0, albedo = 0, dtau = 0;
     if (c >= 0) {
-        for (int k = 0; k < ns; ++k) {
-            aa[k] = m.rho(c, k) * m.kappa_a(p.inu, k);
-            as[k] = m.rho(c, k) * m.kappa_s(p.inu, k);
-            aat   = aat + aa[k];
-            ast   = ast + as[k];
-        }
+        for (int k = 0; k < ns; ++k) aat = aat + aa(k), ast = ast + as(k);
         const double at = aat + ast;
         albedo          = ast / at;
         dtau            = at * ds;
@@ -268,7 +278,7 @@ RADMC_HD bool thermal_event(const Thermal &t, Rng &rng, ThermalPhoton &p) {
     const double absorb  = 1 - albedo;
     auto         deposit = [&](double dum) {
         for (int k = 0; k < ns; ++k)
-            atomic_add(&t.cumen[k + ns * c], dum * aa[k]);
+            atomic_add(&t.cumen[k + ns * c], dum * aa(k));
     };
     if (p.tau + dtau >= p.taupath) {
         // An event in this cell (a star behind it is not reached)

@@ -240,8 +240,10 @@ extern "C" int xcheck_pick_freq(const double *u,
     const double                             *enerpart,
     int                                       interpolate,
     int                                      *inu) {
-    Replay r{u};
-    *inu = model().emission().pick_freq(r, temp, enerpart, interpolate != 0);
+    Replay      r{u};
+    const auto &db = model().emission();
+    const int   s  = db.pick_spec(r, [&](int k) { return enerpart[k]; });
+    *inu           = s < 0 ? -1 : db.pick_freq(r, s, temp[s], interpolate != 0);
     return r.n;
 }
 

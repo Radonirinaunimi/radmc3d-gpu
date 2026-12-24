@@ -23,8 +23,6 @@
 
 namespace radmc {
 
-constexpr int mc_max_species = 16;
-
 // The model at one frequency inu of the Monte Carlo
 struct Mono {
     RegularGrid       grid;
@@ -76,24 +74,28 @@ RADMC_HD bool fail(const Mono &m) {
     return true;
 }
 
-// A species (0-based) by its share of the opacities a (alphacum of
-// walk_cells_*); -1 where Fortran stops
-template <class Rng>
-RADMC_HD int pick_species(Rng &rng, const double *a, int ns) {
-    double cum[mc_max_species + 1];
-    cum[0] = 0;
-    for (int k = 0; k < ns; ++k) cum[k + 1] = cum[k] + a[k];
-    if (cum[ns] <= 0) return -1;
-    for (int k = 0; k < ns; ++k) cum[k] = cum[k] / cum[ns];
-    cum[ns]     = 1;
-    const int j = hunt(cum, ns + 1, rng.uniform());
+// A species (0-based) by its share of the opacities a(k) (alphacum of
+// walk_cells_*, summed on the fly); -1 where Fortran stops
+template <class Rng, class A>
+RADMC_HD int pick_species(Rng &rng, const A &a, int ns) {
+    auto cum = [&](int i) {
+        double c = 0;
+        for (int k = 0; k < i; ++k) c = c + a(k);
+        return c;
+    };
+    const double tot = cum(ns);
+    if (tot <= 0) return -1;
+    const int j = hunt_by(
+        ns + 1,
+        [&](int i) { return i == ns ? 1 : cum(i) / tot; },
+        rng.uniform());
     return j < 1 || j > ns ? -1 : j - 1;
 }
 
 // The scattering species, by the scattering opacities as; with isotropic
 // scattering the number Fortran draws anyway
-template <class Rng>
-RADMC_HD int scat_species(const Mono &m, Rng &rng, const double *as) {
+template <class Rng, class A>
+RADMC_HD int scat_species(const Mono &m, Rng &rng, const A &as) {
     if (m.scatmode > 1) return pick_species(rng, as, m.nspec());
     rng.uniform();
     return 0;
@@ -290,10 +292,10 @@ RADMC_HD bool mono_emit(const Mono &m, Rng &rng, MonoPhoton &p) {
         const int c = cell_source(m, rng, m.thermcum, p.r.pos);
         p.r.cell    = c;
         if (m.aligned) { // montecarlo_aligned_randomphot
-            double a[mc_max_species];
-            for (int k = 0; k < m.nspec(); ++k)
-                a[k] = m.rho(c, k) * m.kappa_a(m.inu, k);
-            const int    sp   = pick_species(rng, a, m.nspec());
+            const int sp = pick_species(
+                rng,
+                [&](int k) { return m.rho(c, k) * m.kappa_a(m.inu, k); },
+                m.nspec());
             const double d[3] = {m.aligndir(c, 0),
                 m.aligndir(c, 1),
                 m.aligndir(c, 2)};
@@ -340,12 +342,12 @@ mono_event(const Mono &m, Rng &rng, MonoPhoton &p, const Tally &t) {
     const double dx = p.r.pos[0] - prev[0], dy = p.r.pos[1] - prev[1],
                  dz = p.r.pos[2] - prev[2];
     const double ds = std::sqrt(dx * dx + dy * dy + dz * dz);
-    double       aa = 0, as = 0, dtau = 0, asp[mc_max_species], w = 1;
+    double       aa = 0, as = 0, dtau = 0, w = 1;
+    auto asp = [&](int k) { return m.rho(c, k) * m.kappa_s(m.inu, k) + 1e-99; };
     if (c >= 0) {
         for (int k = 0; k < m.nspec(); ++k) {
-            asp[k] = m.rho(c, k) * m.kappa_s(m.inu, k) + 1e-99;
-            aa     = aa + (m.rho(c, k) * m.kappa_a(m.inu, k) + 1e-99);
-            as     = as + asp[k];
+            aa = aa + (m.rho(c, k) * m.kappa_a(m.inu, k) + 1e-99);
+            as = as + asp(k);
         }
         dtau = as * ds;
         if (m.scatsrc && (m.scatmode == 2 || m.scatmode == 3)) { // phase mix
@@ -355,7 +357,7 @@ mono_event(const Mono &m, Rng &rng, MonoPhoton &p, const Tally &t) {
                                       ? hg_phasefunc(m.kappa_g(m.inu, k), p.mu)
                                       : m.pol.t.phasefunc(m.inu, k, p.mu);
                 if (pf < 0) return fail(m);
-                w = w + pf * asp[k] / as;
+                w = w + pf * asp(k) / as;
             }
         }
     }

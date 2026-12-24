@@ -48,27 +48,27 @@ RADMC_HD double rossmean(const Mono &m, const Mrw &w, int c, double temp) {
     return d1 / d2;
 }
 
-// mrw_get_planckopac_dbase times the densities of cell c: ap per species,
-// their sum tot; false where Fortran stops (also below the table, F-040)
-RADMC_HD bool planck_abs(const Mono &m,
-    const Mrw                       &w,
-    int                              c,
-    double                           temp,
-    double                          *ap,
-    double                          &tot) {
-    const int n = int(w.temp.n0), i = hunt(&w.temp(0), n, temp);
-    if (i < 1 || i >= n) return false;
-    const double eps = (temp - w.temp(i - 1)) / (w.temp(i) - w.temp(i - 1));
-    if (eps < 0 || eps > 1) return false;
-    const double eps1 = 1 - eps;
-    tot               = 0;
-    for (int k = 0; k < m.nspec(); ++k) {
-        ap[k] =
-            (eps1 * w.kplanck(i - 1, k) + eps * w.kplanck(i, k)) * m.rho(c, k);
-        tot = tot + ap[k];
+// mrw_get_planckopac_dbase times the densities of cell c: ap(k) per
+// species; ok false where Fortran stops (also below the table)
+struct PlanckAbs {
+    const Mono &m;
+    const Mrw  &w;
+    int         c, i = 0;
+    double      eps = 0;
+    bool        ok  = false;
+    RADMC_HD    PlanckAbs(const Mono &m, const Mrw &w, int c, double temp)
+        : m(m), w(w), c(c) {
+        const int n = int(w.temp.n0);
+        i           = hunt(&w.temp(0), n, temp);
+        if (i < 1 || i >= n) return;
+        eps = (temp - w.temp(i - 1)) / (w.temp(i) - w.temp(i - 1));
+        ok  = !(eps < 0 || eps > 1);
     }
-    return true;
-}
+    RADMC_HD double operator()(int k) const {
+        return ((1 - eps) * w.kplanck(i - 1, k) + eps * w.kplanck(i, k)) *
+               m.rho(c, k);
+    }
+};
 
 // A cell for the walk: bounds in grid coordinates; spherical grids with
 // idim dimensions and sin, cos of the theta (st) and phi (sp) bounds,

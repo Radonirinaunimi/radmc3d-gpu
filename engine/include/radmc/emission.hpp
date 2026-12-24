@@ -57,32 +57,34 @@ struct EmissionDb {
         return (1 - eps) * temp(lo - 1) + eps * temp(lo);
     }
 
+    // The species (0-based) emitting by its energy enerpart(k) (enercum
+    // of pick_randomfreq_db, summed as Fortran); -1 where Fortran stops
+    template <class Rng, class E>
+    RADMC_HD int pick_spec(Rng &rng, const E &enerpart) const {
+        const int nspec = enertemp.n1;
+        if (nspec <= 1) return 0;
+        auto cum = [&](int i) {
+            double c = 0;
+            for (int k = 0; k < i; ++k) c = c + enerpart(k);
+            return c;
+        };
+        const double rn = rng.uniform() * cum(nspec);
+        const int    s  = hunt_by(nspec + 1, cum, rn) - 1;
+        return s < 0 || s >= nspec ? -1 : s;
+    }
+
     // pick_randomfreq_db: the frequency (0-based) of a photon emitted by
-    // dust at temperatures temp (per species) that emitted enerpart (per
-    // species); interpolate = iranfreqmode 1. -1 where Fortran stops.
+    // species s at temperature ts; interpolate = iranfreqmode 1. -1 where
+    // Fortran stops.
     template <class Rng>
-    RADMC_HD int pick_freq(Rng &rng,
-        const double           *t,
-        const double           *enerpart,
-        bool                    interpolate) const {
-        const int nt = temp.n0, nspec = enertemp.n1, nf = cumulnorm.n0 - 1;
-        int       s = 0;
-        if (nspec > 1) {            // the species, by its energy
-            auto cum = [&](int i) { // enercum(i + 1), summed as Fortran
-                double c = 0;
-                for (int k = 0; k < i; ++k) c = c + enerpart[k];
-                return c;
-            };
-            const double rn = rng.uniform() * cum(nspec);
-            s               = hunt_by(nspec + 1, cum, rn) - 1;
-            if (s < 0 || s >= nspec) return -1;
-        }
-        int    it  = hunt(&temp(0), nt, t[s]); // 1-based
-        double eps = 0;
+    RADMC_HD int pick_freq(Rng &rng, int s, double ts, bool interpolate) const {
+        const int nt = temp.n0, nf = cumulnorm.n0 - 1;
+        int       it  = hunt(&temp(0), nt, ts); // 1-based
+        double    eps = 0;
         if (it >= nt) return -1; // above the table
         if (it <= 0) it = 1;
         else {
-            eps = (t[s] - temp(it - 1)) / (temp(it) - temp(it - 1));
+            eps = (ts - temp(it - 1)) / (temp(it) - temp(it - 1));
             if (eps > 1 || eps < 0) return -1;
         }
         int inu;

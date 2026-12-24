@@ -543,16 +543,39 @@ def test_mono(model, nstars, keys, radmc3d, tmp_path):
     xcheck(radmc3d, d, "mono", "meanint mismatches:            0")
 
 
-def two_species(d):
-    """The model in d with its one dust species twice (the second at 0.37
-    times the density)."""
+def more_species(d, n=2):
+    """The model in d with its one dust species n times (the k-th, k > 1,
+    at 0.37 + 0.03 (k - 2) times the density); for n > 2 with opacities
+    (dustkappa) of their own: absorption and scattering times 1 + 0.05 k
+    and 1 - 0.03 k, g times 1 - 0.02 k (k from 1)."""
     op = (d / "dustopac.inp").read_text().splitlines()
-    (d / "dustopac.inp").write_text("\n".join([op[0], "2", *op[2:7], *op[3:7]]))
+    name, more = op[5].split()[0], []
+    for k in range(1, n):
+        src = d / f"dustkappa_{name}.inp"
+        if n == 2 or not src.exists():
+            more += op[3:7]
+            continue
+        t = [x for x in src.read_text().splitlines() if not x.startswith("#")]
+        f = (1 + 0.05 * k, 1 - 0.03 * k, 1 - 0.02 * k)
+        rows = [r.split() for r in t[2:] if r.strip()]
+        rows = [
+            [r[0]] + [repr(float(v) * f[i]) for i, v in enumerate(r[1:])]
+            for r in rows
+        ]
+        (d / f"dustkappa_{name}{k}.inp").write_text(
+            "\n".join([*t[:2], *(" ".join(r) for r in rows)]) + "\n"
+        )
+        more += [*op[3:5], f"{name}{k}", op[6]]
+    (d / "dustopac.inp").write_text(
+        "\n".join([*op[:1], str(n), *op[2:7], *more])
+    )
     t = (d / "dust_density.inp").read_text().split()
     rho = t[3 : 3 + int(t[1])]
-    rho2 = [repr(0.37 * float(r)) for r in rho]
+    more = [
+        repr((0.34 + 0.03 * k) * float(r)) for k in range(1, n) for r in rho
+    ]
     (d / "dust_density.inp").write_text(
-        "\n".join([t[0], t[1], "2", *rho, *rho2])
+        "\n".join([t[0], t[1], str(n), *rho, *more])
     )
 
 
@@ -573,13 +596,14 @@ def two_species(d):
         ("run_simple_2_scatmat", 5, None, 2),
         ("sphere", 5, None, 1),
         ("cart3d", 5, None, 1),
+        ("run_simple_2_scatiso", 2, None, 20),
     ],
 )
 def test_scatsrc(model, mode, nstars, nspec, radmc3d, tmp_path):
     """The engine's scattering source for images (towards one direction)
     == do_monte_carlo_scattering with scatsrc, bitwise, on Fortran's random
     numbers; scattering_mode mode (4, 5: all Stokes components), nstars
-    stars (0: none) or the model's, nspec species (2: the model's twice);
+    stars (0: none) or the model's, nspec species (the model's nspec times);
     the scattering events counted alike."""
     from test_mono import mono_inputs
 
@@ -596,8 +620,8 @@ def test_scatsrc(model, mode, nstars, nspec, radmc3d, tmp_path):
         (d / "stars.inp").unlink()
     elif nstars:
         write_stars(d, nstars)
-    if nspec == 2 and model != "run_simple_1_twodustspec":
-        two_species(d)
+    if nspec > 1 and model != "run_simple_1_twodustspec":
+        more_species(d, nspec)
     mono_inputs(d, nphot_scat=10_000)
     xcheck(radmc3d, d, "mono", "scatsrc mismatches:            0", "scatsrc")
 
@@ -618,7 +642,7 @@ def test_2daniso(nphi, nspec, radmc3d, tmp_path):
         dust_2daniso_nphi=nphi,
     )
     if nspec == 2:
-        two_species(d)
+        more_species(d)
     mono_inputs(d, nphot_scat=3_000)
     out = xcheck(
         radmc3d, d, "mono", "scatsrc mismatches:            0", "scatsrc"
@@ -677,6 +701,8 @@ def test_aligned_emission(mode, what, radmc3d, tmp_path):
         ("run_simple_2_scatmat", None, {"scattering_mode_max": 5}),
         ("run_simple_2_scatmat", 3, {"scattering_mode_max": 5, "nspec": 2}),
         ("sphere", None, {"scattering_mode_max": 5}),
+        ("run_simple_2_scatiso", None, {"scattering_mode_max": 2, "nspec": 20}),
+        ("run_simple_2_scatiso", None, {"itempdecoup": 0, "nspec": 20}),
     ],
 )
 def test_thermal(model, nstars, keys, radmc3d, tmp_path):
@@ -686,7 +712,7 @@ def test_thermal(model, nstars, keys, radmc3d, tmp_path):
     scattering, weighted photons on and off, both iranfreqmodes, two
     species with their own (itempdecoup = 1) or a common temperature;
     scattering Henyey-Greenstein (2), tabulated (3, 4) and polarized (5),
-    with nspec 2 the species twice;
+    with nspec the species nspec times (more than 16 too);
     Cartesian and spherical grids (with and without a mirror), regular and
     oct-trees (OCTREES, SPHER, in AU)."""
     keys = {"nphot": 20_000, "scattering_mode_max": 1, **keys}
@@ -700,8 +726,8 @@ def test_thermal(model, nstars, keys, radmc3d, tmp_path):
         d = prepare(model, tmp_path / model, **keys)
     if nstars:
         write_stars(d, nstars)
-    if nspec == 2:
-        two_species(d)
+    if nspec > 1:
+        more_species(d, nspec)
     out = xcheck(
         radmc3d,
         d,
@@ -726,6 +752,7 @@ def test_thermal(model, nstars, keys, radmc3d, tmp_path):
         ("wedge", 1e3, 1000, {"scattering_mode_max": 2}),
         ("run_simple_2_scatmat", 1e4, 300, {"scattering_mode_max": 5}),
         ("wedge", 1e3, 1000, {"scattering_mode_max": 5}),
+        ("run_simple_1", 1e2, 500, {"nspec": 20}),
     ],
 )
 def test_mrw(model, f, nphot, keys, radmc3d, tmp_path):
@@ -734,14 +761,17 @@ def test_mrw(model, f, nphot, keys, radmc3d, tmp_path):
     walk triggered after 10 events in a cell; Cartesian and spherical,
     regular and oct-trees, two species, Henyey-Greenstein scattering;
     polarized scattering, where the next scattering after a walk starts
-    from the direction before it (photpkg keeps it)."""
+    from the direction before it (photpkg keeps it); 20 species."""
     keys = {"nphot": nphot, "scattering_mode_max": 1, **keys}
+    nspec = keys.pop("nspec", 1)
     keys |= {"modified_random_walk": 1, "mrw_count_trigger": 10}
     if model in OCTREES or model in SPHER:
         src = "mat" if keys["scattering_mode_max"] > 2 else "iso"
         d = mc_grid(tmp_path / model, model, f"run_simple_2_scat{src}", **keys)
     else:
         d = prepare(model, tmp_path / model, **keys)
+    if nspec > 1:
+        more_species(d, nspec)
     thicken(d, f)
     out = xcheck(
         radmc3d,

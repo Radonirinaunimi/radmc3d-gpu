@@ -461,20 +461,18 @@ extern "C" int radmc_engine_run_thermal(long long nphot,
     char                                         *msg,
     int                                           len) {
     try {
-        radmc::Model         &md = radmc::model();
-        radmc::Buffer<double> lumcum, estar;
-        radmc::Thermal        t  = md.thermal(lum,
+        radmc::Model                &md = radmc::model();
+        radmc::Buffer<double>        lumcum, estar;
+        radmc::Thermal               t  = md.thermal(lum,
             starlum,
             nphot,
             weighted != 0,
             mirror != 0,
             lumcum,
             estar);
-        const std::size_t     n  = md.field[RADMC_FIELD_VOLUME].ncells();
-        const int             ns = t.m.nspec();
-        const std::size_t     nf = t.m.kappa_a.n0;
-        if (ns > radmc::mc_max_species)
-            throw std::runtime_error("too many dust species");
+        const std::size_t            n  = md.field[RADMC_FIELD_VOLUME].ncells();
+        const int                    ns = t.m.nspec();
+        const std::size_t            nf = t.m.kappa_a.n0;
         radmc::Buffer<double>        e(n * ns);
         radmc::Buffer<std::uint64_t> spec(nf + 1); // + temperature failures
         std::memset(e.data(), 0, n * ns * sizeof(double));

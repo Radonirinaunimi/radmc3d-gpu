@@ -107,9 +107,8 @@ function engine_mcrun(params,resetseed,scatsrc) result(done)
        why = 'no anisotropic scattering for a local observer'
   if(scatsrc.and.(mcscat_nrdirs.gt.1)) &
        why = 'no 2-D axisymmetric anisotropic scattering yet'
-  if((nillum.gt.0).or.(incl_extlum.ne.0).or.(incl_stellarsrc.ne.0).or. &
-       (incl_heatsource.ne.0).or.(incl_thermbc.ne.0).or.(incl_quantum.ne.0)) &
-       why = 'only stars and thermal dust emission as sources yet'
+  if(nillum.gt.0) why = 'no illumination of plane-parallel slabs yet'
+  if(incl_quantum.ne.0) why = 'no quantum-heated grains yet'
   if(dust_nr_species.gt.16) why = 'at most 16 dust species'
   if((selectscat_iscat_first.ne.1).or.(selectscat_iscat_last.ne.1000000000)) &
        why = 'no scattering selection (analysis mode) yet'
@@ -159,7 +158,8 @@ function engine_mcrun(params,resetseed,scatsrc) result(done)
           1d4*cc/mc_frequencies(inu),' micron'
      call flush(stdo)
      call montecarlo_compute_freqdep_luminosities(params,mc_frequencies(inu))
-     if(starlumtot+mc_thermemistot.le.0.d0) then
+     if(starlumtot+mc_thermemistot+extlumtot+stellarsrclumtot+mc_bc_lumall &
+          .le.0.d0) then
         write(stdo,*) 'ERROR in setup: There exists no source of photons.'
         stop
      endif
@@ -227,10 +227,8 @@ function engine_mctherm(params,resetseed) result(done)
   why = ''
   if((igrid_type.ge.100).or.((igrid_coord.ge.10).and.(igrid_coord.lt.100)) &
        .or.(igrid_coord.ge.200)) why = 'only Cartesian and spherical grids yet'
-  if((nstars.eq.0).or.(nillum.gt.0).or.(incl_extlum.ne.0).or. &
-       (incl_stellarsrc.ne.0).or.(incl_heatsource.ne.0).or. &
-       (incl_thermbc.ne.0).or.(incl_quantum.ne.0)) &
-       why = 'only stars as sources yet'
+  if(nillum.gt.0) why = 'no illumination of plane-parallel slabs yet'
+  if(incl_quantum.ne.0) why = 'no quantum-heated grains yet'
   if(params%ifast.ne.0) why = 'no ifast yet'
   if(params%mod_random_walk.and.(scattering_mode.ge.5)) &
        why = 'no modified random walk with polarized scattering'
@@ -264,7 +262,8 @@ function engine_mctherm(params,resetseed) result(done)
   write(stdo,*) 'Computing total input luminosities...'
   call flush(stdo)
   call montecarlo_compute_total_luminosities(params,.false.)
-  if(starlumtot.le.0.d0) then
+  if(starlumtot+heatsourcelumtot+extlumtot+stellarsrclumtot+mc_bc_lumall &
+       .le.0.d0) then
      write(stdo,*) 'ERROR in setup: There exists no source of photons.'
      stop
   endif

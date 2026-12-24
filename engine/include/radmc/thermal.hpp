@@ -1,8 +1,9 @@
 // The thermal Monte Carlo of Bjorkman & Wood: do_monte_carlo_bjorkmanwood,
 // walk_full_path_bjorkmanwood, walk_cells_thermal and do_absorption_event
 // of montecarlo_module, with the same arithmetic and order of random
-// numbers. Sources: stars; the scattering of mono.hpp; temperatures from the
-// cell's absorbed energy at each event (ifast = 0), per species
+// numbers. Sources: stars, heat sources, thermal boundaries, stellar
+// sources, the external field; the scattering of mono.hpp; temperatures from
+// the cell's absorbed energy at each event (ifast = 0), per species
 // (itempdecoup = 1) or common (coupled); the modified random walk of
 // mrw.hpp; the grids of mono.hpp.
 #pragma once
@@ -41,17 +42,55 @@ template <class Rng> RADMC_HD void new_path(Rng &rng, ThermalPhoton &p) {
     p.tau     = 0;
 }
 
-// Launch from a star; false where Fortran stops
+template <class Rng>
+RADMC_HD bool absorption_event(const Thermal &t, Rng &rng, ThermalPhoton &p);
+
+// Launch, and the frequency, from one of the sources (pick_source); false
+// where Fortran stops
 template <class Rng>
 RADMC_HD bool thermal_emit(const Thermal &t, Rng &rng, ThermalPhoton &p) {
-    const Mono &m = t.m;
-    Launch      l;
-    if (!emit_star(rng, m.stars, m.mirror, m.weighted, l)) return false;
-    for (int e = 0; e < 3; ++e) p.r.pos[e] = l.x[e], p.r.dir[e] = l.d[e];
-    p.r.cell = l.cell;
-    p.energy = m.weighted ? m.estar(l.star) : m.eall;
-    p.inu    = star_freq(rng, m.stars, l.star);
+    const Mono    &m    = t.m;
+    const Sources &sr   = m.src;
+    const int      k    = pick_source(rng, m.cumlum);
+    auto           freq = [&](const double *cum) { // hunt in cum(nfreq + 1)
+        return hunt(cum, int(m.kappa_a.n0) + 1, rng.uniform()) - 1;
+    };
+    p.energy = m.weighted ? m.esrc[k < 5 ? k : 0] : m.eall;
     p.same   = 0;
+    if (k == 5) {
+        Launch l;
+        if (!emit_star(rng, m.stars, m.mirror, m.weighted, l)) return false;
+        for (int e = 0; e < 3; ++e) p.r.pos[e] = l.x[e], p.r.dir[e] = l.d[e];
+        p.r.cell = l.cell;
+        if (m.weighted) p.energy = m.estar(l.star);
+        p.inu = star_freq(rng, m.stars, l.star);
+    } else if (k == 4) {
+        int idir, ilr;
+        if (!emit_bc(rng, sr, m.grid.xi, m.grid.n, p.r.pos, p.r.dir, idir, ilr))
+            return !fail(m);
+        p.r.cell = locate(m, p.r.pos);
+        p.inu    = freq(&sr.bc_spec(0, ilr + 2 * idir));
+    } else if (k == 3) {
+        const int c = cell_source(m, rng, sr.ssrc_cum, p.r.pos);
+        p.r.cell    = c;
+        random_dir(rng, p.r.dir);
+        const int it = pick_template(rng, int(sr.ssrc_dens.n0), [&](int i) {
+            return sr.ssrc_dens(i, c) * sr.ssrc_lum(i);
+        });
+        p.inu        = freq(&sr.ssrc_spec(0, it));
+    } else if (k == 2) {
+        emit_extlum(rng, m.stars.contsph, m.mirror, p.r.pos, p.r.dir);
+        p.r.cell = -1;
+        p.inu    = freq(sr.extcum.a);
+    } else if (k == 1) return !fail(m); // quantum-heated grains
+    else {                              // heat: absorbed where it is made
+        const int c = cell_source(m, rng, sr.heatcum, p.r.pos);
+        p.r.cell    = c;
+        atomic_add(&t.cumen[m.nspec() * c], p.energy);
+        p.inu = -1;
+        if (!absorption_event(t, rng, p)) return !fail(m);
+        random_dir(rng, p.r.dir);
+    }
     if (m.scatmode >= 5 && !unpolarized(p.st, p.r.dir)) return !fail(m);
     new_path(rng, p);
     return true;
@@ -64,7 +103,11 @@ RADMC_HD bool absorption_event(const Thermal &t, Rng &rng, ThermalPhoton &p) {
     const Mono &m = t.m;
     const int   c = p.r.cell, ns = m.nspec();
     double      part[mc_max_species], temp[mc_max_species];
-    if (ns == 1) part[0] = p.energy;
+    if (p.inu < 0) { // a heat source: shared by density
+        double a = 0;
+        for (int k = 0; k < ns; ++k) a = a + m.rho(c, k);
+        for (int k = 0; k < ns; ++k) part[k] = p.energy * m.rho(c, k) / a;
+    } else if (ns == 1) part[0] = p.energy;
     else {
         double a = 0;
         for (int k = 0; k < ns; ++k) {
@@ -149,9 +192,7 @@ RADMC_HD bool mrw_event(const Thermal &t, Rng &rng, ThermalPhoton &p) {
         for (int e = 0; e < 3; ++e)
             p.r.pos[e] = p.r.pos[e] + (rng.uniform() - 0.5) * size * 1e-6;
         if (b.spher) return false;
-        p.r.cell = m.has_tree
-                       ? m.tree.locate(p.r.pos[0], p.r.pos[1], p.r.pos[2])
-                       : m.grid.locate(p.r.pos[0], p.r.pos[1], p.r.pos[2]);
+        p.r.cell = locate(m, p.r.pos);
         return true;
     }
     if (!random_walk(b,
@@ -235,7 +276,8 @@ RADMC_HD bool thermal_event(const Thermal &t, Rng &rng, ThermalPhoton &p) {
     if (c >= 0) deposit(absorb * dtau * p.energy / aat);
     p.tau = p.tau + dtau;
     if (destroyed) return true;
-    if (c < 0 && p.r.cell < 0) { // out for good, see mono_event
+    if (c < 0 && p.r.cell < 0 &&
+        s.sphere == 0) { // out for good, see mono_event
         atomic_add(&t.spec[p.inu], std::uint64_t(1));
         return true;
     }

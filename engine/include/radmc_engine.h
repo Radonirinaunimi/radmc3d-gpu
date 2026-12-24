@@ -144,6 +144,8 @@ enum {
     RADMC_TABLE_POL_PHI,     /* pol_lin, pol_intcos2phi, pol_intsin2phi
                                 (pol_nphi + 1, 3) (polarization_module) */
     RADMC_TABLE_MRW_FREQ,    /* freq_nu, freq_dnu (nfreq, 2) */
+    RADMC_TABLE_BC_EPS,      /* epsdist of the thermal boundaries (2, 3), as
+                                walk_full_path_* compute it */
     RADMC_NTABLES
 };
 enum {
@@ -160,7 +162,8 @@ int radmc_engine_set_table(int id, const double *a, long long n0, long long n1);
 int radmc_engine_set_itable(int id, const int *a, long long n0, long long n1);
 
 /* The thermal Monte Carlo (Bjorkman & Wood): nphot photons from the stars
-   (luminosities lum(nstars), total starlum), iranfreqmode = interpolate,
+   (luminosities lum(nstars), total starlum) and the other sources (the
+   RADMC_TABLE_SOURCE_TOTALS), iranfreqmode = interpolate,
    coupled: itempdecoup = 0, scatmode: scattering_mode (1-5); mrw: NULL,
    or the modified random walk's mrw_count_trigger, _enthres, _tauthres,
    _gamma, _taustepback, _tempthres (needs the MRW tables); adds the
@@ -186,9 +189,10 @@ int radmc_engine_run_thermal(long long nphot,
     int                                len);
 
 /* The monochromatic Monte Carlo at Monte Carlo frequency inu (0-based):
-   nphot photons, from the stars (luminosities lum(nstars), total starlum)
-   and the dust's thermal emission (therm, cumulative
-   RADMC_TABLE_MC_THERMEMIS_CUM); adds the mean intensity to
+   nphot photons, from the stars (luminosities lum(nstars), total starlum),
+   the dust's thermal emission (therm, cumulative
+   RADMC_TABLE_MC_THERMEMIS_CUM) and the other sources at inu (the
+   RADMC_TABLE_SOURCE_TOTALS); adds the mean intensity to
    meanint[inu + ld * cell]. maxscat: mc_max_nr_scat_events (< 0: no
    limit), scatmode: scattering_mode (1-5). fixed: fixed-point tallies
    (tally_mode = fixed), the same for any number of threads. aligned:

@@ -2,7 +2,8 @@
 // source of images: do_monte_carlo_scattering (meanint, scatsrc),
 // walk_full_path_scat and walk_cells_scat of montecarlo_module, with the
 // same arithmetic and order of random numbers.
-// Sources: stars and the dust's thermal emission; scattering isotropic,
+// Sources: stars, the dust's thermal emission, thermal boundaries, stellar
+// sources and the external field; scattering isotropic,
 // Henyey-Greenstein, tabulated or polarized (scattering_mode 1-5; the
 // thermal emission of aligned grains);
 // Cartesian and spherical grids, regular or oct-tree.
@@ -33,9 +34,11 @@ struct Mono {
     TableView<int>    cellindex;
     TableView<double> estar; // energy per photon, by star
     int               inu = 0, maxscat = -1;
-    double            ether = 0, eall = 0; // thermal, all (not weighted)
-    double            cumlum   = 0;        // mc_cumlum1..5 (all equal)
-    double            rellimit = 0;        // exp(-mc_scat_maxtauabs)
+    Sources           src{};
+    double            esrc[5]{};    // energy per photon by source (pick_source)
+    double            eall = 0;     // of all photons, not weighted
+    double            cumlum[5]{};  // mc_cumlum1..5
+    double            rellimit = 0; // exp(-mc_scat_maxtauabs)
     bool              weighted = true, mirror = false;
     Octree            tree{}; // if has_tree (tree.base == grid)
     bool              has_tree = false;
@@ -129,15 +132,38 @@ RADMC_HD void cell_bounds(const Mono &m, int c, double lo[3], double hi[3]) {
     else RegularNodes{m.grid}.bounds(c, lo, hi);
 }
 
-// The driver's photon energies and source shares at one frequency, from
-// the luminosities (star_lum, starlumtot, mc_thermemistot) of
-// montecarlo_compute_freqdep_luminosities. lumcum (nstars + 1) is built
-// here: equal shares per star with weighted photons, as Fortran; else
-// cumulative by luminosity (Fortran's star_lumcum is not cumulative).
+// The cell containing the Cartesian point x, or -1 (amr_findcell)
+RADMC_HD int locate(const Mono &m, const double x[3]) {
+    return m.has_tree ? m.tree.locate(x[0], x[1], x[2])
+                      : m.grid.locate(x[0], x[1], x[2]);
+}
+
+// A cell by the cumulative table cum (ncells + 1), and a random position x
+// in it (montecarlo_random_pos_in_cell)
+template <class Rng>
+RADMC_HD int cell_source(const Mono &m,
+    Rng                             &rng,
+    const TableView<double>         &cum,
+    double                           x[3]) {
+    const int icell = hunt(cum.a, int(cum.n0), rng.uniform());
+    const int c     = m.cellindex(icell - 1) - 1;
+    double    lo[3], hi[3];
+    cell_bounds(m, c, lo, hi);
+    random_pos_in_cell(rng, m.grid.coord, lo, hi, x);
+    return c;
+}
+
+// The driver's photon energies and source shares, as
+// do_monte_carlo_scattering (at one frequency) or _bjorkmanwood, from the
+// luminosities star_lum, starlumtot and src, by pick_source: mc_thermemistot
+// (monochromatic) or heatsourcelumtot (thermal), emisquanttot, extlumtot,
+// stellarsrclumtot, mc_bc_lumall. lumcum (nstars + 1) is built here: equal
+// shares per star with weighted photons, as Fortran; else cumulative by
+// luminosity (Fortran's star_lumcum is not cumulative).
 inline void mono_setup(Mono &m,
     const double            *lum,
     double                   starlum,
-    double                   therm,
+    const double            *src,
     long long                nphot,
     double                  *lumcum,
     double                  *estar) {
@@ -147,16 +173,26 @@ inline void mono_setup(Mono &m,
     for (int i = 0; i < n; ++i) nst += lum[i] > 0;
     lumcum[0] = 0;
     if (m.weighted) {
-        const int nsrc = (therm > 0) + nst;
-        m.ether        = fact * therm * nsrc / nphot;
+        int nsrc = nst;
+        for (int k = 0; k < 5; ++k) nsrc += src[k] > 0;
+        for (int k = 0; k < 5; ++k) m.esrc[k] = fact * src[k] * nsrc / nphot;
         for (int i = 0; i < n; ++i)
             estar[i] = m.stars.fraclum(i) * fact * lum[i] * nsrc / nphot;
-        m.cumlum = therm > 0 ? 1.0 / nsrc : 0;
+        for (int k = 0; k < 5; ++k)
+            m.cumlum[k] =
+                (k > 0 ? m.cumlum[k - 1] : 0) + (src[k] > 0 ? 1.0 / nsrc : 0);
         for (int i = 0; i < n; ++i)
             lumcum[i + 1] = lumcum[i] + (lum[i] > 0 ? 1.0 / nst : 0);
     } else {
-        m.eall   = (therm + starlum) / nphot * fact;
-        m.cumlum = therm * (1 / (therm + starlum));
+        m.eall = (src[0] + src[3] + src[1] + starlum + src[2] + src[4]) /
+                 nphot * fact;
+        const double inv =
+            1 / (src[0] + src[1] + src[2] + src[3] + src[4] + starlum);
+        double c = 0;
+        for (int k = 0; k < 5; ++k) {
+            c           = c + src[k];
+            m.cumlum[k] = c * inv;
+        }
         for (int i = 0; i < n; ++i)
             lumcum[i + 1] = lumcum[i] + lum[i] / starlum;
     }
@@ -197,21 +233,38 @@ RADMC_HD double obs_mu(const Mono &m, const double d[3]) {
 // Fortran stops
 template <class Rng>
 RADMC_HD bool mono_emit(const Mono &m, Rng &rng, MonoPhoton &p) {
-    const double rn = m.cumlum > 0 ? rng.uniform() : 2;
-    if (rn >= m.cumlum) {
+    const int k = pick_source(rng, m.cumlum);
+    p.ener0     = m.weighted ? m.esrc[k < 5 ? k : 0] : m.eall;
+    if (k == 5) {
         Launch l;
         if (!emit_star(rng, m.stars, m.mirror, m.weighted, l)) return false;
         for (int e = 0; e < 3; ++e) p.r.pos[e] = l.x[e], p.r.dir[e] = l.d[e];
         p.r.cell = l.cell;
-        p.ener0  = m.weighted ? m.estar(l.star) : m.eall;
-    } else {
-        const int icell = hunt(m.thermcum.a, int(m.thermcum.n0), rng.uniform());
-        const int c     = m.cellindex(icell - 1) - 1;
-        double    lo[3], hi[3];
-        cell_bounds(m, c, lo, hi);
-        random_pos_in_cell(rng, m.grid.coord, lo, hi, p.r.pos);
-        p.r.cell = c;
-        p.ener0  = m.weighted ? m.ether : m.eall;
+        if (m.weighted) p.ener0 = m.estar(l.star);
+    } else if (k == 4) {
+        int idir, ilr;
+        if (!emit_bc(rng,
+                m.src,
+                m.grid.xi,
+                m.grid.n,
+                p.r.pos,
+                p.r.dir,
+                idir,
+                ilr))
+            return !fail(m);
+        p.r.cell = locate(m, p.r.pos);
+    } else if (k == 3) {
+        const int c = cell_source(m, rng, m.src.ssrc_cum, p.r.pos);
+        p.r.cell    = c;
+        random_dir(rng, p.r.dir);
+        if (m.src.ssrc_dens.n0 > 1) rng.uniform(); // the template: unused
+    } else if (k == 2) {
+        emit_extlum(rng, m.stars.contsph, m.mirror, p.r.pos, p.r.dir);
+        p.r.cell = -1;
+    } else if (k == 1) return !fail(m); // quantum-heated grains
+    else {
+        const int c = cell_source(m, rng, m.thermcum, p.r.pos);
+        p.r.cell    = c;
         if (m.aligned) { // montecarlo_aligned_randomphot
             double a[mc_max_species];
             for (int k = 0; k < m.nspec(); ++k)
@@ -233,7 +286,7 @@ RADMC_HD bool mono_emit(const Mono &m, Rng &rng, MonoPhoton &p) {
             p.st.v = p.ener0 * p.st.v;
         } else random_dir(rng, p.r.dir);
     }
-    if (m.scatmode >= 5 && !(m.aligned && rn < m.cumlum) &&
+    if (m.scatmode >= 5 && !(m.aligned && k == 0) &&
         !unpolarized(p.st, p.r.dir))
         return !fail(m);
     p.ener    = p.ener0;
@@ -255,10 +308,11 @@ mono_event(const Mono &m, Rng &rng, MonoPhoton &p, const Tally &t) {
     const int     c        = p.r.cell;
     const RayStep s        = next_crossing(m, p.r);
     if (s.nudges > max_corner_nudges) return true; // stuck in a corner
-    const bool   destroyed = s.sphere < 0;         // hit a star
-    // Out of the grid for good: outside before and after the step (a ray
-    // leaving a spherical grid inwards crosses its hole and comes back)
-    bool         arrived   = destroyed || (c < 0 && p.r.cell < 0);
+    const bool destroyed = s.sphere < 0;           // hit a star
+    // Out of the grid for good: outside before and after the step, not
+    // stopped at a sphere it passed through (a ray leaving a spherical grid
+    // inwards crosses its hole and comes back)
+    bool       arrived = destroyed || (c < 0 && p.r.cell < 0 && s.sphere == 0);
     const double dx = p.r.pos[0] - prev[0], dy = p.r.pos[1] - prev[1],
                  dz = p.r.pos[2] - prev[2];
     const double ds = std::sqrt(dx * dx + dy * dy + dz * dz);

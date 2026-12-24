@@ -97,13 +97,31 @@ struct Model {
             table[RADMC_TABLE_SCAT_THETAI].view(),
             table[RADMC_TABLE_POL_PHI].view()};
         if (grid.coord >= 100) m.faces = spher_faces();
-        lumcum = Buffer<double>(m.stars.n() + 1);
-        estar  = Buffer<double>(m.stars.n() + 1);
-        mono_setup(m, lum, starlum, therm, nphot, lumcum.data(), estar.data());
+        lumcum              = Buffer<double>(m.stars.n() + 1);
+        estar               = Buffer<double>(m.stars.n() + 1);
+        auto t              = [&](int id) { return table[id].view(); };
+        m.src               = {t(RADMC_TABLE_HEATSOURCE_CUM),
+            t(RADMC_TABLE_EXTLUM_CUM),
+            t(RADMC_TABLE_STELLARSRC_LUMCUM),
+            t(RADMC_TABLE_STELLARSRC_DENS),
+            t(RADMC_TABLE_STELLARSRC_TEMPLUM),
+            t(RADMC_TABLE_STELLARSRC_SPECCUM),
+            t(RADMC_TABLE_BC_LUMCUM),
+            t(RADMC_TABLE_BC_CUMSPEC),
+            t(RADMC_TABLE_BC_EPS)};
+        // starlumtot, extlumtot, heatsourcelumtot, stellarsrclumtot,
+        // mc_bc_lumall; emisquanttot 0 (no quantum-heated grains yet)
+        const double src[5] = {therm, 0, total(1), total(3), total(4)};
+        mono_setup(m, lum, starlum, src, nphot, lumcum.data(), estar.data());
         return m;
     }
+    // RADMC_TABLE_SOURCE_TOTALS(i), 0 if absent
+    double total(std::size_t i) const {
+        const auto t = table[RADMC_TABLE_SOURCE_TOTALS].view();
+        return i < t.n0 ? t(i) : 0;
+    }
     // The thermal Monte Carlo's model, with its photon energies (as
-    // mono_setup without thermal emission) in lumcum, estar
+    // mono_setup, heat sources for the dust's emission) in lumcum, estar
     Thermal thermal(const double *lum,
         double                    starlum,
         long long                 nphot,
@@ -111,8 +129,15 @@ struct Model {
         bool                      mirror,
         Buffer<double>           &lumcum,
         Buffer<double>           &estar) const {
-        return {
-            mono(0, lum, starlum, 0, nphot, weighted, mirror, lumcum, estar),
+        return {mono(0,
+                    lum,
+                    starlum,
+                    total(2),
+                    nphot,
+                    weighted,
+                    mirror,
+                    lumcum,
+                    estar),
             emission()};
     }
     // The modified random walk in t, of parameters p (as run_thermal's mrw),

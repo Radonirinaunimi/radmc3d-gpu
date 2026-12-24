@@ -89,6 +89,12 @@ program xcheck_mono
   if(fex) then
      open(unit=1,file='radmc3d.inp')
      call read_input_file()
+     call parse_input_double ('thermal_boundary_xl@          ',thermal_bc_temp(1,1))
+     call parse_input_double ('thermal_boundary_xr@          ',thermal_bc_temp(2,1))
+     call parse_input_double ('thermal_boundary_yl@          ',thermal_bc_temp(1,2))
+     call parse_input_double ('thermal_boundary_yr@          ',thermal_bc_temp(2,2))
+     call parse_input_double ('thermal_boundary_zl@          ',thermal_bc_temp(1,3))
+     call parse_input_double ('thermal_boundary_zr@          ',thermal_bc_temp(2,3))
      close(1)
      call parse_input_integer8('nphot_mono@                   ',rt_mcparams%nphot_mono)
      call parse_input_integer8('nphot_scat@                   ',rt_mcparams%nphot_scat)
@@ -111,6 +117,11 @@ program xcheck_mono
   call stars_findcell()
   call read_dustdata(1)
   call read_dust_density(1)
+  call read_stellarsource(1)       ! the other sources, as main.f90
+  call read_internal_heatsource(1)
+  call read_externalsource(1)
+  thermal_bc_active = thermal_bc_temp.gt.0.d0
+  incl_thermbc = merge(1,0,any(thermal_bc_active))
   if(alignment_mode.gt.0) call aligned_grains_init(1)
   call read_dust_temperature(1)
   call read_mc_frequencies()

@@ -221,11 +221,11 @@ def test_dust(model, radmc3d, tmp_path):
     xcheck(radmc3d, d, "dust", "kappa mismatches:            0")
 
 
-def add_sources(d, thermbc):
+def add_sources(d, thermbc, spheres=True):
     """Adds every kind of source to the model in d: an external source,
     an internal heat source, two stellar-source templates (a blackbody
-    and a spectrum), stars as spheres and, if thermbc, two thermal
-    boundaries."""
+    and a spectrum), stars as spheres (if spheres) and, if thermbc, two
+    thermal boundaries."""
     lam = (d / "wavelength_micron.inp").read_text().split()[1:]
     ncells = int((d / "dust_density.inp").read_text().split()[1])
 
@@ -254,7 +254,8 @@ def add_sources(d, thermbc):
     dens = [1e-30 * (1 + i % 3) for i in range(ncells)]
     write("stellarsrc_density.inp", 1, ncells, 2, *dens, *dens[::-1])
     with open(d / "radmc3d.inp", "a") as f:
-        f.write("istar_sphere = 1\n")
+        if spheres:
+            f.write("istar_sphere = 1\n")
         if thermbc:
             f.write("thermal_boundary_xl = 50.\nthermal_boundary_zr = 80.\n")
 
@@ -701,3 +702,67 @@ def test_mrw(model, f, nphot, keys, radmc3d, tmp_path):
     )
     assert "stops:                     0" in out, out
     assert re.search(r"used the random walk: +[1-9]", out), out
+
+
+SOURCE_FILES = {
+    "ext": ["external_source.inp"],
+    "heat": ["heatsource.inp"],
+    "ssrc": ["stellarsrc_templates.inp", "stellarsrc_density.inp"],
+}
+
+
+@pytest.mark.parametrize("what", ["mono", "thermal"])
+@pytest.mark.parametrize(
+    "model, kinds, keys",
+    [
+        ("run_simple_1_thermbc", "", {}),
+        ("run_simple_1_thermbc", "", {"mc_weighted_photons": 0}),
+        ("run_simple_1", "ext", {}),
+        ("run_simple_1", "heat", {}),
+        ("run_simple_1_twodustspec", "heat", {}),
+        ("run_simple_1", "ssrc", {}),
+        ("run_simple_1", "ext heat ssrc bc", {}),
+        ("run_simple_1", "ext heat ssrc bc", {"mc_weighted_photons": 0}),
+        ("run_spher2d_1", "ext heat ssrc", {}),
+        ("run_spher2d_1_nomirror", "ext ssrc", {}),
+        ("cart3d", "ext heat ssrc bc", {}),
+        ("spher3dm", "ext heat ssrc", {"scattering_mode_max": 2}),
+    ],
+)
+def test_mc_sources(model, kinds, keys, what, radmc3d, tmp_path):
+    """The engine's Monte Carlo with the other sources == Fortran's,
+    bitwise (as test_mono and test_thermal): thermal boundaries (bc, or
+    the model's own), the external field (ext), heat sources (heat, in the
+    thermal Monte Carlo only; two species) and stellar sources (ssrc), one
+    by one and
+    together, weighted photons on and off; spherical grids with and
+    without a mirror, oct-trees; stars as spheres in spherical grids
+    (Fortran stops on them in Cartesian ones)."""
+    from test_mono import mono_inputs
+
+    keys = dict(keys)  # shared by both values of what
+    mode = {"scattering_mode_max": keys.pop("scattering_mode_max", 1)}
+    if what == "thermal":
+        mode |= {"nphot": 20_000, **keys}
+    if model in OCTREES or model in SPHER:
+        d = mc_grid(tmp_path / model, model, "run_simple_2_scatiso", **mode)
+    else:
+        d = prepare(model, tmp_path / model, **mode)
+    spher = int((d / "amr_grid.inp").read_text().split()[2]) >= 100
+    if kinds:  # Fortran stops on star spheres in Cartesian grids
+        add_sources(d, thermbc="bc" in kinds, spheres=spher)
+        for k, files in SOURCE_FILES.items():
+            for f in files if k not in kinds else []:
+                (d / f).unlink()
+    if what == "mono":
+        mono_inputs(d, **keys)
+        xcheck(radmc3d, d, "mono", "meanint mismatches:            0")
+        return
+    out = xcheck(
+        radmc3d,
+        d,
+        "thermal",
+        "energy, spectrum, temperature mismatches:            0           0"
+        "           0",
+    )
+    assert "stops:                     0" in out, out

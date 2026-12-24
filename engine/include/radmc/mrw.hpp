@@ -11,12 +11,11 @@
 namespace radmc {
 
 struct Mrw {
-    bool              on      = false; // mod_random_walk
-    int               trigger = 0;     // mrw_count_trigger
-    double            enthres = 0, tauthres = 0, gamma = 0, stepback = 0,
-           tempthres          = 0;
-    TableView<double> temp, kplanck; // mrw_db_temp, _kappa_abs_planck
-    TableView<double> freq;          // freq_nu, freq_dnu (nfreq, 2)
+    bool   on      = false; // mod_random_walk
+    int    trigger = 0;     // mrw_count_trigger
+    double enthres = 0, tauthres = 0, gamma = 0, stepback = 0, tempthres = 0;
+    TableView<double> temp, kplanck;   // mrw_db_temp, _kappa_abs_planck
+    TableView<double> freq;            // freq_nu, freq_dnu (nfreq, 2)
     double           *state = nullptr; // (3, ncells): mrw_cumulener_bk,
                                        // mrw_alpha_tot_ross, _cell_uses_mrw
 };
@@ -25,7 +24,8 @@ struct Mrw {
 RADMC_HD double bplanckdt(double temp, double nu) {
     const double xx = 4.7989e-11 * nu / temp;
     if (xx > 709.78271) return 0;
-    const double e = std::exp(xx), nu4 = (nu * nu) * (nu * nu), t2 = temp * temp;
+    const double e = std::exp(xx), nu4 = (nu * nu) * (nu * nu),
+                 t2 = temp * temp;
     if (e < 1e33)
         return 7.07661334104e-58 * nu4 * e / ((e - 1) * (e - 1) * t2) + 1e-290;
     const double yy = e * t2;
@@ -34,14 +34,13 @@ RADMC_HD double bplanckdt(double temp, double nu) {
 }
 
 // mrw_calculate_rossmean: the Rosseland mean extinction of cell c at temp
-RADMC_HD double
-rossmean(const Mono &m, const Mrw &w, int c, double temp) {
+RADMC_HD double rossmean(const Mono &m, const Mrw &w, int c, double temp) {
     double d1 = 0, d2 = 0;
     for (std::size_t i = 0; i < w.freq.n0; ++i) {
         double anu = 0;
         for (int k = 0; k < m.nspec(); ++k)
-            anu = anu + m.rho(c, k) * (m.kappa_a(i, k) +
-                                          (1 - m.kappa_g(i, k)) * m.kappa_s(i, k));
+            anu = anu + m.rho(c, k) * (m.kappa_a(i, k) + (1 - m.kappa_g(i, k)) *
+                                                             m.kappa_s(i, k));
         const double b = bplanckdt(temp, w.freq(i, 0));
         d1             = d1 + b * w.freq(i, 1);
         d2             = d2 + b * w.freq(i, 1) / (anu + 1e-99);
@@ -52,11 +51,11 @@ rossmean(const Mono &m, const Mrw &w, int c, double temp) {
 // mrw_get_planckopac_dbase times the densities of cell c: ap per species,
 // their sum tot; false where Fortran stops (also below the table, F-040)
 RADMC_HD bool planck_abs(const Mono &m,
-    const Mrw                        &w,
-    int                               c,
-    double                            temp,
-    double                           *ap,
-    double                           &tot) {
+    const Mrw                       &w,
+    int                              c,
+    double                           temp,
+    double                          *ap,
+    double                          &tot) {
     const int n = int(w.temp.n0), i = hunt(&w.temp(0), n, temp);
     if (i < 1 || i >= n) return false;
     const double eps = (temp - w.temp(i - 1)) / (w.temp(i) - w.temp(i - 1));
@@ -64,8 +63,9 @@ RADMC_HD bool planck_abs(const Mono &m,
     const double eps1 = 1 - eps;
     tot               = 0;
     for (int k = 0; k < m.nspec(); ++k) {
-        ap[k] = (eps1 * w.kplanck(i - 1, k) + eps * w.kplanck(i, k)) * m.rho(c, k);
-        tot   = tot + ap[k];
+        ap[k] =
+            (eps1 * w.kplanck(i - 1, k) + eps * w.kplanck(i, k)) * m.rho(c, k);
+        tot = tot + ap[k];
     }
     return true;
 }
@@ -97,8 +97,9 @@ RADMC_HD double closest_wall(const MrwCell &b, const double p[3]) {
             const double rc = std::sqrt(p[0] * p[0] + p[1] * p[1]);
             f(b.st[1][0] * rc - b.st[0][0] * p[2]);
             f(b.st[0][1] * p[2] - b.st[1][1] * rc);
-            if (b.idim >= 3 && (b.x0[2] > 1e-10 ||
-                                   6.28318530717958647692528676656 - b.x1[2] > 1e-10)) {
+            if (b.idim >= 3 &&
+                (b.x0[2] > 1e-10 ||
+                    6.28318530717958647692528676656 - b.x1[2] > 1e-10)) {
                 f(b.sp[1][0] * p[1] - b.sp[0][0] * p[0]);
                 f(b.sp[0][1] * p[0] - b.sp[1][1] * p[1]);
             }
@@ -110,11 +111,11 @@ RADMC_HD double closest_wall(const MrwCell &b, const double p[3]) {
 // find_next_location_cart_lite: distance ds to the wall along d, the wall
 // (idir 0-2, ilr 0 lower, 1 upper); false where Fortran stops
 RADMC_HD bool next_wall_cart(const MrwCell &b,
-    const double                           p[3],
-    const double                           d[3],
-    double                                &ds,
-    int                                   &idir,
-    int                                   &ilr) {
+    const double                            p[3],
+    const double                            d[3],
+    double                                 &ds,
+    int                                    &idir,
+    int                                    &ilr) {
     double s[3];
     for (int e = 0; e < 3; ++e) {
         s[e] = d[e] > 0   ? (b.x1[e] - p[e]) / d[e]
@@ -132,11 +133,11 @@ RADMC_HD bool next_wall_cart(const MrwCell &b,
 // find_next_location_spher_lite: distance ds to the wall along d; false
 // where Fortran stops
 RADMC_HD bool next_wall_spher(const MrwCell &b,
-    const double                            p[3],
-    const double                            d[3],
-    double                                 &ds) {
-    const double r02 = p[0] * p[0] + p[1] * p[1] + p[2] * p[2];
-    const double rd  = p[0] * d[0] + p[1] * d[1] + p[2] * d[2];
+    const double                             p[3],
+    const double                             d[3],
+    double                                  &ds) {
+    const double r02    = p[0] * p[0] + p[1] * p[1] + p[2] * p[2];
+    const double rd     = p[0] * d[0] + p[1] * d[1] + p[2] * d[2];
     auto         try_ds = [&](double t) {
         if (t > 0 && t < ds) ds = t;
     };
@@ -169,10 +170,12 @@ RADMC_HD bool next_wall_spher(const MrwCell &b,
             const double st2 = b.st[0][w] * b.st[0][w],
                          ct2 = b.st[1][w] * b.st[1][w];
             if (j == 0 ? !(st2 > 0) : ct2 == 0) continue;
-            const double pa = ct2 * (d[0] * d[0] + d[1] * d[1]) - st2 * (d[2] * d[2]);
-            const double pb = 2 * ct2 * (d[0] * p[0] + d[1] * p[1]) -
-                              2 * st2 * d[2] * p[2];
-            const double pc = ct2 * (p[0] * p[0] + p[1] * p[1]) - st2 * (p[2] * p[2]);
+            const double pa =
+                ct2 * (d[0] * d[0] + d[1] * d[1]) - st2 * (d[2] * d[2]);
+            const double pb =
+                2 * ct2 * (d[0] * p[0] + d[1] * p[1]) - 2 * st2 * d[2] * p[2];
+            const double pc =
+                ct2 * (p[0] * p[0] + p[1] * p[1]) - st2 * (p[2] * p[2]);
             const double eps = 4 * pa * pc / (pb * pb + 1e-99);
             const double det = pb * pb - 4 * pa * pc;
             if (!(det > 0)) continue;
@@ -201,7 +204,7 @@ RADMC_HD bool next_wall_spher(const MrwCell &b,
 RADMC_HD int in_cell(const MrwCell &b, const double p[3]) {
     double q[3];
     if (b.spher) { // convert_xyz_into_rthetaphi
-        const double pi = 3.14159265358979323846264338328,
+        const double pi     = 3.14159265358979323846264338328,
                      pihalf = 1.57079632679489661923132169164,
                      twopi  = 6.28318530717958647692528676656;
         q[0] = std::sqrt(p[0] * p[0] + p[1] * p[1] + p[2] * p[2]);
@@ -224,7 +227,8 @@ RADMC_HD int in_cell(const MrwCell &b, const double p[3]) {
         if (q[e] < lo || q[e] > hi) {
             in                = 0;
             const double size = b.x1[e] - b.x0[e];
-            if (q[e] < lo ? b.x0[e] - q[e] > 0.1 * size : q[e] - b.x1[e] > 0.1 * size)
+            if (q[e] < lo ? b.x0[e] - q[e] > 0.1 * size
+                          : q[e] - b.x1[e] > 0.1 * size)
                 return -1;
         }
     }
@@ -280,18 +284,20 @@ RADMC_HD bool random_walk(const MrwCell &b,
                           : next_wall_cart(b, pos, dir, dscross, idir, ilr)))
                 return false;
             const double taupath = -std::log(1 - rng.uniform());
-            const double dsev = taupath * lfr, ds = dscross < dsev ? dscross : dsev;
+            const double dsev    = taupath * lfr,
+                         ds      = dscross < dsev ? dscross : dsev;
             for (int e = 0; e < 3; ++e) pos[e] = pos[e] + ds * dir[e];
             energy = energy + ds * aabs * enerphot;
             if (dsev >= dscross) {
                 if (!b.spher) pos[idir] = ilr == 0 ? b.x0[idir] : b.x1[idir];
                 if (margin > 0) {
-                    margin = margin < dscross ? margin : dscross;
+                    margin   = margin < dscross ? margin : dscross;
                     double a = 0;
                     for (int e = 0; e < 3; ++e)
                         a = std::fabs(pos[e]) > a ? std::fabs(pos[e]) : a;
                     margin = margin > a * 1e-12 ? margin : a * 1e-12;
-                    for (int e = 0; e < 3; ++e) pos[e] = pos[e] - margin * dir[e];
+                    for (int e = 0; e < 3; ++e)
+                        pos[e] = pos[e] - margin * dir[e];
                 }
                 return true;
             }

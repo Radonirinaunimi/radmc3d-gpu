@@ -258,7 +258,16 @@ radmc::Mono on_device(radmc::Mono m, radmc::Model &md, DeviceCopies &dc) {
              &m.kappa_a,
              &m.kappa_s,
              &m.thermcum,
-             &m.estar})
+             &m.estar,
+             &m.src.heatcum,
+             &m.src.extcum,
+             &m.src.ssrc_cum,
+             &m.src.ssrc_dens,
+             &m.src.ssrc_lum,
+             &m.src.ssrc_spec,
+             &m.src.bc_cum,
+             &m.src.bc_spec,
+             &m.src.bc_eps})
         dc.copy(*t);
     dc.copy(m.stars.cell);
     dc.copy(m.spheres.idx);
@@ -344,7 +353,8 @@ extern "C" int radmc_engine_run_mono(int inu,
         if (fixed) {
             // Unit: the largest photon energy over the grid's diagonal,
             // times 2^-38 (a segment is shorter than the diagonal)
-            double e = std::max(m.ether, m.eall), l2 = 0;
+            double e = m.eall, l2 = 0;
+            for (double x : m.esrc) e = std::max(e, x);
             for (int i = 0; i < m.stars.n(); ++i) e = std::max(e, m.estar(i));
             for (int d = 0; d < 3; ++d) {
                 const double w = m.grid.xi[d][m.grid.n[d]] - m.grid.xi[d][0];

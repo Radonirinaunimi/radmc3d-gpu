@@ -4,9 +4,9 @@
 !  bitwise: one thread, the engine with one photon slot drawing Fortran's
 !  own ran2 numbers, so both follow the same photons in the same order.
 !  Compares the absorbed energies, the escaped photons per frequency and
-!  the dust temperatures. Reads nphot, scattering_mode_max,
-!  mc_weighted_photons, iranfreqmode, itempdecoup, modified_random_walk
-!  and mrw_count_trigger of radmc3d.inp. Stops with status 1 on any
+!  the dust temperatures. Reads nphot, scattering_mode_max, istar_sphere,
+!  mc_weighted_photons, iranfreqmode, itempdecoup, modified_random_walk,
+!  mrw_count_trigger and the thermal boundaries of radmc3d.inp. Stops with status 1 on any
 !  mismatch.
 !=======================================================================
 module xcheck_thermal_rng
@@ -59,7 +59,7 @@ program xcheck_thermal
        type(c_ptr), value :: mrw
      end function xcheck_thermal_run
   end interface
-  integer :: ierr, iwgt, nbad(3), imrw
+  integer :: ierr, iwgt, nbad(3), imrw, isphere
   real(c_double), target :: mrw(6)
   integer(c_long_long) :: nstop
   double precision, allocatable :: fe(:,:), fs(:), ft(:,:)
@@ -90,6 +90,7 @@ program xcheck_thermal
   rt_mcparams%mrw_taustepback   = 0.001
   rt_mcparams%mrw_tempthres     = 3.d0
   imrw                          = 0
+  isphere           = 0
   iseed_start       = -17933201
   iseed             = iseed_start
   iwgt              = 1
@@ -97,11 +98,18 @@ program xcheck_thermal
   if(fex) then
      open(unit=1,file='radmc3d.inp')
      call read_input_file()
+     call parse_input_double ('thermal_boundary_xl@          ',thermal_bc_temp(1,1))
+     call parse_input_double ('thermal_boundary_xr@          ',thermal_bc_temp(2,1))
+     call parse_input_double ('thermal_boundary_yl@          ',thermal_bc_temp(1,2))
+     call parse_input_double ('thermal_boundary_yr@          ',thermal_bc_temp(2,2))
+     call parse_input_double ('thermal_boundary_zl@          ',thermal_bc_temp(1,3))
+     call parse_input_double ('thermal_boundary_zr@          ',thermal_bc_temp(2,3))
      close(1)
      call parse_input_integer8('nphot@                        ', &
           rt_mcparams%nphot_therm)
      call parse_input_integer('scattering_mode_max@          ',scattering_mode_max)
      call parse_input_integer('mc_weighted_photons@          ',iwgt)
+     call parse_input_integer('istar_sphere@                 ',isphere)
      call parse_input_integer('iranfreqmode@                 ', &
           rt_mcparams%iranfreqmode)
      call parse_input_integer('itempdecoup@                  ', &
@@ -112,6 +120,7 @@ program xcheck_thermal
   endif
   rt_mcparams%mod_random_walk = imrw.ne.0
   mc_weighted_photons = iwgt.ne.0
+  star_sphere         = isphere.ne.0
   call read_frequencies(1)
   call read_grid_file()
   call read_stars()
@@ -121,6 +130,11 @@ program xcheck_thermal
   call stars_findcell()
   call read_dustdata(1)
   call read_dust_density(1)
+  call read_stellarsource(1)       ! the other sources, as main.f90
+  call read_internal_heatsource(1)
+  call read_externalsource(1)
+  thermal_bc_active = thermal_bc_temp.gt.0.d0
+  incl_thermbc = merge(1,0,any(thermal_bc_active))
   if(.not.allocated(dusttemp)) allocate(dusttemp(dust_nr_species,nrcellsmax))
   !
   ! Fortran

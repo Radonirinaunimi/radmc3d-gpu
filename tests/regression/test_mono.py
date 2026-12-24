@@ -16,7 +16,8 @@ K = 8
 # Calibrated with K = 8 and 8 engine seeds, on sums over blocks of 4^3
 # cells (single cells are too sparse): same code chi2 <= 1.16, |bias| <=
 # 0.17; meanint * 1.03: |bias| >= 0.34. With Henyey-Greenstein: chi2 <=
-# 1.11, |bias| <= 0.11; * 1.03: >= 0.38.
+# 1.11, |bias| <= 0.11; * 1.03: >= 0.38. With all sources: chi2 <= 1.09,
+# |bias| <= 0.13; * 1.05: >= 0.36 (* 1.03: 0.18-0.44, not always caught).
 CHI2_MAX, BIAS_MAX = 1.5, 0.3
 
 
@@ -49,10 +50,13 @@ def mcmono_run(radmc3d, d, threads):
     return r.stdout
 
 
-def mcmono(radmc3d, d, backend, seed, mode=1):
+def mcmono(radmc3d, d, backend, seed, mode=1, sources=False):
     """Mean intensity of one mcmono run in d/<backend><seed>, summed over
-    blocks of 4^3 cells."""
-    d = d / f"{backend}{-seed}_{mode}"
+    blocks of 4^3 cells; with sources all kinds (add_sources), no star
+    spheres (Fortran stops on them in Cartesian grids)."""
+    from test_xcheck import add_sources
+
+    d = d / f"{backend}{-seed}_{mode}{'s' * sources}"
     prepare(
         "run_simple_2_scatiso",
         d,
@@ -60,6 +64,8 @@ def mcmono(radmc3d, d, backend, seed, mode=1):
         compute_backend=backend,
         scattering_mode_max=mode,
     )
+    if sources:
+        add_sources(d, thermbc=True, spheres=False)
     mono_inputs(d, nphot=20_000)
     out = mcmono_run(radmc3d, d, 4)
     assert backend == "fortran" or "runs in Fortran" not in out, out[-2000:]
@@ -69,14 +75,16 @@ def mcmono(radmc3d, d, backend, seed, mode=1):
     return j.reshape(b[0], 4, b[1], 4, b[2], 4, -1).sum((1, 3, 5)).ravel()
 
 
-@pytest.mark.parametrize("mode", [1, 2])
+@pytest.mark.parametrize("mode, sources", [(1, False), (2, False), (1, True)])
 @pytest.mark.parametrize("backend", ["cpu", "cuda"])
-def test_mcmono_engine_agrees_with_fortran(backend, mode, radmc3d, tmp_path):
+def test_mcmono_engine_agrees_with_fortran(
+    backend, mode, sources, radmc3d, tmp_path
+):
     """Seeds far apart: Fortran's threads use iseed + thread number. Mode:
-    scattering_mode_max (2: Henyey-Greenstein)."""
-    x = mcmono(radmc3d, tmp_path, backend, -7, mode)
+    scattering_mode_max (2: Henyey-Greenstein); sources: all kinds."""
+    x = mcmono(radmc3d, tmp_path, backend, -7, mode, sources)
     runs = [
-        mcmono(radmc3d, tmp_path, "fortran", -1000 * (s + 1), mode)
+        mcmono(radmc3d, tmp_path, "fortran", -1000 * (s + 1), mode, sources)
         for s in range(K)
     ]
     ok, chi2, bias = agree(x, np.array(runs), CHI2_MAX, BIAS_MAX)

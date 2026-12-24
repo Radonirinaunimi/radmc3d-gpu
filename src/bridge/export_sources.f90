@@ -15,15 +15,19 @@ module export_sources
        t_illum_fluxtot_cum=11, t_illum_spec_cum=12, t_extlum_cum=13, &
        t_heatsource_cum=14, t_stellarsrc_lumcum=15, t_stellarsrc_dens=16, &
        t_stellarsrc_templum=17, t_stellarsrc_speccum=18, t_bc_lumcum=19, &
-       t_bc_cumspec=20
+       t_bc_cumspec=20, t_bc_eps=51
   integer, parameter :: i_cellindex=0, i_star_cell=1, i_star_sphere=2
 contains
 
 subroutine engine_export_sources()
   use rtglobal_module
   use stars_module
+  use amr_module, only: amr_grid_xi, amr_grid_nx, amr_grid_ny, amr_grid_nz, &
+       amr_levelmax
   use montecarlo_module, only: mc_bc_lumall, mc_bc_lumcum, mc_bc_cumspec
   implicit none
+  double precision :: eps(2,3)
+  integer :: n(3), idir
   call engine_put_table(t_totals,(/starlumtot,extlumtot,heatsourcelumtot, &
        stellarsrclumtot,mc_bc_lumall/),5,1)
   call engine_put_table(t_contsph,(/grid_contsph_x,grid_contsph_y, &
@@ -53,6 +57,21 @@ subroutine engine_export_sources()
   call engine_put(t_stellarsrc_templum,stellarsrc_templateslum)
   call engine_put(t_stellarsrc_speccum,stellarsrc_speccum)
   call engine_put(t_bc_cumspec,mc_bc_cumspec)
+  !
+  ! The walls' epsdist, as walk_full_path_bjorkmanwood and _scat
+  !
+  eps(:,:) = 0.d0
+  n = (/amr_grid_nx,amr_grid_ny,amr_grid_nz/)
+  if(incl_thermbc.ne.0) then
+     do idir=1,3
+        if(n(idir).lt.2) cycle
+        eps(1,idir) = 1d-4*(amr_grid_xi(2,idir)-amr_grid_xi(1,idir))/ &
+             (2**amr_levelmax)
+        eps(2,idir) = 1d-4*(amr_grid_xi(n(idir),idir)- &
+             amr_grid_xi(n(idir)-1,idir))/(2**amr_levelmax)
+     enddo
+  endif
+  call engine_put_table(t_bc_eps,eps,2,3)
 end subroutine engine_export_sources
 
 end module export_sources

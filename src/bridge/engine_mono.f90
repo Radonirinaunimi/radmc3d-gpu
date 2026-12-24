@@ -108,9 +108,7 @@ function engine_mcrun(params,resetseed,scatsrc) result(done)
   if(compute_backend.eq.0) return
   why = ''
   if((igrid_type.ge.100).or.(igrid_coord.ge.200)) &
-       why = 'only Cartesian and spherical grids yet'
-  if(scatsrc.and.(mcscat_nrdirs.gt.1).and..not.dust_2daniso) &
-       why = 'several scattering directions'
+       why = 'cylindrical or unstructured grids (Fortran stops on them)'
   if(incl_quantum.ne.0) why = 'quantum-heated grains (Fortran stops on them)'
   if((debug_check_all.ne.0).and.(igrid_coord.ge.100)) &
        why = 'self-checks in spherical grids (Fortran stops on them)'
@@ -123,6 +121,14 @@ function engine_mcrun(params,resetseed,scatsrc) result(done)
   !
   ! As do_monte_carlo_scattering
   !
+  if(params%countwrite.lt.1) then
+     write(stdo,*) 'ERROR: Countwrite must be > 0'
+     stop
+  endif
+  if(params%cntdump.lt.params%countwrite) then
+     write(stdo,*) 'ERROR: Cntdump must be >= ',params%countwrite
+     stop
+  endif
   if(mc_scat_maxtauabs.lt.2.d0) then
      write(stdo,*) 'ERROR: mc_scat_maxtauabs must be at least 2 (advised: 10)'
      stop
@@ -235,9 +241,9 @@ function engine_mctherm(params,resetseed) result(done)
   call read_dustdata(1)  ! as montecarlo_init, for scattering_mode and species
   why = ''
   if((igrid_type.ge.100).or.(igrid_coord.ge.200)) &
-       why = 'only Cartesian and spherical grids yet'
+       why = 'cylindrical or unstructured grids (Fortran stops on them)'
   if(incl_quantum.ne.0) why = 'quantum-heated grains (Fortran stops on them)'
-  if(params%ifast.ne.0) why = 'no ifast yet'
+  if(params%irestart.ge.1) why = 'restarts (Fortran stops on them)'
   if((debug_check_all.ne.0).and.(igrid_coord.ge.100)) &
        why = 'self-checks in spherical grids (Fortran stops on them)'
   if(why.ne.'') then
@@ -249,6 +255,8 @@ function engine_mctherm(params,resetseed) result(done)
   !
   ! As do_monte_carlo_bjorkmanwood
   !
+  if(params%ifast.ne.0) write(stdo,*) 'compute_backend: ifast ignored: ', &
+       'the engine computes the temperatures exactly (as ifast = 0)'
   if(params%countwrite.lt.1) then
      write(stdo,*) 'ERROR: Countwrite must be > 0'
      stop

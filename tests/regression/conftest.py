@@ -1,7 +1,9 @@
+import functools
 import os
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -54,7 +56,20 @@ def radmc3d(request):
     return exe
 
 
+@functools.cache
+def openmp(exe):
+    """Whether radmc3d exe takes setthreads (an OpenMP build)."""
+    with tempfile.TemporaryDirectory() as d:
+        r = subprocess.run([exe, "setthreads", "1"], cwd=d, capture_output=True)
+    return b"option setthreads" not in r.stdout
+
+
 def run(args, cwd, check=False, **kw):
+    """args in cwd; without OpenMP setthreads n is dropped (one thread)."""
+    args = [str(a) for a in args]
+    if "setthreads" in args and not openmp(args[0]):
+        i = args.index("setthreads")
+        args = args[:i] + args[i + 2 :]
     r = subprocess.run(args, cwd=cwd, capture_output=True, text=True, **kw)
     assert not check or r.returncode == 0, (
         f"{r.stdout[-3000:]}{r.stderr[-3000:]}"

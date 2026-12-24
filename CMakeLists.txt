@@ -189,6 +189,11 @@ if(RADMC_OPENMP)
       $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=${OpenMP_CXX_FLAGS}>)
   endif()
 endif()
+if(NOT OpenMP_CXX_FOUND) # serial: the omp pragmas are ignored on purpose
+  target_compile_options(radmc_engine PUBLIC
+    $<$<COMPILE_LANGUAGE:CXX>:-Wno-unknown-pragmas>
+    $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=-Wno-unknown-pragmas>)
+endif()
 
 if(BUILD_TESTING)
   enable_testing()

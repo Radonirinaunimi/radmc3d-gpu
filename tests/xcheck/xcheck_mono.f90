@@ -15,13 +15,17 @@ module xcheck_mono_rng
   use mathroutines_module, only: ran2
   implicit none
 contains
-  ! The engine's random numbers: Fortran's ran2, restarted per frequency
-  ! as do_monte_carlo_scattering does on thread 0
+  ! The engine's random numbers: Fortran's ran2, restarted as
+  ! do_monte_carlo_scattering does: per frequency on thread 0 with OpenMP,
+  ! else only at the start (montecarlo_init with resetseed)
   real(c_double) function xcheck_ran2() bind(c)
     xcheck_ran2 = ran2(iseed)
   end function xcheck_ran2
   subroutine xcheck_ran2_reseed() bind(c)
-    iseed = -abs(iseed_start)
+    logical, save :: first = .true.
+    !$ first = .true.
+    if(first) iseed = -abs(iseed_start)
+    first = .false.
   end subroutine xcheck_ran2_reseed
 end module xcheck_mono_rng
 

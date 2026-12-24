@@ -1,5 +1,5 @@
 import pytest
-from conftest import prepare, run
+from conftest import openmp, prepare, run
 
 pytestmark = pytest.mark.fortran
 
@@ -202,9 +202,11 @@ def test_diagnostics_on_the_engine(radmc3d, tmp_path):
     f, c = files["fortran"], files["cpu"]
     assert f[:3] == c[:3] and f[4] == c[4], (f, c)
     assert abs(c[3] / f[3] - 1) < 0.02, (f[3], c[3])
-    for s in out.values():
+    for backend, s in out.items():
         n = [int(x.split()[-1]) for x in s.splitlines() if "Photon nr" in x]
-        assert n == [5000, 10000, 15000, 20000], n
+        # serial Fortran shows the photon index, one behind its counter
+        k = backend == "fortran" and not openmp(str(radmc3d))
+        assert n == [i - k for i in (5000, 10000, 15000, 20000)], n
 
 
 @pytest.mark.parametrize("model", ["run_simple_1", "run_spher2d_1"])

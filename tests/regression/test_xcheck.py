@@ -766,3 +766,38 @@ def test_mc_sources(model, kinds, keys, what, radmc3d, tmp_path):
         "           0",
     )
     assert "stops:                     0" in out, out
+
+
+@pytest.mark.parametrize(
+    "model, mode, sel, what",
+    [
+        ("run_simple_2_scatiso", 1, (1, 1), "meanint"),
+        ("run_simple_2_scatiso", 1, (2, 1_000_000_000), "meanint"),
+        ("run_simple_2_scatiso", 2, (2, 3), "meanint"),
+        ("run_spher2d_1", 1, (2, 2), "meanint"),
+        ("run_simple_2_scatiso", 1, (2, 2), "scatsrc"),
+        ("run_simple_2_scatmat", 3, (1, 1), "scatsrc"),
+        ("run_simple_2_scatmat", 4, (3, 1_000_000_000), "scatsrc"),
+        ("run_simple_2_scatmat", 5, (2, 1_000_000_000), "scatsrc"),
+    ],
+)
+def test_selectscat(model, mode, sel, what, radmc3d, tmp_path):
+    """selectscat (the analysis mode): tallies only from scattering sel[0]
+    to sel[1] (1: before the first), bitwise as test_mono and
+    test_scatsrc; mean intensity and scattering source, scattering modes
+    1-5, Cartesian and spherical."""
+    from test_mono import mono_inputs
+
+    if model in SPHER:
+        d = mc_grid(tmp_path / model, model, "run_simple_2_scatiso")
+    else:
+        d = prepare(model, tmp_path / model, scattering_mode_max=mode)
+    mono_inputs(
+        d,
+        nphot_scat=10_000,
+        selectscat_iscat_first=sel[0],
+        selectscat_iscat_last=sel[1],
+    )
+    a = [what] if what == "scatsrc" else []
+    out = xcheck(radmc3d, d, "mono", f"{what} mismatches:            0", *a)
+    assert float(re.search(r"sum fortran: +(\S+)", out)[1]) > 0, out

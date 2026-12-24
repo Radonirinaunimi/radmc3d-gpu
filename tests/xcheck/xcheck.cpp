@@ -284,6 +284,8 @@ extern "C" long long xcheck_mono_run(int inu,
     double                               therm,
     double                               maxtauabs,
     int                                  maxscat,
+    int                                  selfirst,
+    int                                  sellast,
     int                                  scatmode,
     int                                  weighted,
     int                                  mirror,
@@ -308,8 +310,9 @@ extern "C" long long xcheck_mono_run(int inu,
         estar);
     m.rellimit              = std::exp(-maxtauabs);
     m.maxscat               = maxscat;
-    m.scatmode              = scatmode;
-    std::uint64_t nfail[2]  = {0, 0}; // failures, events
+    m.sel[0] = selfirst, m.sel[1] = sellast;
+    m.scatmode             = scatmode;
+    std::uint64_t nfail[2] = {0, 0}; // failures, events
     m.fail = nfail, m.events = nfail + 1, m.scatsrc = obs != nullptr;
     for (int e = 0; obs && e < 3; ++e)
         m.obs[e] = obs[e], m.sobs[e] = obs[3 + e];

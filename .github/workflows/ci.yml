@@ -30,4 +30,4 @@ jobs:
       - run: cmake -S . -B build -G Ninja -DRADMC_OPENMP=${{ matrix.openmp }} -DBUILD_TESTING=ON
       - run: cmake --build build -j
       - run: ctest --test-dir build --output-on-failure
-      - run: uv run --group test pytest tests/regression
+      - run: uv run --group test pytest tests/regression -n auto

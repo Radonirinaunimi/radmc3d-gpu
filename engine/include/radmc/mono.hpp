@@ -34,14 +34,16 @@ struct Mono {
     TableView<int>    cellindex;
     TableView<double> estar; // energy per photon, by star
     int               inu = 0, maxscat = -1;
-    Sources           src{};
-    double            esrc[5]{};    // energy per photon by source (pick_source)
-    double            eall = 0;     // of all photons, not weighted
-    double            cumlum[5]{};  // mc_cumlum1..5
-    double            rellimit = 0; // exp(-mc_scat_maxtauabs)
-    bool              weighted = true, mirror = false;
-    Octree            tree{}; // if has_tree (tree.base == grid)
-    bool              has_tree = false;
+    int     sel[2] = {1, 1000000000}; // selectscat_iscat_first, _last: tallied
+                                      // only for these scatterings (1 = direct)
+    Sources src{};
+    double  esrc[5]{};    // energy per photon by source (pick_source)
+    double  eall = 0;     // of all photons, not weighted
+    double  cumlum[5]{};  // mc_cumlum1..5
+    double  rellimit = 0; // exp(-mc_scat_maxtauabs)
+    bool    weighted = true, mirror = false;
+    Octree  tree{}; // if has_tree (tree.base == grid)
+    bool    has_tree = false;
     SpherFaces        faces{};                // spherical grids
     int               scatmode = 1;           // scattering_mode, 1-5
     TableView<double> kappa_g{};              // (mc_nrfreq, nspec), mode 2
@@ -344,7 +346,9 @@ mono_event(const Mono &m, Rng &rng, MonoPhoton &p, const Tally &t) {
         const double xx =
             dtauabs > 1e-6 ? (1 - xp) / dtauabs : 1 - 0.5 * dtauabs;
         const double enerav = p.ener * xx;
-        if (m.scatsrc && m.scatmode >= 4) {
+        if (p.nscat + 1 < m.sel[0] || p.nscat + 1 > m.sel[1]) {
+            // not selected (selectscat): no tally, no checks
+        } else if (m.scatsrc && m.scatmode >= 4) {
             Stokes st = p.st; // mode 5: averaged over the segment
             if (m.scatmode == 4) bad = !unpolarized(st, p.r.dir);
             else st.q = st.q * xx, st.u = st.u * xx, st.v = st.v * xx;

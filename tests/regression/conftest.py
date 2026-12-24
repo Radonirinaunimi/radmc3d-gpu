@@ -27,6 +27,17 @@ def pytest_addoption(parser):
 def pytest_configure(config):
     global BACKEND
     BACKEND = config.getoption("--backend")
+    # pytest-xdist worker gw<i> on GPU i mod len(RADMC_TEST_GPUS), e.g. "0,1"
+    gpus = os.environ.get("RADMC_TEST_GPUS", "").split(",")
+    worker = os.environ.get("PYTEST_XDIST_WORKER", "")
+    if gpus[0] and worker.startswith("gw"):
+        os.environ["CUDA_VISIBLE_DEVICES"] = gpus[int(worker[2:]) % len(gpus)]
+    # Share the cores between the workers: thousands of OpenBLAS and OpenMP
+    # threads exhaust the process limit and crash programs at random
+    if worker:
+        n = int(os.environ.get("PYTEST_XDIST_WORKER_COUNT", "1"))
+        os.environ["OPENBLAS_NUM_THREADS"] = "1"
+        os.environ["OMP_NUM_THREADS"] = str(max(1, os.cpu_count() // n))
     markers = (
         "fortran stats mctherm image sed lines scattering polarization "
         "multispecies spherical amr layers thermbc userdef"

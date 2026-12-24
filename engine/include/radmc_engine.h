@@ -194,17 +194,18 @@ int radmc_engine_run_thermal(long long nphot,
    RADMC_TABLE_MC_THERMEMIS_CUM) and the other sources at inu (the
    RADMC_TABLE_SOURCE_TOTALS); adds the mean intensity to
    meanint[inu + ld * cell]. maxscat: mc_max_nr_scat_events (< 0: no
-   limit), scatmode: scattering_mode (1-5). fixed: fixed-point tallies
-   (tally_mode = fixed), the same for any number of threads. aligned:
-   alignment_mode > 0 (needs the ALIGN tables and GRAINALIGN fields). obs: if
-   not null, adds instead the scattering source towards the direction
-   obs[0..2] (mcscat_dirs(:, 1)) to meanint, as mcscat_scatsrc_iquv(inu,
-   cell, 1, 1); with scatmode 4, 5 also its Q (about obs[3..5],
-   mcscat_svec(:, 1)), U and V at meanint[... + ldq * k]. nevents gets the
-   scattering events (ieventcounttot). Needs the grid, the
-   fields RHO_DUST and VOLUME, the sources, the spheres and the Monte Carlo
-   opacities. Returns 0 on success; nstop gets the photons not launched (where
-   Fortran stops). */
+   limit); tallied only from scattering selfirst to sellast
+   (selectscat_iscat_first, _last; 1 = before the first), scatmode:
+   scattering_mode (1-5). fixed: fixed-point tallies (tally_mode = fixed), the
+   same for any number of threads. aligned: alignment_mode > 0 (needs the ALIGN
+   tables and GRAINALIGN fields). obs: if not null, adds instead the scattering
+   source towards the direction obs[0..2] (mcscat_dirs(:, 1)) to meanint, as
+   mcscat_scatsrc_iquv(inu, cell, 1, 1); with scatmode 4, 5 also its Q (about
+   obs[3..5], mcscat_svec(:, 1)), U and V at meanint[... + ldq * k]. nevents
+   gets the scattering events (ieventcounttot). Needs the grid, the fields
+   RHO_DUST and VOLUME, the sources, the spheres and the Monte Carlo opacities.
+   Returns 0 on success; nstop gets the photons not launched (where Fortran
+   stops). */
 int radmc_engine_run_mono(int inu,
     long long                 nphot,
     const double             *lum,
@@ -212,6 +213,8 @@ int radmc_engine_run_mono(int inu,
     double                    therm,
     double                    maxtauabs,
     int                       maxscat,
+    int                       selfirst,
+    int                       sellast,
     int                       scatmode,
     int                       weighted,
     int                       mirror,

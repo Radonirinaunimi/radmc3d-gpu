@@ -46,10 +46,11 @@ program xcheck_mono
   implicit none
   interface
      integer(c_long_long) function xcheck_mono_run(inu,nphot,lum,starlum, &
-          therm,maxtauabs,maxscat,scatmode,weighted,mirror,aligned,obs, &
-          nevents,meanint,ld,ldq,rnd,reseed) bind(c)
+          therm,maxtauabs,maxscat,selfirst,sellast,scatmode,weighted,mirror, &
+          aligned,obs,nevents,meanint,ld,ldq,rnd,reseed) bind(c)
        import :: c_int, c_long_long, c_double, c_funptr, c_ptr
        integer(c_int), value :: inu, maxscat, scatmode, weighted, mirror
+       integer(c_int), value :: selfirst, sellast
        integer(c_int), value :: aligned
        integer(c_long_long), value :: nphot, ld, ldq
        real(c_double), value :: starlum, therm, maxtauabs
@@ -105,6 +106,10 @@ program xcheck_mono
      call parse_input_double('mc_scat_maxtauabs@            ',mc_scat_maxtauabs)
      call parse_input_integer('mc_max_nr_scat_events@        ', &
           mc_max_nr_scat_events)
+     call parse_input_integer('selectscat_iscat_first@       ', &
+          selectscat_iscat_first)
+     call parse_input_integer('selectscat_iscat_last@        ', &
+          selectscat_iscat_last)
   endif
   star_sphere         = isphere.ne.0
   mc_weighted_photons = iwgt.ne.0
@@ -180,14 +185,16 @@ program xcheck_mono
      if(nstars.gt.0) then
         nstop = nstop + xcheck_mono_run(inu-1,nphot, &
              star_lum,starlumtot,mc_thermemistot,mc_scat_maxtauabs, &
-             mc_max_nr_scat_events,scattering_mode,iwgt,igrid_mirror, &
+             mc_max_nr_scat_events,selectscat_iscat_first, &
+             selectscat_iscat_last,scattering_mode,iwgt,igrid_mirror, &
              merge(1,0,alignment_mode.gt.0),pobs,nev,e, &
              int(mc_nrfreq,c_long_long),ldq,c_funloc(xcheck_ran2), &
              c_funloc(xcheck_ran2_reseed))
      else
         nstop = nstop + xcheck_mono_run(inu-1,nphot, &
              dum,starlumtot,mc_thermemistot,mc_scat_maxtauabs, &
-             mc_max_nr_scat_events,scattering_mode,iwgt,igrid_mirror, &
+             mc_max_nr_scat_events,selectscat_iscat_first, &
+             selectscat_iscat_last,scattering_mode,iwgt,igrid_mirror, &
              merge(1,0,alignment_mode.gt.0),pobs,nev,e, &
              int(mc_nrfreq,c_long_long),ldq,c_funloc(xcheck_ran2), &
              c_funloc(xcheck_ran2_reseed))

@@ -205,3 +205,46 @@ def test_fixed_tallies_on_cuda_equal_the_cpu(radmc3d, tmp_path):
         mcmono_run(radmc3d, d, 8)
         out.append((d / "mean_intensity.out").read_bytes())
     assert out[0] == out[1] == out[2]
+
+
+def test_selectscat_and_maxnrscat_on_the_engine(radmc3d, tmp_path):
+    """The command-line options on the engine (fixed tallies, every photon
+    its own random numbers): selectscat 1 1 plus selectscat 2 1000000000
+    is the whole mean intensity, and maxnrscat 1 ends each photon at its
+    first scattering, which is selectscat 1 1."""
+    j = {}
+    for opt in ["", "selectscat 1 1", "selectscat 2 1000000000", "maxnrscat 1"]:
+        d = prepare(
+            "run_simple_2_scatiso",
+            tmp_path / ("run_" + opt.replace(" ", "_")),
+            compute_backend="cpu",
+            scattering_mode_max=1,
+            tally_mode="fixed",
+        )
+        mono_inputs(d, nphot=20_000)
+        out = run([radmc3d, "mcmono", *opt.split()], d, check=True).stdout
+        assert "runs in Fortran" not in out, out[-2000:]
+        assert ("ANALYSIS MODE" in out) == opt.startswith("selectscat")
+        j[opt] = read_mean_intensity(d / "mean_intensity.out")
+    first, rest = j["selectscat 1 1"], j["selectscat 2 1000000000"]
+    assert 0 < first.sum() < j[""].sum() and rest.sum() > 0
+    assert np.allclose(first + rest, j[""], rtol=1e-12, atol=0)
+    assert np.array_equal(j["maxnrscat 1"], first)
+
+
+def test_simplescat_stays_in_fortran(radmc3d, tmp_path):
+    """simplescat (deterministic single scattering, spherical grids, one
+    central star) is not ported: the image is Fortran's on any backend."""
+    img = []
+    for backend in ("fortran", "cpu"):
+        d = prepare(
+            "run_spher2d_1",
+            tmp_path / backend,
+            compute_backend=backend,
+            scattering_mode_max=1,
+        )
+        mono_inputs(d)
+        args = "image lambda 1.0 incl 30 npix 40 simplescat".split()
+        run([radmc3d, *args], d, check=True)
+        img += [(d / "image.out").read_bytes()]
+    assert img[0] == img[1]

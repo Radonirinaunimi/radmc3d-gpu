@@ -15,10 +15,11 @@ module engine_mono
   integer, parameter :: t_mc_thermemis_cum = 46   ! RADMC_TABLE_MC_*
   interface
      integer(c_int) function radmc_engine_run_mono(inu,nphot,lum,starlum, &
-          therm,maxtauabs,maxscat,scatmode,weighted,mirror,seed,fixed, &
-          aligned,obs,nevents,meanint,ld,ldq,nstop,msg,len) bind(c)
+          therm,maxtauabs,maxscat,selfirst,sellast,scatmode,weighted,mirror, &
+          seed,fixed,aligned,obs,nevents,meanint,ld,ldq,nstop,msg,len) bind(c)
        import :: c_int, c_long_long, c_double, c_char, c_ptr
        integer(c_int), value :: inu, maxscat, scatmode, weighted, mirror
+       integer(c_int), value :: selfirst, sellast
        integer(c_int), value :: seed, fixed
        integer(c_int), value :: len
        integer(c_long_long), value :: nphot, ld, ldq
@@ -110,8 +111,6 @@ function engine_mcrun(params,resetseed,scatsrc) result(done)
   if(nillum.gt.0) why = 'no illumination of plane-parallel slabs yet'
   if(incl_quantum.ne.0) why = 'quantum-heated grains (Fortran stops on them)'
   if(dust_nr_species.gt.16) why = 'at most 16 dust species'
-  if((selectscat_iscat_first.ne.1).or.(selectscat_iscat_last.ne.1000000000)) &
-       why = 'no scattering selection (analysis mode) yet'
   if((params%debug_write_stats.ne.0).or.(params%debug_write_path.ne.0)) &
        why = 'no debug output yet'
   if(why.ne.'') then
@@ -126,6 +125,11 @@ function engine_mcrun(params,resetseed,scatsrc) result(done)
   if(mc_scat_maxtauabs.lt.2.d0) then
      write(stdo,*) 'ERROR: mc_scat_maxtauabs must be at least 2 (advised: 10)'
      stop
+  endif
+  if((selectscat_iscat_first.ne.1).or.(selectscat_iscat_last.ne.1000000000)) then
+     write(stdo,*) 'ANALYSIS MODE: Scattering source and mean intensity only for iscat between ', &
+          selectscat_iscat_first,' and ',selectscat_iscat_last
+     write(stdo,*) 'THE RESULTS ARE NOT MEANT FOR PRODUCTION RUNS, ONLY FOR ANALYSIS.'
   endif
   call montecarlo_init(params,ierr,merge(101,102,scatsrc),resetseed)
   ieventcounttot = 0
@@ -187,7 +191,8 @@ contains
     double precision :: out(*)
     run = radmc_engine_run_mono(inu-1,nphot,lum,starlumtot, &
          mc_thermemistot,mc_scat_maxtauabs,mc_max_nr_scat_events, &
-         scattering_mode,merge(1,0,mc_weighted_photons),igrid_mirror, &
+         selectscat_iscat_first,selectscat_iscat_last,scattering_mode, &
+         merge(1,0,mc_weighted_photons),igrid_mirror, &
          abs(iseed),fixed,merge(1,0,alignment_mode.gt.0),pobs,nev,out, &
          int(mc_nrfreq,c_long_long),merge(int(mc_nrfreq,c_long_long)* &
          nrcellsmax,0_c_long_long,scatsrc),nstop, &

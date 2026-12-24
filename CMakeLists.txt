@@ -18,7 +18,10 @@
 #                              then matches the Fortran code bitwise. FMA
 #                              rounds differently, GCC fuses differently in
 #                              Fortran and C++, and it can change the face a
-#                              ray crosses at a cell corner.
+#                              ray crosses at a cell corner. OFF also keeps
+#                              gfortran from vectorizing loops: GCC >= 15
+#                              then calls glibc's vector exp/pow/sin/cos,
+#                              which round differently from the scalar ones.
 #     RADMC_USERDEF_FILE  src/userdef_module.f90
 #                              userdef_module.f90 to compile in. Point it to a
 #                              model directory's own file, e.g.
@@ -78,6 +81,7 @@ endif()
 if(NOT RADMC_FMA)
   add_compile_options(
     $<$<COMPILE_LANG_AND_ID:Fortran,GNU>:-ffp-contract=off>
+    $<$<COMPILE_LANG_AND_ID:Fortran,GNU>:-fno-tree-loop-vectorize>
     $<$<COMPILE_LANG_AND_ID:CXX,GNU,Clang,AppleClang>:-ffp-contract=off>
     $<$<COMPILE_LANGUAGE:CUDA>:--fmad=false>
     $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=-ffp-contract=off>)

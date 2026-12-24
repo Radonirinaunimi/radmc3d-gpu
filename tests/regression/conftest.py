@@ -56,6 +56,12 @@ def radmc3d(request):
     return exe
 
 
+# The processors this process may use (radmc3d counts those on Linux)
+PROCS = len(
+    getattr(os, "sched_getaffinity", lambda _: range(os.cpu_count()))(0)
+)
+
+
 @functools.cache
 def openmp(exe):
     """Whether radmc3d exe takes setthreads (an OpenMP build)."""
@@ -65,11 +71,15 @@ def openmp(exe):
 
 
 def run(args, cwd, check=False, **kw):
-    """args in cwd; without OpenMP setthreads n is dropped (one thread)."""
+    """args in cwd; without OpenMP setthreads n is dropped (one thread),
+    with it n is at most the processors (radmc3d stops above that)."""
     args = [str(a) for a in args]
-    if "setthreads" in args and not openmp(args[0]):
+    if "setthreads" in args:
         i = args.index("setthreads")
-        args = args[:i] + args[i + 2 :]
+        if not openmp(args[0]):
+            args = args[:i] + args[i + 2 :]
+        else:
+            args[i + 1] = str(min(int(args[i + 1]), PROCS))
     r = subprocess.run(args, cwd=cwd, capture_output=True, text=True, **kw)
     assert not check or r.returncode == 0, (
         f"{r.stdout[-3000:]}{r.stderr[-3000:]}"

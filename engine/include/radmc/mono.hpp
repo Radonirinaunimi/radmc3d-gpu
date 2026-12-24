@@ -53,11 +53,20 @@ struct Mono {
     CellView<double>  aligndir{}, aligneff{}; // grainalign_dir, _eff
     std::uint64_t    *fail    = nullptr;      // photons where Fortran stops
     bool              scatsrc = false;        // tally the scattering source,
-    double            obs[3]{};         // towards obs (mcscat_dirs(:, 1)),
-    double            sobs[3]{};        // Q about sobs (mcscat_svec(:, 1))
-    std::uint64_t    *events = nullptr; // scattering events (ieventcounttot)
-    RADMC_HD int      nspec() const { return rho.ncomp; }
+    double            obs[3]{};  // towards obs (mcscat_dirs(:, 1)),
+    double            sobs[3]{}; // Q about sobs (mcscat_svec(:, 1))
+    int nphi = 0; // dust_2daniso_nphi: tallies for nphi + 1 azimuths (0: off)
+    std::uint64_t *events = nullptr; // scattering events (ieventcounttot)
+    RADMC_HD int   nspec() const { return rho.ncomp; }
 };
+
+// n and s turned about the z axis by the angle of cosine c, sine si
+RADMC_HD void rotate_z(double n[3], double s[3], double c, double si) {
+    double x = n[0], y = n[1];
+    n[0] = c * x - si * y, n[1] = si * x + c * y;
+    x = s[0], y = s[1];
+    s[0] = c * x - si * y, s[1] = si * x + c * y;
+}
 
 // The photon ends where Fortran would stop; counted in m.fail
 RADMC_HD bool fail(const Mono &m) {
@@ -352,20 +361,33 @@ mono_event(const Mono &m, Rng &rng, MonoPhoton &p, const Tally &t) {
             Stokes st = p.st; // mode 5: averaged over the segment
             if (m.scatmode == 4) bad = !unpolarized(st, p.r.dir);
             else st.q = st.q * xx, st.u = st.u * xx, st.v = st.v * xx;
-            for (int k = 0; k < m.nspec() && !bad; ++k) {
-                double src[4];
-                bad = !pol_scatsource(m.pol.t,
-                    m.inu,
-                    k,
-                    enerav,
-                    st,
-                    p.r.dir,
-                    m.obs,
-                    m.sobs,
-                    src);
-                for (int i = 0; i < 4 && !bad; ++i)
-                    atomic_add(&t.f[c + t.n * i],
-                        m.rho(c, k) * src[i] * dl / m.vol(c));
+            // 2-D axisymmetric (dust_2daniso): n, s turned so that the event
+            // lies at azimuth 0, then by 2 pi / nphi for each further azimuth
+            double n[3] = {p.r.dir[0], p.r.dir[1], p.r.dir[2]}, cd = 1, sd = 0;
+            if (m.nphi > 0) {
+                const double x = p.r.pos[0], y = p.r.pos[1];
+                const double l = std::sqrt(x * x + y * y);
+                if (l > 0) rotate_z(n, st.s, x / l, -(y / l));
+                cd = std::cos(6.28318530717958647692528676656 / m.nphi);
+                sd = std::sin(6.28318530717958647692528676656 / m.nphi);
+            }
+            for (int d = 0; d <= m.nphi && !bad; ++d) {
+                for (int k = 0; k < m.nspec() && !bad; ++k) {
+                    double src[4];
+                    bad = !pol_scatsource(m.pol.t,
+                        m.inu,
+                        k,
+                        enerav,
+                        st,
+                        n,
+                        m.obs,
+                        m.sobs,
+                        src);
+                    for (int i = 0; i < 4 && !bad; ++i)
+                        atomic_add(&t.f[c + t.n * (i + 4 * d)],
+                            m.rho(c, k) * src[i] * dl / m.vol(c));
+                }
+                if (m.nphi > 0) rotate_z(n, st.s, cd, sd);
             }
         } else t.add(c, (m.scatsrc ? dtauscat : dl) * enerav, m.vol(c), w);
         p.ener = p.ener * xp;

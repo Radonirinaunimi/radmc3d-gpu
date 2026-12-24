@@ -312,6 +312,7 @@ extern "C" int radmc_engine_run_mono(int inu,
     int                                  selfirst,
     int                                  sellast,
     int                                  scatmode,
+    int                                  nphi,
     int                                  weighted,
     int                                  mirror,
     int                                  seed,
@@ -341,13 +342,15 @@ extern "C" int radmc_engine_run_mono(int inu,
         m.maxscat               = maxscat;
         m.sel[0] = selfirst, m.sel[1] = sellast;
         m.scatmode             = scatmode;
+        m.nphi                 = nphi;
         std::uint64_t nfail[2] = {0, 0}; // failures, events
         m.fail = nfail, m.events = nfail + 1, m.scatsrc = obs != nullptr;
         for (int e = 0; obs && e < 3; ++e)
             m.obs[e] = obs[e], m.sobs[e] = obs[3 + e];
         if (aligned) md.align(m);
-        const std::size_t n = md.field[RADMC_FIELD_VOLUME].ncells();
-        const int nq = m.scatsrc && scatmode >= 4 ? 4 : 1; // Stokes components
+        const std::size_t n  = md.field[RADMC_FIELD_VOLUME].ncells();
+        // Stokes components, for nphi + 1 azimuths
+        const int         nq = m.scatsrc && scatmode >= 4 ? 4 * (nphi + 1) : 1;
         radmc::Buffer<double>        j(n * nq);
         radmc::Buffer<std::uint64_t> q(fixed ? n : 0);
         std::memset(j.data(), 0, n * nq * sizeof(double));

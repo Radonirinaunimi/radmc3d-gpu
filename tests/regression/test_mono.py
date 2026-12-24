@@ -91,19 +91,28 @@ def test_mcmono_engine_agrees_with_fortran(
     assert ok, (chi2, bias)
 
 
-def image(radmc3d, d, backend, seed, mode):
+def image(radmc3d, d, backend, seed, mode, disc=False):
     """A 32^2 image at 0.5 micron with the scattering source of one run in
     d/<backend><seed>, summed over blocks of 4^2 pixels; scattering_mode
-    mode (4, 5: run_simple_2_scatmat, all Stokes components)."""
-    d = d / f"img{backend}{-seed}_{mode}"
-    prepare(
-        "run_simple_2_scatmat" if mode >= 4 else "run_simple_2_scatiso",
-        d,
-        iseed=seed,
-        compute_backend=backend,
-        scattering_mode_max=mode,
-        nphot_scat=200_000,
-    )
+    mode (4, 5: run_simple_2_scatmat, all Stokes components); disc: of the
+    2-D axisymmetric run_spher2d_1_nomirror with run_simple_2_scatmat's dust
+    (the camera's dust_2daniso, mode 5)."""
+    d = d / f"img{backend}{-seed}_{mode}{'disc' if disc else ''}"
+    keys = dict(iseed=seed, compute_backend=backend, scattering_mode_max=mode)
+    if disc:
+        prepare(
+            "run_spher2d_1_nomirror",
+            d,
+            nphot_scat=100_000,
+            dust_2daniso_nphi=12,
+            **keys,
+        )
+        src = ROOT / "examples" / "run_simple_2_scatmat"
+        shutil.copy(src / "dustkapscatmat_silicate.inp", d)
+        (d / "dustopac.inp").write_text("2\n1\n===\n10\n0\nsilicate\n---\n")
+    else:
+        model = "run_simple_2_scatmat" if mode >= 4 else "run_simple_2_scatiso"
+        prepare(model, d, nphot_scat=200_000, **keys)
     mono_inputs(d)
     a = "image lambda 0.5 incl 50 phi 30 npix 32 setthreads 4".split()
     a += ["stokes"] if mode >= 4 else []
@@ -135,29 +144,19 @@ def test_image_engine_agrees_with_fortran(backend, mode, radmc3d, tmp_path):
     assert ok, (chi2, bias)
 
 
-def test_2d_axisymmetric_scattering_falls_back(radmc3d, tmp_path):
-    """Polarized scattering in a 2-D axisymmetric model (dust_2daniso):
-    the camera's Monte Carlo runs in Fortran, with the same image."""
-    out = []
-    for backend in ["fortran", "cpu"]:
-        d = tmp_path / backend
-        prepare(
-            "run_spher2d_1_nomirror",
-            d,
-            compute_backend=backend,
-            scattering_mode_max=5,
-            nphot_scat=2000,
-            dust_2daniso_nphi=12,
-        )
-        src = ROOT / "examples" / "run_simple_2_scatmat"
-        shutil.copy(src / "dustkapscatmat_silicate.inp", d)
-        (d / "dustopac.inp").write_text("2\n1\n===\n10\n0\nsilicate\n---\n")
-        mono_inputs(d)
-        a = "image lambda 0.5 incl 50 npix 16 setthreads 1".split()
-        r = run([radmc3d, *a], d, check=True)
-        out.append((d / "image.out").read_bytes())
-    assert "no 2-D axisymmetric anisotropic scattering" in r.stdout, r.stdout
-    assert out[0] == out[1]
+@pytest.mark.parametrize("backend", ["cpu", "cuda"])
+def test_2d_axisymmetric_scattering(backend, radmc3d, tmp_path):
+    """As test_image_engine_agrees_with_fortran, for a 2-D axisymmetric model
+    (the camera's dust_2daniso: a scattering source for 13 azimuths).
+    Calibrated (8 seeds): chi2 <= 1.23, |bias| <= 0.18; same code chi2 <=
+    1.15, |bias| <= 0.17; image * 1.03: chi2 >= 33."""
+    x = image(radmc3d, tmp_path, backend, -7, 5, disc=True)
+    runs = [
+        image(radmc3d, tmp_path, "fortran", -1000 * (s + 1), 5, disc=True)
+        for s in range(K)
+    ]
+    ok, chi2, bias = agree(x, np.array(runs))
+    assert ok, (chi2, bias)
 
 
 def test_fixed_tallies_do_not_depend_on_threads(radmc3d, tmp_path):

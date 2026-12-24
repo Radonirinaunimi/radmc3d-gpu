@@ -15,10 +15,11 @@ module engine_mono
   integer, parameter :: t_mc_thermemis_cum = 46   ! RADMC_TABLE_MC_*
   interface
      integer(c_int) function radmc_engine_run_mono(inu,nphot,lum,starlum, &
-          therm,maxtauabs,maxscat,selfirst,sellast,scatmode,weighted,mirror, &
-          seed,fixed,aligned,obs,nevents,meanint,ld,ldq,nstop,msg,len) bind(c)
+          therm,maxtauabs,maxscat,selfirst,sellast,scatmode,nphi,weighted, &
+          mirror,seed,fixed,aligned,obs,nevents,meanint,ld,ldq,nstop,msg,len) &
+          bind(c)
        import :: c_int, c_long_long, c_double, c_char, c_ptr
-       integer(c_int), value :: inu, maxscat, scatmode, weighted, mirror
+       integer(c_int), value :: inu, maxscat, scatmode, nphi, weighted, mirror
        integer(c_int), value :: selfirst, sellast
        integer(c_int), value :: seed, fixed
        integer(c_int), value :: len
@@ -104,10 +105,8 @@ function engine_mcrun(params,resetseed,scatsrc) result(done)
   why = ''
   if((igrid_type.ge.100).or.((igrid_coord.ge.10).and.(igrid_coord.lt.100)) &
        .or.(igrid_coord.ge.200)) why = 'only Cartesian and spherical grids yet'
-  if(scatsrc.and.mcscat_localobserver.and.(scattering_mode.gt.1)) &
-       why = 'no anisotropic scattering for a local observer'
-  if(scatsrc.and.(mcscat_nrdirs.gt.1)) &
-       why = 'no 2-D axisymmetric anisotropic scattering yet'
+  if(scatsrc.and.(mcscat_nrdirs.gt.1).and..not.dust_2daniso) &
+       why = 'several scattering directions'
   if(nillum.gt.0) why = 'no illumination of plane-parallel slabs yet'
   if(incl_quantum.ne.0) why = 'quantum-heated grains (Fortran stops on them)'
   if(dust_nr_species.gt.16) why = 'at most 16 dust species'
@@ -192,6 +191,7 @@ contains
     run = radmc_engine_run_mono(inu-1,nphot,lum,starlumtot, &
          mc_thermemistot,mc_scat_maxtauabs,mc_max_nr_scat_events, &
          selectscat_iscat_first,selectscat_iscat_last,scattering_mode, &
+         merge(dust_2daniso_nphi,0,scatsrc.and.dust_2daniso), &
          merge(1,0,mc_weighted_photons),igrid_mirror, &
          abs(iseed),fixed,merge(1,0,alignment_mode.gt.0),pobs,nev,out, &
          int(mc_nrfreq,c_long_long),merge(int(mc_nrfreq,c_long_long)* &

@@ -71,6 +71,8 @@ SPHER = {
     # mirror symmetry at the equator (theta ends at pi/2)
     "mwedge": [R, [0.3, 0.9, PI / 2], [0.4, 1.7, 3.1]],
     "msphere": [R, [0, 0.7, 1.2, PI / 2], [0, 2.1, 4.0, 2 * PI]],
+    # axisymmetric (one phi cell): 2-D
+    "disc2d": [R, [0, 0.7, 1.2, PI / 2, 2.0, PI], [0, 2 * PI]],
 }
 
 
@@ -579,6 +581,30 @@ def test_scatsrc(model, mode, nstars, nspec, radmc3d, tmp_path):
         two_species(d)
     mono_inputs(d, nphot_scat=10_000)
     xcheck(radmc3d, d, "mono", "scatsrc mismatches:            0", "scatsrc")
+
+
+@pytest.mark.parametrize("nphi, nspec", [(8, 1), (8, 2), (360, 1)])
+def test_2daniso(nphi, nspec, radmc3d, tmp_path):
+    """As test_scatsrc, on a 2-D spherical grid with scattering_mode 5, where
+    the camera tallies for dust_2daniso_nphi + 1 azimuths: all of them
+    bitwise (Fortran allows no mirror symmetry with polarization)."""
+    grid = "disc2d"
+    from test_mono import mono_inputs
+
+    d = mc_grid(
+        tmp_path / grid,
+        grid,
+        "run_simple_2_scatmat",
+        scattering_mode_max=5,
+        dust_2daniso_nphi=nphi,
+    )
+    if nspec == 2:
+        two_species(d)
+    mono_inputs(d, nphot_scat=3_000)
+    out = xcheck(
+        radmc3d, d, "mono", "scatsrc mismatches:            0", "scatsrc"
+    )
+    assert f"directions: {nphi + 1:12d}" in out
 
 
 @pytest.mark.parametrize(

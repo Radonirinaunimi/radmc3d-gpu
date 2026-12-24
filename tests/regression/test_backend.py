@@ -65,3 +65,28 @@ def test_quantum_grains_stop_as_in_fortran(cmd, radmc3d, tmp_path):
         assert (backend == "cpu") == ("the Monte Carlo runs in Fortran" in out)
         err += [[x for x in out.splitlines() if "ERROR" in x]]
     assert err[0] and err[0] == err[1], err
+
+
+def test_local_observer_with_scattering_stops_as_in_fortran(radmc3d, tmp_path):
+    """A movie with a local observer (movie.inp format -1) and scattering:
+    the camera stops before any Monte Carlo, on every backend alike."""
+    from test_mono import mono_inputs
+
+    au, err = 1.496e13, []
+    for backend in ("fortran", "cpu"):
+        d = prepare(
+            "run_simple_2_scatiso",
+            tmp_path / backend,
+            nphot_scat=1000,
+            compute_backend=backend,
+        )
+        mono_inputs(d)
+        (d / "movie.inp").write_text(
+            f"-1\n1\n0 0 0 0.4 0.4 0 {3 * au} {-2 * au} {25 * au}\n"
+        )
+        a = "movie lambda 0.5 npix 8 nofluxcons".split()
+        out = run([radmc3d, *a], d).stdout
+        assert not list(d.glob("image*.out"))
+        err += [[x for x in out.splitlines() if "ERROR" in x]]
+    assert err[0] and err[0] == err[1], err
+    assert "scattering not yet implemented with local observer" in err[0][0]

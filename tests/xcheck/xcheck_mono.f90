@@ -46,10 +46,10 @@ program xcheck_mono
   implicit none
   interface
      integer(c_long_long) function xcheck_mono_run(inu,nphot,lum,starlum, &
-          therm,maxtauabs,maxscat,selfirst,sellast,scatmode,weighted,mirror, &
-          aligned,obs,nevents,meanint,ld,ldq,rnd,reseed) bind(c)
+          therm,maxtauabs,maxscat,selfirst,sellast,scatmode,nphi,weighted, &
+          mirror,aligned,obs,nevents,meanint,ld,ldq,rnd,reseed) bind(c)
        import :: c_int, c_long_long, c_double, c_funptr, c_ptr
-       integer(c_int), value :: inu, maxscat, scatmode, weighted, mirror
+       integer(c_int), value :: inu, maxscat, scatmode, nphi, weighted, mirror
        integer(c_int), value :: selfirst, sellast
        integer(c_int), value :: aligned
        integer(c_long_long), value :: nphot, ld, ldq
@@ -66,7 +66,7 @@ program xcheck_mono
   double precision :: dum(1)
   double precision, target :: obs(6)
   integer(c_long_long) :: ldq
-  integer :: nq
+  integer :: nq, idir
   type(c_ptr) :: pobs
   character(len=16) :: arg
   logical :: fex, scatsrc
@@ -100,6 +100,7 @@ program xcheck_mono
      call parse_input_integer8('nphot_mono@                   ',rt_mcparams%nphot_mono)
      call parse_input_integer8('nphot_scat@                   ',rt_mcparams%nphot_scat)
      call parse_input_integer('scattering_mode_max@          ',scattering_mode_max)
+     call parse_input_integer('dust_2daniso_nphi@            ',dust_2daniso_nphi)
      call parse_input_integer('istar_sphere@                 ',isphere)
      call parse_input_integer('mc_weighted_photons@          ',iwgt)
      call parse_input_integer('alignment_mode@               ',alignment_mode)
@@ -136,11 +137,16 @@ program xcheck_mono
   pobs  = c_null_ptr
   nphot = rt_mcparams%nphot_mono
   if(scatsrc) then
-     ! A direction as the camera sets it (mcscat_dirs, one direction)
-     mcscat_nrdirs = 1
-     allocate(mcscat_dirs(3,1),mcscat_svec(3,1))
-     mcscat_dirs(:,1) = (/0.3d0,-0.5d0,0.6d0/)/sqrt(0.7d0)
-     mcscat_svec(:,1) = (/-0.6d0,0.d0,0.3d0/)/sqrt(0.45d0)
+     ! A direction as the camera sets it (mcscat_dirs: one direction, or
+     ! dust_2daniso_nphi + 1 equal ones for 2-D spherical grids, mode 5)
+     dust_2daniso = (igrid_coord.ge.100).and.(amr_dim.ne.3).and. &
+          (scattering_mode.ge.5)
+     mcscat_nrdirs = merge(dust_2daniso_nphi+1,1,dust_2daniso)
+     allocate(mcscat_dirs(3,mcscat_nrdirs),mcscat_svec(3,mcscat_nrdirs))
+     do idir=1,mcscat_nrdirs
+        mcscat_dirs(:,idir) = (/0.3d0,-0.5d0,0.6d0/)/sqrt(0.7d0)
+        mcscat_svec(:,idir) = (/-0.6d0,0.d0,0.3d0/)/sqrt(0.45d0)
+     enddo
      obs(1:3) = mcscat_dirs(:,1)
      obs(4:6) = mcscat_svec(:,1)
      pobs  = c_loc(obs)
@@ -152,11 +158,14 @@ program xcheck_mono
           meanint=.true.)
   endif
   nq = 1
-  if(scatsrc.and.(scattering_mode.ge.4)) nq = 4
+  if(scatsrc.and.(scattering_mode.ge.4)) nq = 4*mcscat_nrdirs
   ldq = int(mc_nrfreq,c_long_long)*nrcells
   allocate(f(mc_nrfreq,nrcells,nq),e(mc_nrfreq,nrcells,nq))
   if(scatsrc) then
-     f = mcscat_scatsrc_iquv(:,1:nrcells,1:nq,1)
+     do idir=1,nq/4
+        f(:,:,4*idir-3:4*idir) = mcscat_scatsrc_iquv(:,1:nrcells,1:4,idir)
+     enddo
+     if(nq.eq.1) f(:,:,1) = mcscat_scatsrc_iquv(:,1:nrcells,1,1)
   else
      f(:,:,1) = mcscat_meanint(:,1:nrcells)
   endif
@@ -186,7 +195,8 @@ program xcheck_mono
         nstop = nstop + xcheck_mono_run(inu-1,nphot, &
              star_lum,starlumtot,mc_thermemistot,mc_scat_maxtauabs, &
              mc_max_nr_scat_events,selectscat_iscat_first, &
-             selectscat_iscat_last,scattering_mode,iwgt,igrid_mirror, &
+             selectscat_iscat_last,scattering_mode, &
+             merge(dust_2daniso_nphi,0,dust_2daniso),iwgt,igrid_mirror, &
              merge(1,0,alignment_mode.gt.0),pobs,nev,e, &
              int(mc_nrfreq,c_long_long),ldq,c_funloc(xcheck_ran2), &
              c_funloc(xcheck_ran2_reseed))
@@ -194,7 +204,8 @@ program xcheck_mono
         nstop = nstop + xcheck_mono_run(inu-1,nphot, &
              dum,starlumtot,mc_thermemistot,mc_scat_maxtauabs, &
              mc_max_nr_scat_events,selectscat_iscat_first, &
-             selectscat_iscat_last,scattering_mode,iwgt,igrid_mirror, &
+             selectscat_iscat_last,scattering_mode, &
+             merge(dust_2daniso_nphi,0,dust_2daniso),iwgt,igrid_mirror, &
              merge(1,0,alignment_mode.gt.0),pobs,nev,e, &
              int(mc_nrfreq,c_long_long),ldq,c_funloc(xcheck_ran2), &
              c_funloc(xcheck_ran2_reseed))
@@ -207,6 +218,7 @@ program xcheck_mono
   write(stdo,*) 'thermal share: ',mc_cumlum1,' cells lit: ',count(f.gt.0.d0), &
        ' of ',size(f)
   write(stdo,*) 'sum fortran: ',sum(f),' engine: ',sum(e),' stops: ',nstop
+  write(stdo,'(A,I12)') ' directions: ',mcscat_nrdirs
   if(nq.eq.4) write(stdo,*) 'Q U V fortran: ',sum(f(:,:,2)),sum(f(:,:,3)), &
        sum(f(:,:,4)),' engine: ',sum(e(:,:,2)),sum(e(:,:,3)),sum(e(:,:,4))
   write(stdo,*) 'scattering events fortran: ',ieventcounttot,' engine: ',nevtot

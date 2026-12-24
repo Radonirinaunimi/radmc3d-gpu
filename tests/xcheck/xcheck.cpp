@@ -354,6 +354,7 @@ extern "C" long long xcheck_thermal_run(long long nphot,
     const double                                 *mrw,
     double                                       *cumulener,
     double                                       *integerspec,
+    double                                       *photcount,
     double (*ran2)(),
     void (*reseed)()) {
     const radmc::Model   &md = model();
@@ -371,12 +372,16 @@ extern "C" long long xcheck_thermal_run(long long nphot,
     radmc::Buffer<std::uint64_t> spec(nf + 1);
     for (std::size_t i = 0; i < n; ++i) e.data()[i] = 0;
     for (std::size_t i = 0; i <= nf; ++i) spec.data()[i] = 0;
-    t.interpolate = interpolate != 0;
-    t.coupled     = coupled != 0;
-    t.cumen       = e.data();
-    t.spec        = spec.data();
-    t.m.fail      = spec.data() + nf;
-    t.m.scatmode  = scatmode;
+    t.interpolate                   = interpolate != 0;
+    t.coupled                       = coupled != 0;
+    t.cumen                         = e.data();
+    t.spec                          = spec.data();
+    t.m.fail                        = spec.data() + nf;
+    t.m.scatmode                    = scatmode;
+    const std::size_t            nc = md.field[RADMC_FIELD_VOLUME].ncells();
+    radmc::Buffer<std::uint64_t> vis(2 * nc); // last, visits
+    for (std::size_t i = 0; i < 2 * nc; ++i) vis.data()[i] = 0;
+    if (photcount) t.last = vis.data(), t.visits = vis.data() + nc;
     radmc::Buffer<double> ms(3 * md.field[RADMC_FIELD_VOLUME].ncells());
     for (std::size_t i = 0; i < ms.size(); ++i) ms.data()[i] = 0;
     if (mrw) md.mrw(t, mrw, ms.data());
@@ -399,5 +404,7 @@ extern "C" long long xcheck_thermal_run(long long nphot,
     }
     for (std::size_t i = 0; i < n; ++i) cumulener[i] += e.data()[i];
     for (std::size_t i = 0; i < nf; ++i) integerspec[i] += spec.data()[i];
+    for (std::size_t c = 0; photcount && c < nc; ++c)
+        photcount[c] += double(vis.data()[nc + c]);
     return ns + spec.data()[nf];
 }

@@ -730,6 +730,32 @@ def test_mrw(model, f, nphot, keys, radmc3d, tmp_path):
     assert re.search(r"used the random walk: +[1-9]", out), out
 
 
+@pytest.mark.parametrize(
+    "model, f, keys",
+    [
+        ("run_simple_1", 1, {}),
+        ("sphere", 1, {"scattering_mode_max": 2}),
+        ("cart3d", 1, {}),
+        ("run_simple_1", 1e2, {"modified_random_walk": 1}),
+    ],
+)
+def test_photon_statistics(model, f, keys, radmc3d, tmp_path):
+    """With debug_write_stats, the engine's photons through each cell
+    (mc_iphotcount) == walk_cells_thermal's, bitwise (as test_thermal);
+    also with the modified random walk (densities times f)."""
+    keys = {"nphot": 2000, "scattering_mode_max": 1, **keys}
+    keys |= {"debug_write_stats": 1, "mrw_count_trigger": 10}
+    if model in OCTREES or model in SPHER:
+        d = mc_grid(tmp_path / model, model, "run_simple_2_scatiso", **keys)
+    else:
+        d = prepare(model, tmp_path / model, **keys)
+    thicken(d, f)
+    out = xcheck(radmc3d, d, "thermal", "photon count mismatches:            0")
+    assert "stops:                     0" in out, out
+    n = re.search(r"through the cells fortran: +(\S+)", out)
+    assert float(n.group(1)) > keys["nphot"], out
+
+
 SOURCE_FILES = {
     "ext": ["external_source.inp"],
     "heat": ["heatsource.inp"],

@@ -125,6 +125,21 @@ RADMC_HD std::uint64_t atomic_fetch_add(std::uint64_t *p, std::uint64_t v) {
 #endif
 }
 
+// *p = v, returning the old *p
+RADMC_HD std::uint64_t atomic_exchange(std::uint64_t *p, std::uint64_t v) {
+#ifdef __CUDA_ARCH__
+    return atomicExch(reinterpret_cast<unsigned long long *>(p), v);
+#else
+    std::uint64_t o;
+#pragma omp atomic capture
+    {
+        o  = *p;
+        *p = v;
+    }
+    return o;
+#endif
+}
+
 RADMC_HD void atomic_add(std::uint64_t *p, std::uint64_t v) {
 #ifdef __CUDA_ARCH__
     static_assert(sizeof(std::uint64_t) == sizeof(unsigned long long));

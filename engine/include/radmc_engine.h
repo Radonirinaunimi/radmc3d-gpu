@@ -15,12 +15,16 @@ enum { RADMC_BACKEND_CPU = 1, RADMC_BACKEND_CUDA = 2 };
 /* Starts the engine with the given backend, for the rest of the process.
    Writes a one-line description of the backend, or the error, to msg (at
    most len bytes, null-terminated). Returns 0 on success. */
-int radmc_engine_init(int abi, int backend, char *msg, int len);
+int  radmc_engine_init(int abi, int backend, char *msg, int len);
+
+/* The Monte Carlo runs print " Photon nr" at each countwrite-th photon
+   launched (0: never). */
+void radmc_engine_set_countwrite(long long countwrite);
 
 /* Copies a regular grid (amr_style = 0) into the engine: coordinate system
    (igrid_coord), cells per dimension, which dimensions are cyclic (0/1) and
    the n[d] + 1 cell interfaces of each dimension. Returns 0 on success. */
-int radmc_engine_set_regular_grid(int coord,
+int  radmc_engine_set_regular_grid(int coord,
     const int                         n[3],
     const int                         cyclic[3],
     const double                     *xi0,
@@ -33,7 +37,7 @@ int radmc_engine_set_regular_grid(int coord,
    (-1: leaf), cell id (-1: no leaf), level, ixyzf[3] and the neighbour node
    at the lower and upper face of each dimension, nbr[6] (-1: none).
    Returns 0 on success. */
-int radmc_engine_set_octree(int nnodes,
+int  radmc_engine_set_octree(int nnodes,
     const int                   active[3],
     const int                  *child0,
     const int                  *cell,
@@ -168,7 +172,9 @@ int radmc_engine_set_itable(int id, const int *a, long long n0, long long n1);
    or the modified random walk's mrw_count_trigger, _enthres, _tauthres,
    _gamma, _taustepback, _tempthres (needs the MRW tables); adds the
    absorbed energies to cumulener[spec + nspec * cell] and the
-   escaped photons to integerspec(nfreq). Needs the grid, the fields
+   escaped photons to integerspec(nfreq); if photcount is not NULL
+   (debug_write_stats), the photons through each cell to photcount[cell]
+   (mc_iphotcount). Needs the grid, the fields
    RHO_DUST and VOLUME, the sources, the spheres, the Monte Carlo
    opacities and the emission tables. Returns 0 on success; nstop gets the
    photons not launched (where Fortran stops). */
@@ -184,6 +190,7 @@ int radmc_engine_run_thermal(long long nphot,
     int                                seed,
     double                            *cumulener,
     double                            *integerspec,
+    double                            *photcount,
     long long                         *nstop,
     char                              *msg,
     int                                len);

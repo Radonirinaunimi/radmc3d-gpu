@@ -90,3 +90,60 @@ def test_local_observer_with_scattering_stops_as_in_fortran(radmc3d, tmp_path):
         err += [[x for x in out.splitlines() if "ERROR" in x]]
     assert err[0] and err[0] == err[1], err
     assert "scattering not yet implemented with local observer" in err[0][0]
+
+
+def test_diagnostics_on_the_engine(radmc3d, tmp_path):
+    """debug_write_stats: mctherm writes statistics.out and
+    photon_statistics.out as Fortran does (the counts as Fortran's, to
+    the noise), mcmono statistics.out; progress every countwrite photons."""
+    from test_mono import mono_inputs
+
+    out, files = {}, {}
+    for backend in ("fortran", "cpu"):
+        d = prepare(
+            "run_simple_1",
+            tmp_path / backend,
+            nphot=20_000,
+            compute_backend=backend,
+            debug_write_stats=1,
+            countwrite=5000,
+        )
+        r = run([radmc3d, "mctherm", "setthreads", "1"], d, check=True)
+        out[backend] = r.stdout
+        t = (d / "photon_statistics.out").read_text().split()
+        files[backend] = (d / "statistics.out").read_text(), t[:2], len(t)
+        files[backend] += (sum(map(float, t[2:])),)
+        mono_inputs(d)
+        (d / "statistics.out").unlink()
+        run([radmc3d, "mcmono", "setthreads", "1"], d, check=True)
+        files[backend] += ((d / "statistics.out").read_text(),)
+    assert "runs in Fortran" not in out["cpu"]
+    f, c = files["fortran"], files["cpu"]
+    assert f[:3] == c[:3] and f[4] == c[4], (f, c)
+    assert abs(c[3] / f[3] - 1) < 0.02, (f[3], c[3])
+    for s in out.values():
+        n = [int(x.split()[-1]) for x in s.splitlines() if "Photon nr" in x]
+        assert n == [5000, 10000, 15000, 20000], n
+
+
+@pytest.mark.parametrize("model", ["run_simple_1", "run_spher2d_1"])
+def test_safety_mode(model, radmc3d, tmp_path):
+    """mc_safetymode (Fortran's self-checks): on Cartesian grids the engine
+    runs; on spherical ones Fortran stops on its checks, so the engine
+    hands over and the run stops alike."""
+    err = []
+    for backend in ("fortran", "cpu"):
+        d = prepare(
+            model,
+            tmp_path / backend,
+            nphot=2000,
+            compute_backend=backend,
+            mc_safetymode=1,
+        )
+        r = run([radmc3d, "mctherm", "setthreads", "1"], d)
+        assert "SAFE MODE" in r.stdout
+        fell_back = "the Monte Carlo runs in Fortran" in r.stdout
+        assert fell_back == (backend == "cpu" and model == "run_spher2d_1")
+        err += [[x for x in r.stdout.splitlines() if "ERROR" in x]]
+    assert err[0] == err[1], err
+    assert bool(err[0]) == (model == "run_spher2d_1"), err

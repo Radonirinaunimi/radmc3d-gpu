@@ -22,16 +22,20 @@ struct Thermal {
     bool           coupled     = false;   // itempdecoup = 0
     double        *cumen       = nullptr; // mc_cumulener(nspec, ncells)
     std::uint64_t *spec        = nullptr; // mc_integerspec(nfreq): escaped
+    // debug_write_stats: per cell the last photon in it (1-based id) and
+    // the photons through it (mc_ilastphot, mc_iphotcount); null: off
+    std::uint64_t *last = nullptr, *visits = nullptr;
     Mrw            mrw{};
 };
 
 struct ThermalPhoton {
-    RayState r;
-    double   energy, taupath, tau;
-    int      inu;
-    Stokes   st;   // scattering_mode 5 (E = energy)
-    int      prev; // the cell at the start of the path (index_prev)
-    int      same; // count_samecell
+    RayState      r;
+    double        energy, taupath, tau;
+    int           inu;
+    Stokes        st;   // scattering_mode 5 (E = energy)
+    int           prev; // the cell at the start of the path (index_prev)
+    int           same; // count_samecell
+    std::uint64_t id;   // 1-based, as mc_iphotcurr
 };
 
 // The photon's next path, in optical depth (the start of
@@ -223,10 +227,12 @@ RADMC_HD bool mrw_event(const Thermal &t, Rng &rng, ThermalPhoton &p) {
 // when the photon is done
 template <class Rng>
 RADMC_HD bool thermal_event(const Thermal &t, Rng &rng, ThermalPhoton &p) {
-    const Mono   &m        = t.m;
-    const double  prev[3]  = {p.r.pos[0], p.r.pos[1], p.r.pos[2]};
-    const double  prevdirz = p.r.dir[2];
-    const int     c = p.r.cell, ns = m.nspec();
+    const Mono  &m        = t.m;
+    const double prev[3]  = {p.r.pos[0], p.r.pos[1], p.r.pos[2]};
+    const double prevdirz = p.r.dir[2];
+    const int    c = p.r.cell, ns = m.nspec();
+    if (t.visits && c >= 0 && atomic_exchange(&t.last[c], p.id) != p.id)
+        atomic_add(&t.visits[c], std::uint64_t(1));
     const RayStep s = next_crossing(m, p.r);
     if (s.nudges > max_corner_nudges) return true; // stuck in a corner
     const bool   destroyed = s.sphere < 0;         // hit a star
@@ -286,8 +292,10 @@ RADMC_HD bool thermal_event(const Thermal &t, Rng &rng, ThermalPhoton &p) {
 
 struct ThermalKernel {
     using Photon = ThermalPhoton;
-    Thermal                            t;
-    template <class Rng> RADMC_HD bool emit(Rng &rng, Photon &p) const {
+    Thermal t;
+    template <class Rng>
+    RADMC_HD bool emit(Rng &rng, Photon &p, std::uint64_t id) const {
+        p.id = id + 1;
         return thermal_emit(t, rng, p);
     }
     template <class Rng> RADMC_HD bool event(Rng &rng, Photon &p) const {

@@ -9,8 +9,10 @@
 // Cartesian and spherical grids, regular or oct-tree.
 #pragma once
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <radmc/emit.hpp>
 #include <radmc/field.hpp>
 #include <radmc/launch.hpp>
@@ -442,16 +444,20 @@ template <class Rng, class Photon> struct Slot {
 // The persistent-slot driver: nslots photons in flight, each slot taking
 // the next photon id when its photon is done, kmax events per launch.
 // make_rng(id) gives photon id's random numbers; the kernel k has
-// k.emit(rng, p) (false where Fortran stops) and k.event(rng, p) (true
-// when the photon is done). Returns the photons not launched.
+// k.emit(rng, p, id) (false where Fortran stops) and k.event(rng, p) (true
+// when the photon is done). Prints "Photon nr" at each countwrite-th
+// photon launched (> 0, as Fortran without OpenMP). Returns the photons not
+// launched.
 template <class Exec, class Rng, class Kernel, class MakeRng>
 long long run_photons(Exec ex,
     const Kernel          &k,
     long long              nphot,
     MakeRng                make_rng,
     std::size_t            nslots,
-    int                    kmax) {
-    using S = Slot<Rng, typename Kernel::Photon>;
+    int                    kmax,
+    long long              countwrite = 0) {
+    long long shown = 0;
+    using S         = Slot<Rng, typename Kernel::Photon>;
     Buffer<S, Exec::space>             slot(nslots);
     Buffer<std::uint64_t, Exec::space> count(2); // next id, stops
     Buffer<std::uint64_t>              c(2);
@@ -471,7 +477,7 @@ long long run_photons(Exec ex,
                         const std::uint64_t id = atomic_fetch_add(&ct[0], 1);
                         if (id >= std::uint64_t(nphot)) return;
                         s.rng  = make_rng(id);
-                        s.busy = k.emit(s.rng, s.p);
+                        s.busy = k.emit(s.rng, s.p, id);
                         if (!s.busy) atomic_add(&ct[1], std::uint64_t(1));
                         continue;
                     }
@@ -483,6 +489,11 @@ long long run_photons(Exec ex,
             nslots,
             RADMC_LAMBDA(std::size_t i) { return double(sl[i].busy); });
         deep_copy(c, count);
+        const long long started = std::min((long long)c.data()[0], nphot);
+        for (; countwrite > 0 && shown + countwrite <= started;
+            shown += countwrite)
+            std::printf(" Photon nr %12lld\n", shown + countwrite);
+        if (countwrite > 0) std::fflush(stdout);
         if (busy == 0 && c.data()[0] >= std::uint64_t(nphot))
             return c.data()[1];
     }
@@ -490,9 +501,10 @@ long long run_photons(Exec ex,
 
 struct MonoKernel {
     using Photon = MonoPhoton;
-    Mono                               m;
-    Tally                              t;
-    template <class Rng> RADMC_HD bool emit(Rng &rng, Photon &p) const {
+    Mono  m;
+    Tally t;
+    template <class Rng>
+    RADMC_HD bool emit(Rng &rng, Photon &p, std::uint64_t) const {
         return mono_emit(m, rng, p);
     }
     template <class Rng> RADMC_HD bool event(Rng &rng, Photon &p) const {
@@ -512,13 +524,15 @@ long long mono_run(Exec ex,
     MakeRng             make_rng,
     const Tally        &t,
     std::size_t         nslots,
-    int                 kmax) {
+    int                 kmax,
+    long long           countwrite = 0) {
     return run_photons<Exec, Rng>(ex,
         MonoKernel{m, t},
         nphot,
         make_rng,
         nslots,
-        kmax);
+        kmax,
+        countwrite);
 }
 
 } // namespace radmc

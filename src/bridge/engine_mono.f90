@@ -33,7 +33,7 @@ module engine_mono
      end function radmc_engine_run_mono
      integer(c_int) function radmc_engine_run_thermal(nphot,lum,starlum, &
           weighted,mirror,interpolate,coupled,scatmode,mrw,seed,cumulener, &
-          integerspec,nstop,msg,len) bind(c)
+          integerspec,photcount,nstop,msg,len) bind(c)
        import :: c_int, c_long_long, c_double, c_char, c_ptr
        integer(c_int), value :: weighted, mirror, interpolate, coupled, seed
        integer(c_int), value :: scatmode
@@ -41,10 +41,14 @@ module engine_mono
        integer(c_long_long), value :: nphot
        real(c_double), value :: starlum
        real(c_double) :: lum(*), cumulener(*), integerspec(*)
-       type(c_ptr), value :: mrw
+       type(c_ptr), value :: mrw, photcount
        integer(c_long_long) :: nstop
        character(kind=c_char) :: msg(*)
      end function radmc_engine_run_thermal
+     subroutine radmc_engine_set_countwrite(countwrite) bind(c)
+       import :: c_long_long
+       integer(c_long_long), value :: countwrite
+     end subroutine radmc_engine_set_countwrite
   end interface
 contains
 
@@ -110,8 +114,8 @@ function engine_mcrun(params,resetseed,scatsrc) result(done)
   if(nillum.gt.0) why = 'no illumination of plane-parallel slabs yet'
   if(incl_quantum.ne.0) why = 'quantum-heated grains (Fortran stops on them)'
   if(dust_nr_species.gt.16) why = 'at most 16 dust species'
-  if((params%debug_write_stats.ne.0).or.(params%debug_write_path.ne.0)) &
-       why = 'no debug output yet'
+  if((debug_check_all.ne.0).and.(igrid_coord.ge.100)) &
+       why = 'self-checks in spherical grids (Fortran stops on them)'
   if(why.ne.'') then
      write(stdo,*) 'compute_backend: ',trim(why), &
           '; the Monte Carlo runs in Fortran'
@@ -131,6 +135,7 @@ function engine_mcrun(params,resetseed,scatsrc) result(done)
      write(stdo,*) 'THE RESULTS ARE NOT MEANT FOR PRODUCTION RUNS, ONLY FOR ANALYSIS.'
   endif
   call montecarlo_init(params,ierr,merge(101,102,scatsrc),resetseed)
+  call stats_header(params)
   ieventcounttot = 0
   nphot = merge(params%nphot_scat,params%nphot_mono,scatsrc)
   fixed = merge(0,tally_mode,scatsrc)      ! fixed tallies: meanint only
@@ -225,6 +230,7 @@ function engine_mctherm(params,resetseed) result(done)
   integer(c_long_long) :: nstop
   integer :: ierr
   real(c_double), target :: mrw(6)
+  real(c_double), allocatable, target :: pc(:)
   !
   done = .false.
   if(compute_backend.eq.0) return
@@ -238,8 +244,8 @@ function engine_mctherm(params,resetseed) result(done)
   if(params%mod_random_walk.and.(scattering_mode.ge.5)) &
        why = 'no modified random walk with polarized scattering'
   if(dust_nr_species.gt.16) why = 'at most 16 dust species'
-  if((params%debug_write_stats.ne.0).or.(params%debug_write_path.ne.0)) &
-       why = 'no debug output yet'
+  if((debug_check_all.ne.0).and.(igrid_coord.ge.100)) &
+       why = 'self-checks in spherical grids (Fortran stops on them)'
   if(why.ne.'') then
      write(stdo,*) 'compute_backend: ',trim(why), &
           '; the Monte Carlo runs in Fortran'
@@ -274,6 +280,9 @@ function engine_mctherm(params,resetseed) result(done)
   endif
   write(stdo,*) 'Starting the thermal Monte Carlo simulation....'
   call flush(stdo)
+  call stats_header(params)
+  allocate(pc(nrcellsmax))
+  pc(:) = 0.d0
   call engine_export_grid()
   call engine_export_field(field_rho_dust)     ! after mc_check_inputdata
   call engine_export_field(field_volume)
@@ -289,8 +298,10 @@ function engine_mctherm(params,resetseed) result(done)
        merge(1,0,mc_weighted_photons),igrid_mirror,params%iranfreqmode, &
        merge(1,0,params%itempdecoup.eq.0),scattering_mode, &
        merge(c_loc(mrw),c_null_ptr,params%mod_random_walk),abs(iseed), &
-       mc_cumulener, &
-       mc_integerspec,nstop,msg,len(msg))
+       mc_cumulener,mc_integerspec, &
+       merge(c_loc(pc),c_null_ptr,params%debug_write_stats.ne.0),nstop,msg, &
+       len(msg))
+  if(params%debug_write_stats.ne.0) mc_iphotcount(:) = mc_iphotcount(:) + pc(:)
   if(ierr.ne.0) then
      write(stdo,*) 'ERROR: compute_backend: ',msg(1:index(msg,c_null_char)-1)
      stop
@@ -301,6 +312,23 @@ function engine_mctherm(params,resetseed) result(done)
   endif
   call engine_final_dusttemp(params)
 end function engine_mctherm
+
+!-----------------------------------------------------------------------
+!  As the Monte Carlo runs: progress every countwrite photons, and with
+!  debug_write_stats the header of statistics.out
+!-----------------------------------------------------------------------
+subroutine stats_header(params)
+  use rtglobal_module
+  implicit none
+  type(mc_params) :: params
+  call radmc_engine_set_countwrite(int(params%countwrite,c_long_long))
+  if(params%debug_write_stats.ne.0) then
+     open(unit=4,file='statistics.out',status='unknown')
+     write(4,*) freq_nr
+     write(4,*)
+     close(4)
+  endif
+end subroutine stats_header
 
 !-----------------------------------------------------------------------
 !  The dust temperatures from mc_cumulener, as at the end of

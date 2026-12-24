@@ -48,7 +48,7 @@ program xcheck_thermal
   interface
      integer(c_long_long) function xcheck_thermal_run(nphot,lum,starlum, &
           weighted,mirror,interpolate,coupled,scatmode,mrw,cumulener, &
-          integerspec,rnd,reseed) bind(c)
+          integerspec,photcount,rnd,reseed) bind(c)
        import :: c_int, c_long_long, c_double, c_funptr, c_ptr
        integer(c_int), value :: weighted, mirror, interpolate, coupled
        integer(c_int), value :: scatmode
@@ -56,13 +56,14 @@ program xcheck_thermal
        real(c_double), value :: starlum
        real(c_double) :: lum(*), cumulener(*), integerspec(*)
        type(c_funptr), value :: rnd, reseed
-       type(c_ptr), value :: mrw
+       type(c_ptr), value :: mrw, photcount
      end function xcheck_thermal_run
   end interface
   integer :: ierr, iwgt, nbad(3), imrw, isphere
   real(c_double), target :: mrw(6)
   integer(c_long_long) :: nstop
-  double precision, allocatable :: fe(:,:), fs(:), ft(:,:)
+  double precision, allocatable :: fe(:,:), fs(:), ft(:,:), fp(:)
+  double precision, allocatable, target :: ep(:)
   logical :: fex
   !
   stdo = 6
@@ -117,6 +118,8 @@ program xcheck_thermal
      call parse_input_integer('modified_random_walk@         ',imrw)
      call parse_input_integer('mrw_count_trigger@            ', &
           rt_mcparams%mrw_count_trigger)
+     call parse_input_integer('debug_write_stats@            ', &
+          rt_mcparams%debug_write_stats)
   endif
   rt_mcparams%mod_random_walk = imrw.ne.0
   mc_weighted_photons = iwgt.ne.0
@@ -144,6 +147,10 @@ program xcheck_thermal
   fe = mc_cumulener(:,1:nrcells)
   fs = mc_integerspec
   ft = dusttemp(:,1:nrcells)
+  allocate(fp(nrcells),ep(nrcells))
+  fp = 0.d0
+  ep = 0.d0
+  if(rt_mcparams%debug_write_stats.ne.0) fp = mc_iphotcount(1:nrcells)
   !
   ! The engine, as engine_mctherm runs it
   !
@@ -168,7 +175,9 @@ program xcheck_thermal
        iwgt,igrid_mirror,rt_mcparams%iranfreqmode, &
        merge(1,0,rt_mcparams%itempdecoup.eq.0),scattering_mode, &
        merge(c_loc(mrw),c_null_ptr,rt_mcparams%mod_random_walk),mc_cumulener, &
-       mc_integerspec,c_funloc(xcheck_ran2),c_funloc(xcheck_ran2_reseed))
+       mc_integerspec, &
+       merge(c_loc(ep),c_null_ptr,rt_mcparams%debug_write_stats.ne.0), &
+       c_funloc(xcheck_ran2),c_funloc(xcheck_ran2_reseed))
   call engine_final_dusttemp(rt_mcparams)
   nbad(1) = count(mc_cumulener(:,1:nrcells).ne.fe)
   nbad(2) = count(mc_integerspec.ne.fs)
@@ -181,6 +190,10 @@ program xcheck_thermal
        ' of ',rt_mcparams%nphot_therm,' stops: ',nstop
   write(stdo,*) 'mean T fortran: ',sum(ft)/size(ft),' engine: ', &
        sum(dusttemp(:,1:nrcells))/size(ft)
+  write(stdo,*) 'photons through the cells fortran: ',sum(fp),' engine: ', &
+       sum(ep)
+  write(stdo,*) 'photon count mismatches: ',count(ep.ne.fp)
+  if(count(ep.ne.fp).gt.0) stop 1
   write(stdo,*) 'energy, spectrum, temperature mismatches: ',nbad
   if(nbad(1).gt.0) then
      write(stdo,*) 'first cells, fortran / engine:'

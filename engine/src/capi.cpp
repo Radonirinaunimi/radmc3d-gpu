@@ -17,6 +17,7 @@
 namespace {
 
 int         backend_in_use = RADMC_BACKEND_CPU; // set by radmc_engine_init
+long long   countwrite     = 0;                 // radmc_engine_set_countwrite
 
 std::string describe(int backend) {
     if (backend == RADMC_BACKEND_CPU) {
@@ -191,7 +192,9 @@ radmc_engine_set_itable(int id, const int *a, long long n0, long long n1) {
     return set_table(radmc::model().itable, RADMC_NITABLES, id, a, n0, n1);
 }
 
-extern "C" int radmc_engine_init(int abi, int backend, char *msg, int len) {
+extern "C" void radmc_engine_set_countwrite(long long n) { countwrite = n; }
+
+extern "C" int  radmc_engine_init(int abi, int backend, char *msg, int len) {
     int         status = 1;
     std::string text;
     try {
@@ -393,7 +396,8 @@ extern "C" int radmc_engine_run_mono(int inu,
                     rng,
                     radmc::Tally{dj.data(), dq.data(), t.unit, n},
                     1 << 18,
-                    256);
+                    256,
+                    countwrite);
             radmc::deep_copy(j, dj);
             if (fixed) radmc::deep_copy(q, dq);
             RADMC_CUDA_CHECK(cudaMemcpy(nfail,
@@ -402,8 +406,15 @@ extern "C" int radmc_engine_run_mono(int inu,
                 cudaMemcpyDeviceToHost));
 #endif
         } else
-            *nstop = radmc::mono_run<radmc::Host,
-                radmc::PhotonRng>(radmc::Host{}, m, nphot, rng, t, 4096, 64);
+            *nstop =
+                radmc::mono_run<radmc::Host, radmc::PhotonRng>(radmc::Host{},
+                    m,
+                    nphot,
+                    rng,
+                    t,
+                    4096,
+                    64,
+                    countwrite);
         *nevents = (long long)nfail[1];
         if (nfail[0])
             throw std::runtime_error("a photon where Fortran stops (scattering "
@@ -438,6 +449,7 @@ extern "C" int radmc_engine_run_thermal(long long nphot,
     int                                           seed,
     double                                       *cumulener,
     double                                       *integerspec,
+    double                                       *photcount,
     long long                                    *nstop,
     char                                         *msg,
     int                                           len) {
@@ -466,6 +478,9 @@ extern "C" int radmc_engine_run_thermal(long long nphot,
         t.spec        = spec.data();
         t.m.fail      = spec.data() + nf;
         t.m.scatmode  = scatmode;
+        radmc::Buffer<std::uint64_t> vis(photcount ? 2 * n : 0); // last, visits
+        std::memset(vis.data(), 0, vis.size() * sizeof(std::uint64_t));
+        if (photcount) t.last = vis.data(), t.visits = vis.data() + n;
         radmc::Buffer<double> ms(mrw ? 3 * n : 0);
         if (mrw) {
             std::memset(ms.data(), 0, ms.size() * sizeof(double));
@@ -496,15 +511,21 @@ extern "C" int radmc_engine_run_thermal(long long nphot,
             d.cumen  = de.data();
             d.spec   = ds.data();
             d.m.fail = ds.data() + nf;
+            radmc::Buffer<std::uint64_t, radmc::Space::Device> dv(vis.size());
+            RADMC_CUDA_CHECK(
+                cudaMemset(dv.data(), 0, vis.size() * sizeof(std::uint64_t)));
+            if (photcount) d.last = dv.data(), d.visits = dv.data() + n;
             *nstop =
                 radmc::run_photons<radmc::Cuda, radmc::PhotonRng>(radmc::Cuda{},
                     radmc::ThermalKernel{d},
                     nphot,
                     rng,
                     1 << 18,
-                    256);
+                    256,
+                    countwrite);
             radmc::deep_copy(e, de);
             radmc::deep_copy(spec, ds);
+            radmc::deep_copy(vis, dv);
 #endif
         } else
             *nstop =
@@ -513,13 +534,16 @@ extern "C" int radmc_engine_run_thermal(long long nphot,
                     nphot,
                     rng,
                     4096,
-                    64);
+                    64,
+                    countwrite);
         if (spec.data()[nf])
             throw std::runtime_error("Too high temperature discovered, or a "
                                      "photon where Fortran stops (scattering "
                                      "species, direction or polarization)");
         for (std::size_t i = 0; i < n * ns; ++i) cumulener[i] += e.data()[i];
         for (std::size_t i = 0; i < nf; ++i) integerspec[i] += spec.data()[i];
+        for (std::size_t c = 0; photcount && c < n; ++c)
+            photcount[c] += double(vis.data()[n + c]);
         return 0;
     } catch (const std::exception &e) {
         std::snprintf(msg, len, "%s", e.what());

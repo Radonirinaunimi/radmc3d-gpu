@@ -158,38 +158,33 @@ void average_children(Exec e,
         });
 }
 
-// The pixels of camera_make_rect_image_sub with camera_compute_one_pixel's
-// sub-pixeling, a level at a time: every ray of a level, then (on the host)
-// which sub-pixels get four children, as Fortran decides; at the end the
-// means, deepest level first. i0 in e's memory; image (nx, ny, nfreq) on
-// the host as camera_rect_image_iquv(:, :, :, 1), only inu0..inu1 written.
+// The image points h (camera_make_rect_image_sub's pixel centres, or
+// camera_make_circ_image_sub's rings) with camera_compute_one_pixel's
+// sub-pixeling (nrrefine < 1: none), a level at a time: every ray of a
+// level, then (on the host) which sub-pixels get four children, as Fortran
+// decides; at the end the means, deepest level first. i0 in e's memory;
+// image (npoints, nfreq) on the host, only inu0..inu1 written.
 template <class Exec>
-RectStats render_rect(Exec e,
-    const Formal          &f,
-    const Camera          &c,
-    RectImage              im,
-    int                    nfreq,
-    int                    inu0,
-    int                    inu1,
-    const double          *i0,
-    double                *image,
-    WarpRule               warp = {}) {
+RectStats render_points(Exec e,
+    const Formal            &f,
+    const Camera            &c,
+    Buffer<SubPixel>         h,
+    int                      nrrefine,
+    double                   criterion,
+    int                      nfreq,
+    int                      inu0,
+    int                      inu1,
+    const double            *i0,
+    double                  *image,
+    WarpRule                 warp = {}) {
     constexpr Space S = Exec::space;
     struct Level {
         Buffer<double, S> out;
         Buffer<int, S>    first;
     };
     std::vector<Level> lv;
-    const std::size_t  npix = std::size_t(im.nx) * im.ny;
-    Buffer<SubPixel>   h(npix);
-    for (std::size_t p = 0; p < npix; ++p) {
-        const int ix = int(p % im.nx), iy = int(p / im.nx);
-        h.data()[p] = {im.zoomx + (ix - (0.5 * (im.nx - 1))) * im.pdx,
-            im.zoomy + (iy - (0.5 * (im.ny - 1))) * im.pdy,
-            im.pdx,
-            im.pdy};
-    }
-    RectStats st;
+    const std::size_t  npix = h.size();
+    RectStats          st;
     for (int d = 0; h.size(); ++d) {
         const std::size_t   n = h.size();
         Buffer<SubPixel, S> sp(n);
@@ -215,12 +210,11 @@ RectStats render_rect(Exec e,
         std::size_t nref = 0;
         for (std::size_t k = 0; k < n; ++k) {
             const SubPixel &q = h.data()[k];
-            const bool      r =
-                std::fmax(q.pdx, q.pdy) > hdx.data()[k] * im.criterion;
-            hfirst.data()[k] = r && im.nrrefine - d > 0 ? int(4 * nref++) : -1;
+            const bool r = std::fmax(q.pdx, q.pdy) > hdx.data()[k] * criterion;
+            hfirst.data()[k] = r && nrrefine - d > 0 ? int(4 * nref++) : -1;
             st.npixtot++, st.nstuck += hsk.data()[k];
             if (!r) st.npixfine++;
-            else if (im.nrrefine - d <= 0) st.warn = true;
+            else if (nrrefine - d <= 0) st.warn = true;
         }
         Buffer<SubPixel> next(4 * nref);
         for (std::size_t k = 0; k < n; ++k) {
@@ -264,6 +258,41 @@ RectStats render_rect(Exec e,
     deep_copy(hi, img);
     std::memcpy(image + npix * inu0, hi.data(), npix * nf * sizeof(double));
     return st;
+}
+
+// camera_make_rect_image_sub's pixels: image (nx, ny, nfreq) as
+// camera_rect_image_iquv(:, :, :, 1)
+template <class Exec>
+RectStats render_rect(Exec e,
+    const Formal          &f,
+    const Camera          &c,
+    RectImage              im,
+    int                    nfreq,
+    int                    inu0,
+    int                    inu1,
+    const double          *i0,
+    double                *image,
+    WarpRule               warp = {}) {
+    Buffer<SubPixel> h(std::size_t(im.nx) * im.ny);
+    for (std::size_t p = 0; p < h.size(); ++p) {
+        const int ix = int(p % im.nx), iy = int(p / im.nx);
+        h.data()[p] = {im.zoomx + (ix - (0.5 * (im.nx - 1))) * im.pdx,
+            im.zoomy + (iy - (0.5 * (im.ny - 1))) * im.pdy,
+            im.pdx,
+            im.pdy};
+    }
+    return render_points(e,
+        f,
+        c,
+        std::move(h),
+        im.nrrefine,
+        im.criterion,
+        nfreq,
+        inu0,
+        inu1,
+        i0,
+        image,
+        warp);
 }
 
 } // namespace radmc

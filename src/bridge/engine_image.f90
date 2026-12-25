@@ -1,10 +1,31 @@
 !=======================================================================
-!  The rectangular image on the engine: the pixel loop of
-!  camera_make_rect_image_sub, with camera_compute_one_pixel's
-!  sub-pixeling. An external function, not in a module: it uses
-!  camera_module, which calls it.
+!  Images on the engine: the pixel loops of camera_make_rect_image_sub
+!  (with camera_compute_one_pixel's sub-pixeling) and of
+!  camera_make_circ_image_sub. External functions, not in a module: they
+!  use camera_module, which calls them.
 !=======================================================================
 function engine_rect_image(inu0,inu1,pdx,pdy) result(done)
+  implicit none
+  integer :: inu0,inu1
+  double precision :: pdx,pdy
+  logical :: done
+  logical, external :: engine_image
+  done = engine_image(.false.,inu0,inu1,pdx,pdy)
+end function engine_rect_image
+
+function engine_circ_image(inu0,inu1) result(done)
+  implicit none
+  integer :: inu0,inu1
+  logical :: done
+  logical, external :: engine_image
+  done = engine_image(.true.,inu0,inu1,0.d0,0.d0)
+end function engine_circ_image
+
+!-----------------------------------------------------------------------
+!  circ: the circular image (camera_circ_image_iquv) without its central
+!  star, else the rectangular one; .false. if Fortran must trace it
+!-----------------------------------------------------------------------
+function engine_image(circ,inu0,inu1,pdx,pdy) result(done)
   use iso_c_binding
   use constants_module
   use rtglobal_module
@@ -13,11 +34,12 @@ function engine_rect_image(inu0,inu1,pdx,pdy) result(done)
   use stars_module
   use sources_module
   use montecarlo_module
-  use camera_module, interface_only => engine_rect_image
+  use camera_module
   use engine_bridge
   use export_rays, only: engine_export_rays
   use export_fields
   implicit none
+  logical :: circ
   integer :: inu0,inu1
   double precision :: pdx,pdy
   logical :: done
@@ -33,12 +55,23 @@ function engine_rect_image(inu0,inu1,pdx,pdy) result(done)
        integer(c_long_long) :: stats(4)
        character(kind=c_char) :: msg(*)
      end function radmc_engine_render_rect
+     integer(c_int) function radmc_engine_render_points(cam,n,pxy,zoom,   &
+          nfreq,inu0,inu1,freq,i0,kappa_a,kappa_s,scat,nsrc,image,stats, &
+          msg,len) bind(c)
+       import :: c_int, c_long_long, c_double, c_char
+       real(c_double) :: cam(10),pxy(*),zoom(9),freq(*),i0(*),kappa_a(*)
+       real(c_double) :: kappa_s(*),scat(*),image(*)
+       integer(c_int), value :: n,nfreq,inu0,inu1,nsrc,len
+       integer(c_long_long) :: stats(4)
+       character(kind=c_char) :: msg(*)
+     end function radmc_engine_render_points
   end interface
   character(len=256,kind=c_char) :: msg
   character(len=80) :: why
   double precision :: cam(10),zoom(9),i0(camera_nrfreq),none(1)
   integer(c_long_long) :: stats(4)
-  integer :: inu,nsrc,ierr
+  double precision, allocatable :: pxy(:,:),img(:,:,:)
+  integer :: inu,nsrc,ierr,ir,iphi
   !
   done = .false.
   if(compute_backend.eq.0) return
@@ -98,10 +131,24 @@ function engine_rect_image(inu0,inu1,pdx,pdy) result(done)
   endif
   nsrc = 0
   if(scattering_mode.ge.1) nsrc = mc_nrfreq
+  if(circ) then
+     allocate(pxy(2,camera_image_nr*camera_image_nphi))
+     allocate(img(camera_image_nr,camera_image_nphi,camera_nrfreq))
+     do iphi=1,camera_image_nphi
+        do ir=1,camera_image_nr
+           pxy(1,ir+camera_image_nr*(iphi-1)) = cim_rc(ir)*cos(cim_pc(iphi))
+           pxy(2,ir+camera_image_nr*(iphi-1)) = cim_rc(ir)*sin(cim_pc(iphi))
+        enddo
+     enddo
+  endif
   if(nsrc.gt.0) then
      ierr = render(mcscat_scatsrc_iquv(:,:,1,mcscat_current_dir))
   else
      ierr = render(none)
+  endif
+  if(circ.and.(ierr.eq.0)) then
+     camera_circ_image_iquv(1:camera_image_nr,:,inu0:inu1,1) = img(:,:,inu0:inu1)
+     stats(1:2) = 0     ! no sub-pixels, no diagnostics
   endif
   if(ierr.ne.0) then
      write(stdo,*) 'ERROR: compute_backend: ',msg(1:index(msg,c_null_char)-1)
@@ -118,9 +165,16 @@ function engine_rect_image(inu0,inu1,pdx,pdy) result(done)
 contains
   integer function render(scat)
     double precision :: scat(*)
+    if(circ) then
+       render = radmc_engine_render_points(cam,size(pxy,2),pxy,zoom,      &
+            camera_nrfreq,inu0-1,inu1-1,camera_frequencies,i0,           &
+            sources_dustkappa_a,sources_dustkappa_s,scat,nsrc,img,stats,  &
+            msg,len(msg))
+       return
+    endif
     render = radmc_engine_render_rect(cam,(/camera_image_nx,camera_image_ny, &
          camera_nrrefine/),zoom,camera_nrfreq,inu0-1,inu1-1,               &
          camera_frequencies,i0,sources_dustkappa_a,sources_dustkappa_s,    &
          scat,nsrc,camera_rect_image_iquv,stats,msg,len(msg))
   end function render
-end function engine_rect_image
+end function engine_image

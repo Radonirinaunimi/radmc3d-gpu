@@ -307,6 +307,10 @@ module camera_module
        double precision :: pdx,pdy
        logical :: done
      end function engine_rect_image
+     function engine_circ_image(inu0,inu1) result(done)
+       integer :: inu0,inu1
+       logical :: done
+     end function engine_circ_image
   end interface
   !
 contains
@@ -7195,6 +7199,9 @@ subroutine camera_make_circ_image()
     ! *** NEAR FUTURE: PUT OPENMP DIRECTIVES HERE (START) ***
     !
     flag_quv_too_big = .false.
+    if(engine_circ_image(inu00,inu11)) then
+       call camera_set_ray(0.d0,0.d0,x,y,z,dirx,diry,dirz,distance)
+    else
     do ir=1,camera_image_nr
        r = cim_rc(ir)
        do iphi=1,camera_image_nphi
@@ -7258,6 +7265,7 @@ subroutine camera_make_circ_image()
           !
        enddo
     enddo
+    endif
     !
     ! *** NEAR FUTURE: PUT OPENMP DIRECTIVES HERE (FINISH) ***
     !

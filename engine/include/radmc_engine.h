@@ -279,6 +279,28 @@ int radmc_engine_render_rect(const double *cam,
     char                                  *msg,
     int                                    len);
 
+/* Rays from image points pxy (n pairs px, py), as
+   camera_make_circ_image_sub traces them: no sub-pixeling; otherwise as
+   radmc_engine_render_rect (zoom: only the four spherical limits, zoom[5..8],
+   are used). image (n, nfreq). */
+int radmc_engine_render_points(const double *cam,
+    int                                      n,
+    const double                            *pxy,
+    const double                            *zoom,
+    int                                      nfreq,
+    int                                      inu0,
+    int                                      inu1,
+    const double                            *freq,
+    const double                            *i0,
+    const double                            *kappa_a,
+    const double                            *kappa_s,
+    const double                            *scat,
+    int                                      nsrc,
+    double                                  *image,
+    long long                               *stats,
+    char                                    *msg,
+    int                                      len);
+
 #ifdef __cplusplus
 }
 #endif

@@ -623,22 +623,25 @@ extern "C" int radmc_engine_run_thermal(long long nphot,
     }
 }
 
-extern "C" int radmc_engine_render_rect(const double *cam,
-    const int                                        *pix,
-    const double                                     *zoom,
-    int                                               nfreq,
-    int                                               inu0,
-    int                                               inu1,
-    const double                                     *freq,
-    const double                                     *i0,
-    const double                                     *kappa_a,
-    const double                                     *kappa_s,
-    const double                                     *scat,
-    int                                               nsrc,
-    double                                           *image,
-    long long                                        *stats,
-    char                                             *msg,
-    int                                               len) {
+namespace {
+
+// What both image calls share: the formal solution and camera from the
+// arguments, on the backend in use; run(exec, formal, camera, i0, warp)
+// traces
+template <class Run>
+int render_image(const double *cam,
+    const double              *zoom,
+    int                        nfreq,
+    const double              *freq,
+    const double              *i0,
+    const double              *kappa_a,
+    const double              *kappa_s,
+    const double              *scat,
+    int                        nsrc,
+    long long                 *stats,
+    char                      *msg,
+    int                        len,
+    Run                        run) {
     try {
         radmc::Model     &md  = radmc::model();
         const auto        rho = md.field[RADMC_FIELD_RHO_DUST].host();
@@ -669,15 +672,7 @@ extern "C" int radmc_engine_render_rect(const double *cam,
             0
         };
         c.shift = radmc::camera_shift(md.grid, c, cam[9]);
-        const radmc::RectImage im{pix[0],
-            pix[1],
-            zoom[0],
-            zoom[1],
-            zoom[2],
-            zoom[3],
-            pix[2],
-            zoom[4]};
-        radmc::RectStats       st;
+        radmc::RectStats st;
         if (backend_in_use == RADMC_BACKEND_CUDA) {
 #ifdef RADMC_CUDA
             // a thread per ray, or a warp per ray (each lane every 32nd
@@ -693,27 +688,13 @@ extern "C" int radmc_engine_render_rect(const double *cam,
                 cudaDevAttrMaxThreadsPerMultiProcessor,
                 dev));
             DeviceCopies dc;
-            st = radmc::render_rect(radmc::Cuda{},
+            st = run(radmc::Cuda{},
                 on_device(f, md, dc, nf),
                 c,
-                im,
-                nfreq,
-                inu0,
-                inu1,
                 dc.copy(i0, nf),
-                image,
-                {std::size_t(sms) * tpsm, 16, 128});
+                radmc::WarpRule{std::size_t(sms) * tpsm, 16, 128});
 #endif
-        } else
-            st = radmc::render_rect(radmc::Host{},
-                f,
-                c,
-                im,
-                nfreq,
-                inu0,
-                inu1,
-                i0,
-                image);
+        } else st = run(radmc::Host{}, f, c, i0, radmc::WarpRule{});
         stats[0] = st.npixtot, stats[1] = st.npixfine, stats[2] = st.nstuck;
         stats[3] = st.warn;
         return 0;
@@ -721,4 +702,106 @@ extern "C" int radmc_engine_render_rect(const double *cam,
         std::snprintf(msg, len, "%s", e.what());
         return 1;
     }
+}
+
+} // namespace
+
+extern "C" int radmc_engine_render_rect(const double *cam,
+    const int                                        *pix,
+    const double                                     *zoom,
+    int                                               nfreq,
+    int                                               inu0,
+    int                                               inu1,
+    const double                                     *freq,
+    const double                                     *i0,
+    const double                                     *kappa_a,
+    const double                                     *kappa_s,
+    const double                                     *scat,
+    int                                               nsrc,
+    double                                           *image,
+    long long                                        *stats,
+    char                                             *msg,
+    int                                               len) {
+    const radmc::RectImage
+        im{pix[0], pix[1], zoom[0], zoom[1], zoom[2], zoom[3], pix[2], zoom[4]};
+    return render_image(cam,
+        zoom,
+        nfreq,
+        freq,
+        i0,
+        kappa_a,
+        kappa_s,
+        scat,
+        nsrc,
+        stats,
+        msg,
+        len,
+        [&](auto                 e,
+            const radmc::Formal &f,
+            const radmc::Camera &c,
+            const double        *in,
+            radmc::WarpRule      w) {
+            return radmc::render_rect(e,
+                f,
+                c,
+                im,
+                nfreq,
+                inu0,
+                inu1,
+                in,
+                image,
+                w);
+        });
+}
+
+extern "C" int radmc_engine_render_points(const double *cam,
+    int                                                 n,
+    const double                                       *pxy,
+    const double                                       *zoom,
+    int                                                 nfreq,
+    int                                                 inu0,
+    int                                                 inu1,
+    const double                                       *freq,
+    const double                                       *i0,
+    const double                                       *kappa_a,
+    const double                                       *kappa_s,
+    const double                                       *scat,
+    int                                                 nsrc,
+    double                                             *image,
+    long long                                          *stats,
+    char                                               *msg,
+    int                                                 len) {
+    return render_image(cam,
+        zoom,
+        nfreq,
+        freq,
+        i0,
+        kappa_a,
+        kappa_s,
+        scat,
+        nsrc,
+        stats,
+        msg,
+        len,
+        [&](auto                 e,
+            const radmc::Formal &f,
+            const radmc::Camera &c,
+            const double        *in,
+            radmc::WarpRule      w) {
+            radmc::Buffer<radmc::SubPixel> h(n);
+            for (int p = 0; p < n; ++p)
+                h.data()[p] = {pxy[2 * p], pxy[2 * p + 1], 0, 0};
+            return radmc::render_points(e,
+                f,
+                c,
+                std::move(h),
+                0,
+                0,
+                nfreq,
+                inu0,
+                inu1,
+                in,
+                image,
+                w);
+        });
 }

@@ -71,6 +71,14 @@ CASES = [
     ("spher3dm", "image lambda 10 incl 30 phi 200 npix 24 sizeau 30", {}),
     ("sphere", "image lambda 10 incl 70 phi 10 npix 24 sizeau 30", {}),
     ("cap", "image lambda 10 incl 20 phi 100 npix 24 sizeau 30" + ONE, {}),
+    # circular images and spectra (spherical grids only); an aperture
+    ("run_spher2d_1", "image circ lambda 100 incl 60", {}),
+    ("run_spher2d_1", "image circ lambdarange 5 2000 nlam 40 incl 70", {}),
+    ("run_spher2d_1", "image circ lambda 10 incl 30", {"external": True}),
+    ("run_spher1d_1", "image circ lambda 100 nostar", {}),
+    ("spher3dx", "image circ lambda 10 incl 110 phi 70", {}),
+    ("run_spher2d_1", "sed circ incl 45", {}),
+    ("run_simple_1", "sed incl 45 phi 10 useapert dpc 1", {"aperture": True}),
     # traced in Fortran
     ("run_simple_1", IMAGE + " stokes", {"fortran": "Stokes vectors"}),
     (
@@ -79,6 +87,11 @@ CASES = [
         {"fortran": "tracetau or tracecolumn"},
     ),
 ]
+
+
+def aperture(d):
+    """An aperture_info.inp: radius 3 to 8 arcsec over the wavelengths."""
+    (d / "aperture_info.inp").write_text("1\n2\n0.01 3.0\n1e5 8.0\n")
 
 
 def external(d):
@@ -95,7 +108,7 @@ def test_image(model, command, keys, radmc3d, tmp_path):
     a fortran run): image.out (spectrum.out) the same bytes as Fortran's,
     at sub-pixeled and plain pixels, point stars, posang, zoom, pointing,
     several wavelengths, two species, oct-trees, spherical grids, an
-    external source; and
+    external source, circular images and spectra, an aperture; and
     where the engine hands over, with a note."""
     engine = "cpu" if conftest.BACKEND == "fortran" else conftest.BACKEND
     out, text = {}, {}
@@ -112,11 +125,14 @@ def test_image(model, command, keys, radmc3d, tmp_path):
         else:
             prepare(model, d, compute_backend=be, **keys.get("inp", {}))
         mono_inputs(d)
-        if keys.get("external"):
-            external(d)
+        for k in ("external", "aperture"):
+            if keys.get(k):
+                globals()[k](d)
         r = run([radmc3d, *command.split(), "setthreads", "4"], d)
         assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-3000:]
         f = "spectrum.out" if command.startswith("sed") else "image.out"
+        if command.startswith("image circ"):
+            f = "circimage.out"
         out[be], text[be] = (d / f).read_bytes(), r.stdout
 
     # sub-pixeling diagnostics and resolution warnings, as Fortran's

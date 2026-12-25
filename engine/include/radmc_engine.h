@@ -67,6 +67,12 @@ enum {
        frequencies (stellar sources, userdef_srcalp) */
     RADMC_FIELD_CELL_SRC       = 8,
     RADMC_FIELD_CELL_ALP       = 9,
+    /* lines */
+    RADMC_FIELD_N_MOLEC        = 10, /* gas_chemspec_numberdens(ispec, icell) */
+    RADMC_FIELD_GAS_VELOCITY   = 11, /* gasvelocity(3, icell) */
+    RADMC_FIELD_MICROTURB      = 12, /* lines_microturb(icell) */
+    RADMC_FIELD_LEVELPOP       = 13, /* lines_levelpop(ilevsub, ispec, icell):
+                                        ncomp = nrlevels_subset_max * nspec */
     RADMC_NFIELDS
 };
 
@@ -177,15 +183,35 @@ enum {
     /* find_starlight_interpol at the camera's frequencies (stars as
        spheres) */
     RADMC_TABLE_CAM_STARLIGHT, /* (camera_nrfreq, nstars) */
+    /* line data (lines_module), per species ispec */
+    RADMC_TABLE_LINE_UMASS,     /* lines_umass(nspec) */
+    RADMC_TABLE_LINE_NU0,       /* lines_nu0(maxnrlines, nspec) */
+    RADMC_TABLE_LINE_AUD,       /* lines_aud(maxnrlines, nspec) */
+    RADMC_TABLE_LINE_ENERGY,    /* lines_level_energy_cminv(maxnrlevels,
+                                   nspec) */
+    RADMC_TABLE_LINE_GDEG,      /* lines_level_gdeg(maxnrlevels, nspec) */
+    RADMC_TABLE_LINE_LL_EUP,    /* lines_linelist_eup(maxnrlines, nspec) */
+    RADMC_TABLE_LINE_LL_EDOWN,  /* lines_linelist_edown, same */
+    RADMC_TABLE_LINE_LL_GUP,    /* lines_linelist_gup, same */
+    RADMC_TABLE_LINE_LL_GDOWN,  /* lines_linelist_gdown, same */
+    RADMC_TABLE_LINE_PART_TEMP, /* lines_partition_temperature(ntempmax,
+                                   nspec) */
+    RADMC_TABLE_LINE_PART_FUNC, /* lines_partition_function, same */
     RADMC_NTABLES
 };
 enum {
-    RADMC_ITABLE_CELLINDEX = 0, /* cellindex(ncells): icell -> cell index */
-    RADMC_ITABLE_STAR_CELL,     /* star_cellindex(nstars) */
-    RADMC_ITABLE_STAR_SPHERE,   /* star_sphere (0/1) */
-    RADMC_ITABLE_RAY_SPHIDX,    /* amrray_spheres_sphidx(nrleafs): spheres
-                                   in the cell, 0 none, isph one, -1 more */
-    RADMC_ITABLE_CELL_CORNERS,  /* amr_cell_corners(2, 2, 2, ncells) */
+    RADMC_ITABLE_CELLINDEX = 0,  /* cellindex(ncells): icell -> cell index */
+    RADMC_ITABLE_STAR_CELL,      /* star_cellindex(nstars) */
+    RADMC_ITABLE_STAR_SPHERE,    /* star_sphere (0/1) */
+    RADMC_ITABLE_RAY_SPHIDX,     /* amrray_spheres_sphidx(nrleafs): spheres
+                                    in the cell, 0 none, isph one, -1 more */
+    RADMC_ITABLE_CELL_CORNERS,   /* amr_cell_corners(2, 2, 2, ncells) */
+    RADMC_ITABLE_LINE_SPECIES,   /* (6, nspec): fullmolec (0/1), nrlevels,
+                                    nrlines, nrlevels_subset, nrlines_subset,
+                                    partition_ntemp */
+    RADMC_ITABLE_LINE_LEVELUP,   /* lines_levelup(maxnrlines, nspec) */
+    RADMC_ITABLE_LINE_LEVELDOWN, /* lines_leveldown, same */
+    RADMC_ITABLE_LINE_LEVSUB,    /* lines_levels_subset(maxnrlevels, nspec) */
     RADMC_NITABLES
 };
 

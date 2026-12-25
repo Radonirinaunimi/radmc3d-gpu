@@ -130,6 +130,7 @@ set(RADMC_FORTRAN_SOURCES
   src/bridge/export_align.f90
   src/bridge/export_scat.f90
   src/bridge/export_rays.f90
+  src/bridge/export_lines.f90
   src/bridge/engine_mono.f90
   src/bridge/engine_image.f90
 )
@@ -232,7 +233,7 @@ if(BUILD_TESTING)
   add_test(NAME unit_tests COMMAND unit_tests)
   # Run in a model directory by tests/regression/test_xcheck.py
   foreach(x grid fields dust sources emission align rays sphere sample emit mono thermal
-          formal)
+          formal lines)
     add_executable(xcheck_${x} tests/xcheck/xcheck_${x}.f90
                                tests/xcheck/xcheck.cpp)
     target_include_directories(xcheck_${x} PRIVATE engine/src)

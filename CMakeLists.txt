@@ -221,7 +221,8 @@ if(BUILD_TESTING)
                             tests/unit/test_buffer.cpp tests/unit/test_launch.cpp
                             tests/unit/test_grid.cpp tests/unit/test_field.cpp
                             tests/unit/test_sample.cpp
-                            tests/unit/test_polarization.cpp)
+                            tests/unit/test_polarization.cpp
+                            tests/unit/test_formal.cpp)
   if(RADMC_CUDA)
     set_source_files_properties(tests/unit/test_launch.cpp PROPERTIES
                                 LANGUAGE CUDA)
@@ -229,7 +230,8 @@ if(BUILD_TESTING)
   target_link_libraries(unit_tests PRIVATE radmc_engine Catch2::Catch2WithMain)
   add_test(NAME unit_tests COMMAND unit_tests)
   # Run in a model directory by tests/regression/test_xcheck.py
-  foreach(x grid fields dust sources emission align rays sphere sample emit mono thermal)
+  foreach(x grid fields dust sources emission align rays sphere sample emit mono thermal
+          formal)
     add_executable(xcheck_${x} tests/xcheck/xcheck_${x}.f90
                                tests/xcheck/xcheck.cpp)
     target_include_directories(xcheck_${x} PRIVATE engine/src)

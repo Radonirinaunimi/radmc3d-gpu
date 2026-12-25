@@ -109,10 +109,11 @@ struct Spheres {
 
 // On a corner (two faces at the same distance) Fortran moves the ray by
 // tiny * (|x| + eps) towards the cell centre until the tie breaks. For |x|
-// much smaller than the face coordinates that move changes nothing and
-// Fortran loops forever; after this many tries the engine moves by tiny *
-// cell width instead.
-inline constexpr int max_corner_nudges = 16;
+// much smaller than the face coordinates that takes many moves (~2e4 for
+// |x| = 5e6 next to faces at 1e13: rays near a plane x = 0), and at x = 0
+// Fortran loops forever. The engine makes the same moves up to this many,
+// then moves by tiny * cell width instead.
+inline constexpr int max_corner_nudges = 1 << 20;
 
 // What the stepper needs of a grid, in nodes: a regular grid's nodes are
 // its cells; an oct-tree's are its tree nodes (base cell i is node i).

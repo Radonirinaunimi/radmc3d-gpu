@@ -410,3 +410,56 @@ extern "C" long long xcheck_thermal_run(long long nphot,
         photcount[c] += double(vis.data()[nc + c]);
     return ns + spec.data()[nf];
 }
+
+// The first-order formal solution of one ray (formal_trace) at the
+// frequencies freq[nfreq], inu0..inu1 1-based; scat(nsrc, ncells) the
+// scattering source (nsrc 0: no scattering). Returns celldxmin; stuck 1
+// where Fortran loops forever.
+extern "C" double xcheck_formal_trace(const double pos[3],
+    const double                                   dir[3],
+    double                                         distance,
+    int                                            nfreq,
+    const double                                  *freq,
+    int                                            inu0,
+    int                                            inu1,
+    const double                                  *scat,
+    int                                            nsrc,
+    double                                        *intensity,
+    int                                           *stuck) {
+    const radmc::Model &m   = model();
+    const auto          rho = m.field[RADMC_FIELD_RHO_DUST].host();
+    const int           ns  = rho.ncomp;
+    std::vector<double> ka(nfreq * ns), ks(nfreq * ns);
+    for (int s = 0; s < ns; ++s)
+        for (int i = 0; i < nfreq; ++i) {
+            ka[i + nfreq * s] = m.dust.kappa(freq[i], s, true, false, false);
+            ks[i + nfreq * s] =
+                nsrc ? m.dust.kappa(freq[i], s, false, true, false) : 0;
+        }
+    const std::size_t nf = nfreq, nsp = ns;
+    radmc::Formal     f{
+        m.grid,
+        m.tree,
+        m.has_tree,
+        freq,
+        rho,
+        m.field[RADMC_FIELD_T_DUST].host(),
+        {ka.data(), nf, nsp},
+        {ks.data(), nf, nsp}
+    };
+    if (nsrc)
+        f.scatsrc = {scat,
+            std::size_t(nsrc),
+            m.field[RADMC_FIELD_RHO_DUST].ncells()};
+    bool         s  = false;
+    const double dx = radmc::formal_trace(f,
+        pos,
+        dir,
+        distance,
+        inu0 - 1,
+        inu1 - 1,
+        intensity,
+        &s);
+    *stuck          = s;
+    return dx;
+}

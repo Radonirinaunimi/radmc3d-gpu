@@ -1807,10 +1807,10 @@ subroutine sources_find_srcalp_interpol(x,y,z,snu,anu,inclstokes)
            epsz  = 0.d0
            epsz1 = 1.d0
         endif
-        ivt00 = amr_cell_corners(2,1,1,index)
-        ivt10 = amr_cell_corners(2,1+amr_ydim,1,index)
-        ivt01 = amr_cell_corners(2,1,1+amr_zdim,index)
-        ivt11 = amr_cell_corners(2,1+amr_ydim,1+amr_zdim,index)
+        ivt00 = amr_cell_corners(1+amr_xdim,1,1,index)
+        ivt10 = amr_cell_corners(1+amr_xdim,1+amr_ydim,1,index)
+        ivt01 = amr_cell_corners(1+amr_xdim,1,1+amr_zdim,index)
+        ivt11 = amr_cell_corners(1+amr_xdim,1+amr_ydim,1+amr_zdim,index)
      else
         !
         ! Regular grid, so construct the information from ixx,iyy,izz
@@ -1991,10 +1991,10 @@ subroutine sources_find_srcalp_interpol(x,y,z,snu,anu,inclstokes)
            epsz  = 0.d0
            epsz1 = 1.d0
         endif
-        ivt00 = amr_cell_corners(1,2,1,index)
-        ivt10 = amr_cell_corners(1+amr_xdim,2,1,index)
-        ivt01 = amr_cell_corners(1,2,1+amr_zdim,index)
-        ivt11 = amr_cell_corners(1+amr_xdim,2,1+amr_zdim,index)
+        ivt00 = amr_cell_corners(1,1+amr_ydim,1,index)
+        ivt10 = amr_cell_corners(1+amr_xdim,1+amr_ydim,1,index)
+        ivt01 = amr_cell_corners(1,1+amr_ydim,1+amr_zdim,index)
+        ivt11 = amr_cell_corners(1+amr_xdim,1+amr_ydim,1+amr_zdim,index)
      else
         !
         ! Regular grid, so construct the information from ixx,iyy,izz
@@ -2175,10 +2175,10 @@ subroutine sources_find_srcalp_interpol(x,y,z,snu,anu,inclstokes)
            epsy  = 0.d0
            epsy1 = 1.d0
         endif
-        ivt00 = amr_cell_corners(1,1,2,index)
-        ivt10 = amr_cell_corners(1+amr_xdim,1,2,index)
-        ivt01 = amr_cell_corners(1,1+amr_ydim,2,index)
-        ivt11 = amr_cell_corners(1+amr_xdim,1+amr_ydim,2,index)
+        ivt00 = amr_cell_corners(1,1,1+amr_zdim,index)
+        ivt10 = amr_cell_corners(1+amr_xdim,1,1+amr_zdim,index)
+        ivt01 = amr_cell_corners(1,1+amr_ydim,1+amr_zdim,index)
+        ivt11 = amr_cell_corners(1+amr_xdim,1+amr_ydim,1+amr_zdim,index)
      else
         !
         ! Regular grid, so construct the information from ixx,iyy,izz

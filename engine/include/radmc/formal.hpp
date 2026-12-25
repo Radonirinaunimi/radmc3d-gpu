@@ -2,8 +2,8 @@
 // module) with camera_secondorder off, in each camera_tracemode, and the
 // dust and gas continuum (free-free, gascont_addto_jnu_alpnu) parts of
 // sources_get_src_alp (sources module), with the same arithmetic.
-// Cartesian and spherical grids, regular or oct-tree. Not yet: stars as
-// spheres, thermal boundaries, lines, the 2-D scattering mode. With
+// Cartesian and spherical grids, regular or oct-tree, stars as spheres. Not
+// yet: thermal boundaries, lines, the 2-D scattering mode. With
 // Stokes vectors (camera_stokesvector) and aligned grains
 // (pol_integrate_rt_aligned); second order (camera_secondorder) from
 // Fortran's values at the cell corners (sources_compute_snualphanu_at_
@@ -61,7 +61,13 @@ struct Formal {
     TableView<int>    corners{};
     int               dim[3]  = {1, 1, 1};
     double            maxdphi = 0; // spherical: camera_maxdphi (maxdeltasina)
-    SpherFaces        faces{};     // spherical grids
+    // stars as spheres (star k = sphere k); a ray crossing one takes its
+    // light, starlight (nfreq, nstars) at the camera's frequencies, if
+    // incl_stars (camera_incl_stars), else nothing there
+    Spheres           spheres{};
+    int               incl_stars = 0;
+    TableView<double> starlight{};
+    SpherFaces        faces{}; // spherical grids
     // spherical grids' cell size estimate: camera_min_drr, _max_dangle,
     // _min_dangle, _spher_cavity_relres
     double            min_drr = 0.003, max_dangle = 0.3, min_dangle = 0.05;
@@ -420,24 +426,31 @@ RADMC_HD double formal_trace(const Formal &f,
                                       f.faces,
                                       r,
                                       dsend,
-                                      {},
+                                      f.spheres,
                                       f.maxdphi)
                                 : next_crossing_spher(f.grid,
                                       f.faces,
                                       r,
                                       dsend,
-                                      {},
+                                      f.spheres,
                                       f.maxdphi))
-                  : (f.has_tree ? next_crossing_cart(f.tree, r, dsend)
-                                : next_crossing_cart(f.grid, r, dsend));
+                  : (f.has_tree
+                            ? next_crossing_cart(f.tree, r, dsend, f.spheres)
+                            : next_crossing_cart(f.grid, r, dsend, f.spheres));
         if (stuck && s.nudges > max_corner_nudges) *stuck = true;
-        // spherical: arrived once a ray outside does not (re-)enter (it may
-        // cross the inner cavity); or it stops inside a cell (at distance:
-        // a local observer in the grid)
-        arrived = (c >= 0 && s.icross == 0 && s.sphere == 0 && !s.maxphi) ||
-                  (spher ? c < 0 && r.cell < 0 && s.sphere == 0 : r.cell < 0);
+        // arrived where it stops inside a cell (at distance: a local
+        // observer in the grid); spherical: once a ray outside does not
+        // (re-)enter (it may cross the inner cavity) nor hit a star;
+        // Cartesian: once it leaves the grid (a star beyond is not seen); a
+        // ray outside once it misses the grid (even through a star) or
+        // stops at distance, not where it reaches a star in front of it
+        if (spher || c >= 0)
+            arrived =
+                (c >= 0 && s.icross == 0 && s.sphere == 0 && !s.maxphi) ||
+                (spher ? c < 0 && r.cell < 0 && s.sphere == 0 : r.cell < 0);
+        else arrived = s.icross >= 0 && (s.sphere == 0 || s.missed);
         if (spher) celldxmin = spher_celldx(f, r, celldxmin);
-        else if (f.has_tree && !arrived) {
+        else if (f.has_tree && !arrived && r.cell >= 0) {
             const int lev = f.tree.level[f.tree.node[r.cell]];
             if (lev > deepest) deepest = lev; // std::max is host-only
         }
@@ -445,7 +458,14 @@ RADMC_HD double formal_trace(const Formal &f,
         const double ds = std::sqrt((r.pos[0] - p[0]) * (r.pos[0] - p[0]) +
                                     (r.pos[1] - p[1]) * (r.pos[1] - p[1]) +
                                     (r.pos[2] - p[2]) * (r.pos[2] - p[2]));
-        if (f.second) {
+        if (s.sphere > 0) { // through a star: its light, or nothing
+            if (f.incl_stars)
+                for (int inu = inu0; inu <= inu1; inu += step) {
+                    intensity[inu] = f.starlight(inu, s.sphere - 1);
+                    for (int k = 1; k < f.ns; ++k)
+                        intensity[inu + k * f.nfr] = 0;
+                }
+        } else if (f.second) {
             for (int k = 0; k < 4; ++k) sp[k] = sc[k], jp[k] = jc[k];
             ap = ac;
             vertex_srcalp(f, s.icross, c, r.cell, r.pos, sc, ac);

@@ -310,9 +310,12 @@ radmc::Formal on_device(radmc::Formal f,
              &f.aorth,
              &f.apara,
              &f.vsnu,
-             &f.vanu})
+             &f.vanu,
+             &f.spheres.s,
+             &f.starlight})
         dc.copy(*t);
     dc.copy(f.corners);
+    dc.copy(f.spheres.idx);
     if (f.aligned) {
         f.adir = md.field[RADMC_FIELD_GRAINALIGN_DIR].device();
         f.aeff = md.field[RADMC_FIELD_GRAINALIGN_EFF].device();
@@ -700,6 +703,11 @@ int render_image(const double *cam,
             if (md.has_tree)
                 f.corners = md.itable[RADMC_ITABLE_CELL_CORNERS].view();
         }
+        if (zoom[30] != 0) { // stars as spheres
+            f.spheres    = md.spheres();
+            f.incl_stars = int(zoom[31]);
+            f.starlight  = md.table[RADMC_TABLE_CAM_STARLIGHT].view();
+        }
         if (zoom[13] != 0) {
             f.csrc  = md.field[RADMC_FIELD_CELL_SRC].host();
             f.calp  = md.field[RADMC_FIELD_CELL_ALP].host();
@@ -727,6 +735,10 @@ int render_image(const double *cam,
         for (int d = 0; d < 3; ++d) c.obs[d] = cam[11 + d];
         c.zcs = cam[15], c.zsn = cam[16];
         c.shift = radmc::camera_shift(md.grid, c, cam[9]);
+        // camera_compute_one_pixel's refinement around stars as spheres
+        const radmc::PixelStars  pst{md.spheres(), zoom[32]};
+        const radmc::PixelStars *ps =
+            zoom[30] != 0 && zoom[31] == 1 ? &pst : nullptr;
         radmc::RectStats st;
         if (backend_in_use == RADMC_BACKEND_CUDA) {
 #ifdef RADMC_CUDA
@@ -747,9 +759,10 @@ int render_image(const double *cam,
                 on_device(f, md, dc, nf),
                 c,
                 dc.copy(i0, nf * f.ns),
-                radmc::WarpRule{std::size_t(sms) * tpsm, 16, 128});
+                radmc::WarpRule{std::size_t(sms) * tpsm, 16, 128},
+                ps);
 #endif
-        } else st = run(radmc::Host{}, f, c, i0, radmc::WarpRule{});
+        } else st = run(radmc::Host{}, f, c, i0, radmc::WarpRule{}, ps);
         stats[0] = st.npixtot, stats[1] = st.npixfine, stats[2] = st.nstuck;
         stats[3] = st.warn, stats[4] = st.tauwarn, stats[5] = st.nbadtau;
         return 0;
@@ -791,11 +804,12 @@ extern "C" int radmc_engine_render_rect(const double *cam,
         stats,
         msg,
         len,
-        [&](auto                 e,
-            const radmc::Formal &f,
-            const radmc::Camera &c,
-            const double        *in,
-            radmc::WarpRule      w) {
+        [&](auto                     e,
+            const radmc::Formal     &f,
+            const radmc::Camera     &c,
+            const double            *in,
+            radmc::WarpRule          w,
+            const radmc::PixelStars *ps) {
             return radmc::render_rect(e,
                 f,
                 c,
@@ -805,7 +819,8 @@ extern "C" int radmc_engine_render_rect(const double *cam,
                 inu1,
                 in,
                 image,
-                w);
+                w,
+                ps);
         });
 }
 
@@ -844,7 +859,8 @@ extern "C" int radmc_engine_render_tausurf(const double *cam,
             const radmc::Formal &f,
             const radmc::Camera &c,
             const double        *in,
-            radmc::WarpRule      w) {
+            radmc::WarpRule      w,
+            const radmc::PixelStars *) { // no stars refinement
             return radmc::render_tausurf(e,
                 f,
                 c,
@@ -893,7 +909,8 @@ extern "C" int radmc_engine_render_points(const double *cam,
             const radmc::Formal &f,
             const radmc::Camera &c,
             const double        *in,
-            radmc::WarpRule      w) {
+            radmc::WarpRule      w,
+            const radmc::PixelStars *) { // no stars refinement
             radmc::Buffer<radmc::SubPixel> h(n);
             for (int p = 0; p < n; ++p)
                 h.data()[p] = {pxy[2 * p], pxy[2 * p + 1], 0, 0};

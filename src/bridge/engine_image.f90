@@ -47,7 +47,8 @@ function engine_image(circ,tau,inu0,inu1,pdx,pdy) result(done)
   use montecarlo_module
   use camera_module
   use engine_bridge
-  use export_rays, only: engine_export_rays
+  use export_rays, only: engine_export_rays, engine_export_spheres
+  use amrray_module, only: amrray_spheres_nr
   use export_fields
   implicit none
   logical :: circ,tau
@@ -59,7 +60,7 @@ function engine_image(circ,tau,inu0,inu1,pdx,pdy) result(done)
           inu0,inu1,freq,i0,kappa_a,kappa_s,scat,nsrc,image,stats,msg,len) &
           bind(c)
        import :: c_int, c_long_long, c_double, c_char
-       real(c_double) :: cam(17),zoom(30),freq(*),i0(*),kappa_a(*)
+       real(c_double) :: cam(17),zoom(33),freq(*),i0(*),kappa_a(*)
        real(c_double) :: kappa_s(*),scat(*),image(*)
        integer(c_int) :: pix(3)
        integer(c_int), value :: nfreq,inu0,inu1,nsrc,len
@@ -70,7 +71,7 @@ function engine_image(circ,tau,inu0,inu1,pdx,pdy) result(done)
           nfreq,inu0,inu1,freq,i0,kappa_a,kappa_s,scat,nsrc,image,xyz,    &
           stats,msg,len) bind(c)
        import :: c_int, c_long_long, c_double, c_char
-       real(c_double) :: cam(17),zoom(30),freq(*),i0(*),kappa_a(*)
+       real(c_double) :: cam(17),zoom(33),freq(*),i0(*),kappa_a(*)
        real(c_double) :: kappa_s(*),scat(*),image(*),xyz(*)
        integer(c_int) :: pix(3)
        integer(c_int), value :: nfreq,inu0,inu1,nsrc,len
@@ -81,7 +82,7 @@ function engine_image(circ,tau,inu0,inu1,pdx,pdy) result(done)
           nfreq,inu0,inu1,freq,i0,kappa_a,kappa_s,scat,nsrc,image,stats, &
           msg,len) bind(c)
        import :: c_int, c_long_long, c_double, c_char
-       real(c_double) :: cam(17),pxy(*),zoom(30),freq(*),i0(*),kappa_a(*)
+       real(c_double) :: cam(17),pxy(*),zoom(33),freq(*),i0(*),kappa_a(*)
        real(c_double) :: kappa_s(*),scat(*),image(*)
        integer(c_int), value :: n,nfreq,inu0,inu1,nsrc,len
        integer(c_long_long) :: stats(6)
@@ -90,7 +91,7 @@ function engine_image(circ,tau,inu0,inu1,pdx,pdy) result(done)
   end interface
   character(len=256,kind=c_char) :: msg
   character(len=80) :: why
-  double precision :: cam(17),zoom(30),i0(camera_nrfreq,4),none(1)
+  double precision :: cam(17),zoom(33),i0(camera_nrfreq,4),none(1)
   integer(c_long_long) :: stats(6)
   double precision, allocatable :: pxy(:,:),img(:,:,:,:),xyz(:,:,:,:)
   double precision, allocatable :: csrc(:,:,:),calp(:,:)
@@ -99,6 +100,10 @@ function engine_image(circ,tau,inu0,inu1,pdx,pdy) result(done)
   logical :: cells
   ! RADMC_TABLE_VERTEX_*, RADMC_ITABLE_CELL_CORNERS of radmc_engine.h
   integer, parameter :: t_vertex_snu=55, t_vertex_anu=56, it_cell_corners=4
+  ! RADMC_TABLE_CAM_STARLIGHT
+  integer, parameter :: t_cam_starlight=57
+  double precision, allocatable :: starlight(:,:)
+  integer :: istar
   double precision :: dum
   !
   done = .false.
@@ -130,7 +135,9 @@ function engine_image(circ,tau,inu0,inu1,pdx,pdy) result(done)
      enddo
   endif
   if(dust_2daniso) why = 'the 2-D scattering mode'
-  if(star_sphere.and.(camera_incl_stars.ne.0)) why = 'stars as spheres'
+  ! Where Fortran stops (camera_compute_one_pixel), or not yet
+  if(star_sphere.and.(camera_incl_stars.eq.1).and.camera_localobserver.and. &
+       (.not.circ)) why = 'the local observer with stars as spheres'
   if(debug_check_all.ne.0) why = 'self-checks'
   ! Where Fortran stops (camera_compute_one_pixel), it stops itself
   if((.not.circ).and.(abs(pdx-pdy).gt.1.d-6*(pdx+pdy))) why = 'stop'
@@ -198,7 +205,20 @@ function engine_image(circ,tau,inu0,inu1,pdx,pdy) result(done)
           merge(1.d0,0.d0,camera_secondorder),                           &
           merge(1.d0,0.d0,sources_interpol_jnu),dble(amr_xdim),          &
           dble(amr_ydim),dble(amr_zdim),                                 &
-          merge(max(camera_maxdphi,0.d0),0.d0,camera_secondorder)/)
+          merge(max(camera_maxdphi,0.d0),0.d0,camera_secondorder),        &
+          merge(1.d0,0.d0,amrray_spheres_nr.gt.0),dble(camera_incl_stars),&
+          camera_starsphere_nrpix/)
+  if(amrray_spheres_nr.gt.0) then
+     ! Stars as spheres, and their light at the camera's frequencies
+     call engine_export_spheres()
+     allocate(starlight(camera_nrfreq,nstars))
+     do istar=1,nstars
+        do inu=1,camera_nrfreq
+           starlight(inu,istar) = find_starlight_interpol(camera_frequencies(inu),istar)
+        enddo
+     enddo
+     call engine_put_table(t_cam_starlight,starlight,camera_nrfreq,nstars)
+  endif
   if(camera_secondorder) then
      ! Fortran's values at the cell corners, at this frequency
      call engine_put_table(t_vertex_snu,sources_vertex_snu(:,1:ns),        &

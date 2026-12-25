@@ -1,9 +1,10 @@
 // The camera: camera_set_ray (camera module), with the same arithmetic,
 // for an observer at infinity or a local one, and the pixel loop of
 // camera_make_rect_image with camera_compute_one_pixel's sub-pixeling, and
-// its tau surface.
-// Not yet: stars as spheres.
+// its tau surface; stars as spheres (camera_set_ray_stars_pntsrc,
+// camera_check_starsphere_in_pixel).
 #pragma once
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <radmc/formal.hpp>
@@ -103,6 +104,31 @@ RADMC_HD double camera_ray(const Camera &c,
     return distance;
 }
 
+// camera_set_ray_stars_pntsrc for an observer at infinity: the image
+// position (px, py) of x (a star) and the ray from it (pos x, dir)
+RADMC_HD void star_ray(const Camera &c,
+    const double                    *x,
+    double                          &px,
+    double                          &py,
+    double                           pos[3] = nullptr,
+    double                           dir[3] = nullptr) {
+    double xbk = 0, ybk = 0, zbk = 1, dx, dy, dz;
+    dy = c.ct * xbk - c.st * zbk, dz = c.st * xbk + c.ct * zbk;
+    xbk = 0, ybk = dy;
+    dx = c.cph * xbk + c.sph * ybk, dy = -c.sph * xbk + c.cph * ybk;
+    if (pos)
+        for (int d = 0; d < 3; ++d) pos[d] = x[d];
+    if (dir) dir[0] = dx, dir[1] = dy, dir[2] = dz;
+    xbk = x[0] - c.pointing[0], ybk = x[1] - c.pointing[1];
+    px  = c.cph * xbk - c.sph * ybk;
+    py  = c.sph * xbk + c.cph * ybk;
+    ybk = py, zbk = x[2] - c.pointing[2];
+    py  = c.ct * ybk + c.st * zbk;
+    xbk = px, ybk = py; // undo posang (bug fixed in Fortran too)
+    px = c.cpa * xbk - c.spa * ybk;
+    py = c.spa * xbk + c.cpa * ybk;
+}
+
 struct RectImage {
     int    nx, ny;
     double zoomx, zoomy, pdx, pdy; // camera_zoomcenter_x, _y; pixel size
@@ -129,8 +155,42 @@ struct WarpRule {
     }
 };
 
+// A call of camera_compute_one_pixel: the pixel, nrrefine, istar (-1:
+// stars to count, 0 none, k one); pnt > 0: instead the ray of star pnt as
+// a point source
 struct SubPixel {
     double px, py, pdx, pdy;
+    int    nrrefine = 0, istar = -1, pnt = 0;
+};
+
+// camera_compute_one_pixel's stars as spheres (with camera_incl_stars 1):
+// the spheres on the host, camera_starsphere_nrpix
+struct PixelStars {
+    Spheres sp{};
+    double  nrpix = 20;
+    // camera_check_starsphere_in_pixel: star k's disc entirely inside the
+    // pixel, or touching it (its roundness ignored)
+    bool    in(const Camera &c, int k, const SubPixel &q, bool inside) const {
+        const double rs = sp.s(0, k), px = q.px, py = q.py, dx = q.pdx,
+                     dy = q.pdy;
+        double       xs, ys;
+        star_ray(c, &sp.s(1, k), xs, ys);
+        if (inside)
+            return xs > px - 0.5 * dx + rs && xs < px + 0.5 * dx - rs &&
+                   ys > py - 0.5 * dy + rs && ys < py + 0.5 * dy - rs;
+        return xs > px - 0.5 * dx - rs && xs < px + 0.5 * dx + rs &&
+               ys > py - 0.5 * dy - rs && ys < py + 0.5 * dy + rs;
+    }
+};
+
+// How a sub-pixel's intensity follows from its ray and its children (from
+// first, n of them): 0 its ray; 1 the mean of 4; 2 its one child; 3 fac
+// times its ray plus a quarter of its n children (a star's sub-pixels);
+// 4 (1 - fac) times its ray plus fac times its child (the star's point
+// source)
+struct Combine {
+    int    kind = 0, first = 0, n = 0;
+    double fac = 0;
 };
 
 // The ray of each sub-pixel from intensity i0 (inu0..inu1, 0-based, of
@@ -159,23 +219,28 @@ void trace_pixels(Exec e,
             const int         l  = int(t % lanes);
             const std::size_t nf = nfreq;
             double            pos[3], dir[3], *in = out + p * nf * f.ns;
-            const double dist = camera_ray(c, sp[p].px, sp[p].py, pos, dir);
+            const int         s    = sp[p].pnt - 1; // a star's point source
+            double            dist = 1e99, x, y;
+            if (s >= 0) star_ray(c, &f.spheres.s(1, s), x, y, pos, dir);
+            else dist = camera_ray(c, sp[p].px, sp[p].py, pos, dir);
             for (int k = 0; k < f.ns; ++k)
                 for (int i = inu0 + l; i <= inu1; i += lanes)
-                    in[i + nf * k] = i0[i + nf * k];
-            bool         s = false;
+                    in[i + nf * k] = s < 0   ? i0[i + nf * k]
+                                     : k > 0 ? 0
+                                             : f.starlight(i, s);
+            bool         st = false;
             const double dx =
-                formal_trace(f, pos, dir, dist, inu0 + l, inu1, in, &s, lanes);
-            if (l == 0) dxmin[p] = dx, stuck[p] = s;
+                formal_trace(f, pos, dir, dist, inu0 + l, inu1, in, &st, lanes);
+            if (l == 0) dxmin[p] = dx, stuck[p] = st;
         });
 }
 
-// Each refined sub-pixel k (first[k] >= 0) becomes the mean of its four
-// children from first[k], summed as camera_compute_one_pixel sums them;
-// ns Stokes components of nfreq
+// Each sub-pixel k from its ray (out) and its children (child) by cb[k],
+// summed as camera_compute_one_pixel sums them; ns Stokes components of
+// nfreq
 template <class Exec>
-void average_children(Exec e,
-    const int             *first,
+void combine_children(Exec e,
+    const Combine         *cb,
     std::size_t            n,
     int                    nfreq,
     int                    ns,
@@ -188,24 +253,30 @@ void average_children(Exec e,
         e,
         n,
         RADMC_LAMBDA(std::size_t k) {
-            if (first[k] < 0) return;
+            const Combine b = cb[k];
+            if (b.kind == 0) return;
             for (int m = 0; m < ns; ++m)
                 for (int i = inu0 + nfreq * m; i <= inu1 + nfreq * m; ++i) {
-                    double s = 0;
-                    for (int j = 0; j < 4; ++j)
-                        s = s + child[std::size_t(first[k] + j) * nr + i];
-                    out[k * nr + i] = s * 0.25;
+                    const double *c = child + std::size_t(b.first) * nr + i;
+                    double       &o = out[k * nr + i], s = 0;
+                    const int     nc = b.kind == 1 ? 4 : b.n;
+                    if (b.kind == 2) o = c[0];
+                    else if (b.kind == 4) o = (1.0 - b.fac) * o + b.fac * c[0];
+                    else {
+                        for (int j = 0; j < nc; ++j) s = s + c[j * nr];
+                        o = b.kind == 1 ? s * 0.25 : b.fac * o + s * 0.25;
+                    }
                 }
         });
 }
 
 // The image points h (camera_make_rect_image_sub's pixel centres, or
 // camera_make_circ_image_sub's rings) with camera_compute_one_pixel's
-// sub-pixeling (nrrefine < 1: none), a level at a time: every ray of a
-// level, then (on the host) which sub-pixels get four children, as Fortran
-// decides; at the end the means, deepest level first. i0 (nfreq, f.ns) in
-// e's memory; image (npoints, nfreq, f.ns) on the host, only inu0..inu1
-// written.
+// sub-pixeling (nrrefine < 1: none) and, with ps, its refinement around
+// stars as spheres, a level at a time: every ray of a level, then (on the
+// host) which sub-pixels get children, as Fortran decides; at the end
+// their intensities, deepest level first. i0 (nfreq, f.ns) in e's memory;
+// image (npoints, nfreq, f.ns) on the host, only inu0..inu1 written.
 template <class Exec>
 RectStats render_points(Exec e,
     const Formal            &f,
@@ -218,20 +289,23 @@ RectStats render_points(Exec e,
     int                      inu1,
     const double            *i0,
     double                  *image,
-    WarpRule                 warp = {}) {
+    WarpRule                 warp = {},
+    const PixelStars        *ps   = nullptr) {
     constexpr Space S = Exec::space;
     struct Level {
-        Buffer<double, S> out;
-        Buffer<int, S>    first;
+        Buffer<double, S>  out;
+        Buffer<Combine, S> cb;
     };
     std::vector<Level> lv;
     const std::size_t  npix = h.size();
     RectStats          st;
-    for (int d = 0; h.size(); ++d) {
+    for (std::size_t p = 0; p < npix; ++p) h.data()[p].nrrefine = nrrefine;
+    while (h.size()) {
         const std::size_t   n = h.size();
         Buffer<SubPixel, S> sp(n);
         Buffer<double, S>   dx(n), out(n * nfreq * f.ns);
-        Buffer<int, S>      sk(n), first(n);
+        Buffer<int, S>      sk(n);
+        Buffer<Combine, S>  cb(n);
         deep_copy(sp, h);
         trace_pixels(e,
             f,
@@ -246,39 +320,86 @@ RectStats render_points(Exec e,
             dx.data(),
             sk.data(),
             f.mode == -1 ? 1 : warp.lanes(n, inu1 - inu0 + 1));
-        Buffer<double> hdx(n);
-        Buffer<int>    hsk(n), hfirst(n);
+        Buffer<double>  hdx(n);
+        Buffer<int>     hsk(n);
+        Buffer<Combine> hcb(n);
         deep_copy(hdx, dx), deep_copy(hsk, sk);
-        std::size_t nref = 0;
+        std::vector<SubPixel> next;
         for (std::size_t k = 0; k < n; ++k) {
-            const SubPixel &q = h.data()[k];
-            const bool r = std::fmax(q.pdx, q.pdy) > hdx.data()[k] * criterion;
-            hfirst.data()[k] = r && nrrefine - d > 0 ? int(4 * nref++) : -1;
-            st.npixtot++, st.nstuck += hsk.data()[k];
-            if (!r) st.npixfine++;
-            else if (nrrefine - d <= 0) st.warn = true;
-        }
-        Buffer<SubPixel> next(4 * nref);
-        for (std::size_t k = 0; k < n; ++k) {
-            const int f4 = hfirst.data()[k];
-            if (f4 < 0) continue;
-            const SubPixel &q    = h.data()[k];
-            const double    x[2] = {q.px - 0.25 * q.pdx, q.px + 0.25 * q.pdx};
-            const double    y[2] = {q.py - 0.25 * q.pdy, q.py + 0.25 * q.pdy};
-            for (int j = 0; j < 4; ++j)
-                next.data()[f4 + j] = {x[j % 2],
-                    y[j / 2],
+            const SubPixel q  = h.data()[k];
+            Combine       &b  = hcb.data()[k];
+            b                 = {0, int(next.size()), 0, 0};
+            st.nstuck        += hsk.data()[k];
+            if (q.pnt) continue; // a point source: a ray, no pixel
+            // its four children (x fastest), or child j of them
+            auto child = [&](int j, int nr, int is) {
+                return SubPixel{q.px + (j % 2 ? 0.25 : -0.25) * q.pdx,
+                    q.py + (j / 2 ? 0.25 : -0.25) * q.pdy,
                     0.5 * q.pdx,
-                    0.5 * q.pdy};
+                    0.5 * q.pdy,
+                    nr,
+                    is};
+            };
+            const bool r = std::fmax(q.pdx, q.pdy) > hdx.data()[k] * criterion;
+            st.npixtot++;
+            if (r && q.nrrefine > 0) {
+                b.kind = 1;
+                for (int j = 0; j < 4; ++j)
+                    next.push_back(child(j, q.nrrefine - 1, q.istar));
+                continue;
+            }
+            if (r) st.warn = true;
+            else st.npixfine++;
+            if (!ps || q.istar == 0) continue;
+            const double m  = std::fmax(q.pdx, q.pdy),
+                         pi = 3.14159265358979323846264338328;
+            if (q.istar > 0) { // one star: refine around it, down to nrpix
+                const int k1 = q.istar - 1;
+                if (m <= 2.0 * ps->sp.s(0, k1) / ps->nrpix) continue;
+                if (q.nrrefine < 0 && ps->in(c, k1, q, true)) {
+                    const double rs = ps->sp.s(0, k1);
+                    b               = {4,
+                        int(next.size()),
+                        1,
+                        pi * (rs * rs) / (q.pdx * q.pdy)};
+                    next.push_back({q.px, q.py, q.pdx, q.pdy, 0, 0, q.istar});
+                    continue;
+                }
+                b = {3, int(next.size()), 0, 1.0};
+                for (int j = 0; j < 4; ++j) {
+                    const SubPixel ch = child(j, q.nrrefine - 1, q.istar);
+                    if (!ps->in(c, k1, ch, false)) continue;
+                    next.push_back(ch), b.n++, b.fac = b.fac - 0.25;
+                }
+                continue;
+            }
+            int    ns = 0, is1 = 0; // count the stars, the smallest first
+            double rmin = 1e99;
+            for (int is = 0; is < ps->sp.n(); ++is)
+                if (ps->in(c, is, q, false)) {
+                    ns++;
+                    if (ps->sp.s(0, is) < rmin)
+                        is1 = is + 1, rmin = ps->sp.s(0, is);
+                }
+            if (!(m > 2.0 * rmin / ps->nrpix)) continue;
+            if (ns == 1) {
+                b.kind = 2;
+                next.push_back({q.px, q.py, q.pdx, q.pdy, q.nrrefine, is1});
+            } else if (ns > 1) {
+                b.kind = 1;
+                for (int j = 0; j < 4; ++j)
+                    next.push_back(child(j, q.nrrefine - 1, -1));
+            }
         }
-        deep_copy(first, hfirst);
-        lv.push_back({std::move(out), std::move(first)});
-        h = std::move(next);
+        deep_copy(cb, hcb);
+        lv.push_back({std::move(out), std::move(cb)});
+        h = Buffer<SubPixel>(next.size());
+        std::copy(next.begin(), next.end(), h.data());
     }
     for (std::size_t d = lv.size() - 1; d-- > 0;)
-        average_children(e,
-            lv[d].first.data(),
-            lv[d].first.size(),
+        combine_children(e,
+            lv[d].cb.data(),
+            lv[d].cb.size(),
             nfreq,
             f.ns,
             inu0,
@@ -447,7 +568,8 @@ RectStats render_rect(Exec e,
     int                    inu1,
     const double          *i0,
     double                *image,
-    WarpRule               warp = {}) {
+    WarpRule               warp = {},
+    const PixelStars      *ps   = nullptr) {
     return render_points(e,
         f,
         c,
@@ -459,7 +581,8 @@ RectStats render_rect(Exec e,
         inu1,
         i0,
         image,
-        warp);
+        warp,
+        ps);
 }
 
 } // namespace radmc

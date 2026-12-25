@@ -23,6 +23,10 @@ LOCOBS = (
     "image lambda 1000 locobsau 5 -3 40 pointau 0 0 0 npix 20 sizeradian 0.6"
 )
 SO = " secondorder"
+# stars as spheres: a 1 R_sun star, imaged around it
+SPH = {"inp": {"istar_sphere": 1}}
+STAR = "image lambda 10 incl 60 npix 20"
+OFF = " pointau 0.0313 0.0171 0"
 CASES = [
     ("run_simple_1", IMAGE, {}),
     ("run_simple_1", IMAGE + ONE, {}),
@@ -258,6 +262,48 @@ CASES = [
         {"stellarsrc": 1},
     ),
     ("run_simple_1", IMAGE + SO, {"inp": {"camera_interpol_jnu": 0}}),
+    # stars as spheres (in the cavity of a spherical grid): resolved, off
+    # the pointing position (with a position angle), as a point source
+    # (nofluxcons; on a pixel edge; nrrefine 0: in the star's sub-pixels),
+    # two stars in one pixel (face-on: all the way down), Stokes vectors,
+    # wavelengths,
+    # tracetau, the tau surface, circular images, spectra, without the
+    # stars, second order; Cartesian: outside the grid, behind it and in
+    # front of it
+    ("run_spher2d_1", STAR + " sizeau 0.1", SPH),
+    ("run_spher2d_1", STAR + " sizeau 1" + OFF + " posang 30", SPH),
+    ("run_spher2d_1", STAR + " sizeau 10" + OFF + ONE, SPH),
+    ("run_spher2d_1", STAR + " sizeau 10 pointau 0 0.0171 0" + ONE, SPH),
+    ("run_spher2d_1", STAR + " sizeau 10" + OFF + " nrrefine 0", SPH),
+    ("run_spher2d_1_nomirror", STAR + " sizeau 1", {**SPH, "stars": "two"}),
+    ("run_spher2d_1_nomirror", STAR + " sizeau 0.1", {**SPH, "stars": "two"}),
+    (
+        "run_spher2d_1_nomirror",
+        "image lambda 10 incl 0 npix 20 sizeau 0.1",
+        {**SPH, "stars": "two"},
+    ),
+    ("run_spher2d_1", STAR + " sizeau 0.1" + OFF + " stokes", SPH),
+    (
+        "run_spher2d_1",
+        "image lambdarange 1 20 nlam 4 incl 60 npix 10 sizeau 1",
+        SPH,
+    ),
+    ("run_spher2d_1", STAR + " sizeau 0.1 tracetau", SPH),
+    ("run_spher2d_1", "tausurf 1 lambda 10 incl 60 npix 20 sizeau 0.1", SPH),
+    ("run_spher2d_1", "image circ lambda 10 incl 60", SPH),
+    ("run_spher2d_1", "sed incl 60", SPH),
+    ("run_spher2d_1", STAR + " sizeau 0.1 nostar", SPH),
+    ("run_spher2d_1", STAR + " sizeau 0.1 secondorder", SPH),
+    (
+        "run_simple_1",
+        "image lambda 10 npix 20 sizeau 30",
+        {**SPH, "stars": "behind"},
+    ),
+    (
+        "run_simple_1",
+        "image lambda 10 npix 20 sizeau 30",
+        {**SPH, "stars": "front"},
+    ),
     # traced in Fortran
     (
         "run_simple_1",
@@ -325,6 +371,32 @@ def align(d):
     (d / "dust_temperature.dat").write_text(f"1\n{n}\n1\n{t}\n")
 
 
+def stars(d, kind):
+    """stars.inp (format 2): "two", a smaller, cooler star 0.012 au above
+    the example's, listed first (axial symmetry: on the z axis, no mirror);
+    or the star, 1 au in radius, moved out of the Cartesian grid to
+    z = -15 au ("behind" a face-on image) or +15 au ("front")"""
+    t = (d / "stars.inp").read_text().split("\n")
+    nlam = int(t[1].split()[1])
+    lam, spec, star = t[5 : 5 + nlam], [t[6 + nlam]], [t[3]]
+    if kind == "two":
+        star, spec = (
+            [" 3.48e10 1.0e33 0.0 0.0 1.8e11", *star],
+            ["-4.0e3", *spec],
+        )
+    else:
+        x = t[3].split()
+        x[0], x[4] = (
+            "1.5e13",
+            "%g" % ((-15 if kind == "behind" else 15) * 1.496e13),
+        )
+        star = [" ".join(x)]
+    head = ["2", f"{len(star)} {nlam}", ""]
+    (d / "stars.inp").write_text(
+        "\n".join([*head, *star, "", *lam, "", *spec]) + "\n"
+    )
+
+
 def external(d):
     """An external_source.inp: a flat 1e-20 on the model's wavelengths."""
     lam = (d / "wavelength_micron.inp").read_text().split()
@@ -368,7 +440,7 @@ def test_userdef_srcalp(tmp_path):
     """userdef_srcalp (Fortran's src and alp per cell, with the hook): the
     same bytes as Fortran's, also with the optical depth, the tau surface,
     2500 wavelengths (two chunks of the per-cell tables) and Stokes
-    vectors, of first and second order."""
+    vectors, of first and second order, also through a star as a sphere."""
     m = (conftest.ROOT / "src" / "userdef_module.f90").read_text()
     i = m.index("subroutine userdef_srcalp(")
     j = m.index("end subroutine userdef_srcalp") + len(
@@ -388,6 +460,15 @@ def test_userdef_srcalp(tmp_path):
         ]
     ):
         compare(radmc3d, "run_simple_1", cmd, inp, tmp_path / str(k))
+    # a star as a sphere between polarized cells: its light, Q, U, V 0
+    keys = {"inp": {**inp["inp"], **SPH["inp"]}}
+    compare(
+        radmc3d,
+        "run_spher2d_1",
+        STAR + " sizeau 0.1 stokes",
+        keys,
+        tmp_path / "s",
+    )
 
 
 def compare(radmc3d, model, command, keys, tmp_path):
@@ -410,6 +491,8 @@ def compare(radmc3d, model, command, keys, tmp_path):
         for k in ("external", "aperture", "au_walls", "stellarsrc", "align"):
             if keys.get(k):
                 globals()[k](d)
+        if "stars" in keys:
+            stars(d, keys["stars"])
         if "ff" in keys:
             ff(d, keys["ff"])
         r = run([radmc3d, *command.split(), "setthreads", "4"], d)

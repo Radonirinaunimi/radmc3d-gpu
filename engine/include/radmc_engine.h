@@ -174,6 +174,9 @@ enum {
        (one frequency) */
     RADMC_TABLE_VERTEX_SNU, /* sources_vertex_snu(nvertices_max, ns) */
     RADMC_TABLE_VERTEX_ANU, /* sources_vertex_anu(nvertices_max) */
+    /* find_starlight_interpol at the camera's frequencies (stars as
+       spheres) */
+    RADMC_TABLE_CAM_STARLIGHT, /* (camera_nrfreq, nstars) */
     RADMC_NTABLES
 };
 enum {
@@ -282,7 +285,9 @@ int radmc_engine_run_mono(int inu,
    fields), camera_dir (3), camera_svec (3), 1 for second order (camera_
    secondorder, inu0 == inu1; then the VERTEX tables, and for an oct-tree
    CELL_CORNERS), sources_interpol_jnu (0/1), amr_xdim, _ydim, _zdim,
-   camera_maxdphi (spherical second order; 0: none). freq;
+   camera_maxdphi (spherical second order; 0: none), stars as spheres (0/1;
+   then RAY_SPHERES, CAM_STARLIGHT), camera_incl_stars,
+   camera_starsphere_nrpix. freq;
    i0 (nfreq, ns) the initial
    intensity; kappa_a, kappa_s (nfreq, nspec) as
    sources_dustkappa_a, _s; scat (nsrc, nrcellsmax, ns): the scattering

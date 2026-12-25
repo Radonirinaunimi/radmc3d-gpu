@@ -24,6 +24,8 @@ struct RayStep {
                            // +1 leaving); the ray then stays where it is
     bool   maxphi = false; // shortened by maxdeltasina (hitmaxphi): not
                            // arrived
+    bool   missed = false; // Cartesian, from outside: misses the grid (not
+                           // moved; Fortran's arrived, even with a sphere)
 };
 
 // Stars as spheres: amrray_find_crossing_with_sphere. The ray's crossing
@@ -227,7 +229,7 @@ RADMC_HD RayStep next_crossing_cart(const Nodes &m,
                 return {fact, -(2 * d + 1 + up), 0};
             }
         }
-        return {0, 0, 0, sph}; // misses the grid (not moved to a star)
+        return {0, 0, 0, sph, false, true}; // misses the grid (not moved)
     }
     const int k = m.node(r.cell);
     double    lo[3], hi[3], ds[3];

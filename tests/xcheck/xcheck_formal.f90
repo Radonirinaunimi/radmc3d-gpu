@@ -10,8 +10,11 @@
 !  intensity. Camera frequencies on, between and beyond the opacity grid.
 !  With the argument scat also a random scattering source (scattering_mode
 !  1), per frequency, then monochromatic (one frequency at a time, each
-!  for its own block of rays). Stops
-!  with status 1 on any mismatch.
+!  for its own block of rays). With stokes, I, Q, U, V (camera_stokesvector):
+!  a random polarized source and initial intensity; with align (and
+!  stokes), aligned grains (alignment_mode 1) of random directions (some
+!  along the axes, so along axis rays) and efficiencies, the ray's
+!  direction as camera_dir. Stops with status 1 on any mismatch.
 !=======================================================================
 program xcheck_formal
   use iso_c_binding
@@ -27,33 +30,43 @@ program xcheck_formal
   use engine_bridge
   use export_dust
   use export_fields
+  use export_align
+  use polarization_module
   implicit none
   interface
      real(c_double) function xcheck_formal_trace(pos,dir,distance,nfreq,freq, &
-          inu0,inu1,scat,nsrc,intensity,stuck) bind(c)
+          inu0,inu1,scat,nsrc,intensity,stuck,ns,align) bind(c)
        import :: c_int, c_double
-       real(c_double) :: pos(3),dir(3),freq(*),scat(*),intensity(*)
+       real(c_double) :: pos(3),dir(3),freq(*),scat(*),intensity(*),align(6)
        integer(c_int) :: stuck
        real(c_double), value :: distance
-       integer(c_int), value :: nfreq,inu0,inu1,nsrc
+       integer(c_int), value :: nfreq,inu0,inu1,nsrc,ns
      end function xcheck_formal_trace
   end interface
   integer, parameter :: nfr = 7, nrnd = 3000
   character(len=80) :: arg
-  logical :: scat,inside
+  logical :: scat,inside,stokes,align
   integer :: i,k,d,e,ic,ix(3),nn(3),iray,nray,nhit,nbad,nhang,pass,inu
-  integer :: nsrc,stuck
+  integer :: nsrc,stuck,ns,ia
   integer, allocatable :: seed(:)
   double precision :: r(5),p(3),u(3),c(3),lo(3),hi(3),big,dxmin,exmin
-  double precision :: intensity(nfr,4),eint(nfr),i0(nfr)
-  double precision, allocatable :: src(:,:)
+  double precision :: intensity(nfr,4),eint(nfr,4),i0(nfr,4),al(6),sv(3)
+  double precision, allocatable :: src(:,:,:)
   !
   stdo = 6
   scat = .false.
-  if(command_argument_count().ge.1) then
-     call get_command_argument(1,arg)
-     scat = trim(arg).eq.'scat'
-  endif
+  stokes = .false.
+  align = .false.
+  do ia=1,command_argument_count()
+     call get_command_argument(ia,arg)
+     if(trim(arg).eq.'scat') scat = .true.
+     if(trim(arg).eq.'stokes') stokes = .true.
+     if(trim(arg).eq.'align') align = .true.
+  enddo
+  ns = 1
+  if(stokes) ns = 4
+  camera_stokesvector = stokes
+  if(align) alignment_mode = 1
   call read_frequencies(1)
   call read_grid_file()
   call postprocess_grid_for_use()
@@ -61,6 +74,7 @@ program xcheck_formal
   call read_dustdata(1)
   call read_dust_density(1)
   call read_dust_temperature(1)
+  if(align) call aligned_grains_init(1)
   if(igrid_coord.ge.100) then
      write(stdo,*) 'ERROR: xcheck_formal needs a Cartesian grid'
      stop 1
@@ -87,6 +101,25 @@ program xcheck_formal
   scattering_mode = 0
   if(scat) scattering_mode = 1
   call sources_init(nfr,camera_frequencies,.false.,.false.)
+  if(align) then
+     ! Random unit directions, every fifth along an axis; efficiencies
+     do ic=1,nrcells
+        call random_number(r)
+        if(mod(ic,5).eq.0) then
+           grainalign_dir(:,ic) = 0.d0
+           grainalign_dir(1+mod(ic/5,3),ic) = 1.d0 - 2.d0*mod(ic/15,2)
+        else
+           grainalign_dir(3,ic) = 2.d0*r(1) - 1.d0
+           big = sqrt(1.d0-grainalign_dir(3,ic)**2)
+           grainalign_dir(1,ic) = big * cos(twopi*r(2))
+           grainalign_dir(2,ic) = big * sin(twopi*r(2))
+        endif
+        grainalign_eff(ic) = r(3)
+     enddo
+     call engine_export_field(field_grainalign_dir)
+     call engine_export_field(field_grainalign_eff)
+     call engine_export_cam_align()
+  endif
   camera_tracemode = 1
   camera_incl_stars = 0
   debug_check_all = 0
@@ -94,7 +127,7 @@ program xcheck_formal
   ! The scattering source: random, of the size of the thermal emission
   !
   nsrc = 0
-  allocate(src(nfr,nrcells))
+  allocate(src(nfr,nrcells,4))
   if(scat) then
      mcscat_nrdirs = 1
      mcscat_current_dir = 1
@@ -107,12 +140,13 @@ program xcheck_formal
      do ic=1,nrcells
         do inu=1,nfr
            call random_number(r)
-           src(inu,ic) = 3.d0 * r(1) * dustdens(1,ic) * &
-                sources_dustkappa_a(inu,1) *              &
+           src(inu,ic,1) = 3.d0 * r(1) * dustdens(1,ic) * &
+                sources_dustkappa_a(inu,1) *                &
                 bplanck(dusttemp(1,ic),camera_frequencies(inu))
+           src(inu,ic,2:4) = (2.d0*r(2:4) - 1.d0) * src(inu,ic,1)
         enddo
      enddo
-     mcscat_scatsrc_iquv(:,:,1,1) = src
+     mcscat_scatsrc_iquv(:,:,:,1) = src
      nsrc = nfr
   endif
   !
@@ -141,7 +175,7 @@ program xcheck_formal
      endif
      do iray=1,nrnd
         k = 1 + ((iray-1)*nfr)/nrnd               ! pass 2: the frequency
-        if(pass.eq.2) mcscat_scatsrc_iquv(1,:,1,1) = src(k,:)
+        if(pass.eq.2) mcscat_scatsrc_iquv(1,:,:,1) = src(k,:,:)
         !
         ! A random point (in and around the grid), or a base cell centre
         ! with an axis or a diagonal (ties at corners), and a direction
@@ -189,14 +223,22 @@ program xcheck_formal
         if(inside) p = c
         call random_number(i0)
         i0 = i0 * 1d-14
-        intensity      = 0.d0
-        intensity(:,1) = i0
-        eint           = i0
+        i0(:,2:4) = (i0(:,2:4) - 0.5d-14) * merge(1,0,stokes)
+        intensity = i0
+        eint      = i0
+        ! Aligned grains: the ray's direction as the camera's, and an
+        ! S-vector across it
+        sv = (/ u(2), -u(1), 0.d0 /)
+        if(sum(sv**2).lt.1d-6) sv = (/ 0.d0, u(3), -u(2) /)
+        sv = sv / sqrt(sum(sv**2))
+        camera_dir  = u
+        camera_svec = sv
+        al = (/ u, sv /)
         ! The engine first: where it is stuck in a corner Fortran loops
         ! forever, so it is not called
         if(pass.eq.1) then
            exmin = xcheck_formal_trace(p,u,1d99,nfr,camera_frequencies,1,  &
-                nfr,src,nsrc,eint,stuck)
+                nfr,mcscat_scatsrc_iquv(:,:,1:ns,1),nsrc,eint,stuck,ns,al)
            if(stuck.ne.0) then
               nhang = nhang + 1
               cycle
@@ -205,7 +247,7 @@ program xcheck_formal
                 u(2),u(3),1d99,dxmin,intensity)
         else
            exmin = xcheck_formal_trace(p,u,1d99,nfr,camera_frequencies,k,  &
-                k,mcscat_scatsrc_iquv(1,:,1,1),nsrc,eint,stuck)
+                k,mcscat_scatsrc_iquv(1,:,1:ns,1),nsrc,eint,stuck,ns,al)
            if(stuck.ne.0) then
               nhang = nhang + 1
               cycle
@@ -214,12 +256,12 @@ program xcheck_formal
                 u(2),u(3),1d99,dxmin,intensity)
         endif
         nray = nray + 1
-        if(any(intensity(:,1).ne.i0)) nhit = nhit + 1
-        if(any(eint.ne.intensity(:,1)).or.(exmin.ne.dxmin)) then
+        if(any(intensity(:,1).ne.i0(:,1))) nhit = nhit + 1
+        if(any(eint(:,1:ns).ne.intensity(:,1:ns)).or.(exmin.ne.dxmin)) then
            nbad = nbad + 1
            if(nbad.le.5) write(stdo,*) 'mismatch: ray ',iray,' pass ',    &
                 pass,' p ',p,' u ',u,' dxmin ',dxmin,exmin,' I ',         &
-                intensity(:,1),' E ',eint
+                intensity(:,1:ns),' E ',eint(:,1:ns)
         endif
      enddo
   enddo

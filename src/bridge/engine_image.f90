@@ -41,6 +41,7 @@ function engine_image(circ,tau,inu0,inu1,pdx,pdy) result(done)
   use rtglobal_module
   use amr_module
   use dust_module, only: alignment_mode, dust_nr_species
+  use export_align, only: engine_export_cam_align
   use stars_module
   use sources_module
   use montecarlo_module
@@ -58,7 +59,7 @@ function engine_image(circ,tau,inu0,inu1,pdx,pdy) result(done)
           inu0,inu1,freq,i0,kappa_a,kappa_s,scat,nsrc,image,stats,msg,len) &
           bind(c)
        import :: c_int, c_long_long, c_double, c_char
-       real(c_double) :: cam(17),zoom(15),freq(*),i0(*),kappa_a(*)
+       real(c_double) :: cam(17),zoom(24),freq(*),i0(*),kappa_a(*)
        real(c_double) :: kappa_s(*),scat(*),image(*)
        integer(c_int) :: pix(3)
        integer(c_int), value :: nfreq,inu0,inu1,nsrc,len
@@ -69,7 +70,7 @@ function engine_image(circ,tau,inu0,inu1,pdx,pdy) result(done)
           nfreq,inu0,inu1,freq,i0,kappa_a,kappa_s,scat,nsrc,image,xyz,    &
           stats,msg,len) bind(c)
        import :: c_int, c_long_long, c_double, c_char
-       real(c_double) :: cam(17),zoom(15),freq(*),i0(*),kappa_a(*)
+       real(c_double) :: cam(17),zoom(24),freq(*),i0(*),kappa_a(*)
        real(c_double) :: kappa_s(*),scat(*),image(*),xyz(*)
        integer(c_int) :: pix(3)
        integer(c_int), value :: nfreq,inu0,inu1,nsrc,len
@@ -80,7 +81,7 @@ function engine_image(circ,tau,inu0,inu1,pdx,pdy) result(done)
           nfreq,inu0,inu1,freq,i0,kappa_a,kappa_s,scat,nsrc,image,stats, &
           msg,len) bind(c)
        import :: c_int, c_long_long, c_double, c_char
-       real(c_double) :: cam(17),pxy(*),zoom(15),freq(*),i0(*),kappa_a(*)
+       real(c_double) :: cam(17),pxy(*),zoom(24),freq(*),i0(*),kappa_a(*)
        real(c_double) :: kappa_s(*),scat(*),image(*)
        integer(c_int), value :: n,nfreq,inu0,inu1,nsrc,len
        integer(c_long_long) :: stats(6)
@@ -89,12 +90,12 @@ function engine_image(circ,tau,inu0,inu1,pdx,pdy) result(done)
   end interface
   character(len=256,kind=c_char) :: msg
   character(len=80) :: why
-  double precision :: cam(17),zoom(15),i0(camera_nrfreq),none(1)
+  double precision :: cam(17),zoom(24),i0(camera_nrfreq,4),none(1)
   integer(c_long_long) :: stats(6)
-  double precision, allocatable :: pxy(:,:),img(:,:,:),xyz(:,:,:,:)
-  double precision, allocatable :: csrc(:,:),calp(:,:)
+  double precision, allocatable :: pxy(:,:),img(:,:,:,:),xyz(:,:,:,:)
+  double precision, allocatable :: csrc(:,:,:),calp(:,:)
   integer(c_long_long) :: st(6)
-  integer :: inu,nsrc,ierr,ir,iphi,nfc,c0,c1
+  integer :: inu,nsrc,ierr,ir,iphi,nfc,c0,c1,ns,ic
   logical :: cells
   double precision :: dum
   !
@@ -108,13 +109,21 @@ function engine_image(circ,tau,inu0,inu1,pdx,pdy) result(done)
   if((.not.tau).and.(camera_tracemode.ne.1).and.(camera_tracemode.ne.-1)  &
        .and.(camera_tracemode.ne.-2)) why = 'stop'
   if(camera_secondorder) why = 'second-order ray tracing'
-  if(camera_stokesvector) why = 'Stokes vectors'
   if(camera_catch_doppler_line.or.rt_incl_lines) why = 'lines'
   if(incl_thermbc.ne.0) why = 'thermal boundaries'
   ! Fortran reads sources_dustdens, unallocated without dust
   if((.not.rt_incl_dust).and.(dust_nr_species.gt.0).and.(.not.tau).and. &
        (camera_tracemode.eq.-1)) why = 'stop'
-  if(alignment_mode.ne.0) why = 'aligned grains'
+  if(alignment_mode.ne.0) then
+     ! Where Fortran stops (camera_serial_raytrace, pol_integrate_rt_aligned),
+     ! it stops itself: other trace modes, alignment directions not of unit
+     ! length
+     if(tau.or.(camera_tracemode.ne.1)) why = 'stop'
+     do ic=1,nrcells
+        dum = sum(grainalign_dir(1:3,cellindex(ic))**2)
+        if(abs(dum-1.d0).gt.1d-6) why = 'stop'
+     enddo
+  endif
   if(dust_2daniso) why = 'the 2-D scattering mode'
   if(star_sphere.and.(camera_incl_stars.ne.0)) why = 'stars as spheres'
   if(debug_check_all.ne.0) why = 'self-checks'
@@ -158,6 +167,12 @@ function engine_image(circ,tau,inu0,inu1,pdx,pdy) result(done)
      call engine_export_field(field_n_ion)
   endif
   if(igrid_coord.ge.100) call engine_export_rays()
+  if(alignment_mode.ne.0) then
+     call engine_export_field(field_grainalign_dir)
+     call engine_export_field(field_grainalign_eff)
+     call engine_export_cam_align()
+  endif
+  ns = merge(4,1,camera_stokesvector)
   cam = (/camera_pointing_position(1),camera_pointing_position(2),     &
           camera_pointing_position(3),camera_pointing_cos_posang,      &
           camera_pointing_sin_posang,camera_observer_cos_theta,        &
@@ -173,18 +188,19 @@ function engine_image(circ,tau,inu0,inu1,pdx,pdy) result(done)
           dble(merge(-3,camera_tracemode,tau)),camera_tausurface,         &
           merge(1.d0,0.d0,rt_incl_dust),                                  &
           merge(1.d0,0.d0,rt_incl_gascont.and.rt_incl_gascont_freefree), &
-          0.d0,0.d0/)
+          0.d0,0.d0,dble(ns),dble(nrcellsmax),                         &
+          merge(1.d0,0.d0,alignment_mode.ne.0),camera_dir,camera_svec/)
   i0   = 0.d0
   if(incl_extlum.ne.0) then
      do inu=inu0,inu1
-        i0(inu) = find_extlumintens_interpol(camera_frequencies(inu))
+        i0(inu,1) = find_extlumintens_interpol(camera_frequencies(inu))
      enddo
   endif
   nsrc = 0
   if((scattering_mode.ge.1).and.rt_incl_dust) nsrc = mc_nrfreq
   if(circ) then
      allocate(pxy(2,camera_image_nr*camera_image_nphi))
-     allocate(img(camera_image_nr,camera_image_nphi,camera_nrfreq))
+     allocate(img(camera_image_nr,camera_image_nphi,camera_nrfreq,ns))
      do iphi=1,camera_image_nphi
         do ir=1,camera_image_nr
            pxy(1,ir+camera_image_nr*(iphi-1)) = cim_rc(ir)*cos(cim_pc(iphi))
@@ -206,7 +222,7 @@ function engine_image(circ,tau,inu0,inu1,pdx,pdy) result(done)
         zoom(14:15) = (/1.d0,dble(c0-1)/)
      endif
      if(nsrc.gt.0) then
-        ierr = render(c0,c1,mcscat_scatsrc_iquv(:,:,1,mcscat_current_dir), &
+        ierr = render(c0,c1,mcscat_scatsrc_iquv(:,:,1:ns,mcscat_current_dir), &
              sources_dustkappa_a,sources_dustkappa_s)
      elseif(rt_incl_dust) then
         ierr = render(c0,c1,none,sources_dustkappa_a,sources_dustkappa_s)
@@ -228,7 +244,7 @@ function engine_image(circ,tau,inu0,inu1,pdx,pdy) result(done)
           'may go wrong.'
   endif
   if(circ.and.(ierr.eq.0)) then
-     camera_circ_image_iquv(1:camera_image_nr,:,inu0:inu1,1) = img(:,:,inu0:inu1)
+     camera_circ_image_iquv(1:camera_image_nr,:,inu0:inu1,1:ns) = img(:,:,inu0:inu1,:)
      stats(1:2) = 0     ! no sub-pixels, no diagnostics
   endif
   if(ierr.ne.0) then
@@ -254,16 +270,16 @@ contains
     integer :: j0,j1,ic,keep
     double precision :: src(camera_nrfreq,4),alp(camera_nrfreq)
     if(allocated(csrc)) deallocate(csrc,calp)
-    allocate(csrc(j0:j1,nrcells),calp(j0:j1,nrcells))
+    allocate(csrc(ns,j0:j1,nrcells),calp(j0:j1,nrcells))
     keep = ray_index
     do ic=1,nrcells
        ray_index = ic
-       call sources_get_src_alp(j0,j1,camera_nrfreq,src,alp,.false.)
-       csrc(:,ic) = src(j0:j1,1)
+       call sources_get_src_alp(j0,j1,camera_nrfreq,src,alp,camera_stokesvector)
+       csrc(:,:,ic) = transpose(src(j0:j1,1:ns))
        calp(:,ic) = alp(j0:j1)
     enddo
     ray_index = keep
-    call engine_export_array(field_cell_src,csrc,j1-j0+1)
+    call engine_export_array(field_cell_src,csrc,ns*(j1-j0+1))
     call engine_export_array(field_cell_alp,calp,j1-j0+1)
   end subroutine cell_srcalp
 

@@ -165,6 +165,11 @@ enum {
     RADMC_TABLE_MRW_FREQ,    /* freq_nu, freq_dnu (nfreq, 2) */
     RADMC_TABLE_BC_EPS,      /* epsdist of the thermal boundaries (2, 3), as
                                 walk_full_path_* compute it */
+    /* Aligned grains at the camera's frequencies, as sources_init leaves
+       them */
+    RADMC_TABLE_CAM_ALIGN_MU,   /* sources_align_mu(munr) */
+    RADMC_TABLE_CAM_ALIGN_ORTH, /* sources_align_orth(munr, nfreq, nspec) */
+    RADMC_TABLE_CAM_ALIGN_PARA, /* sources_align_para(munr, nfreq, nspec) */
     RADMC_NTABLES
 };
 enum {
@@ -266,12 +271,16 @@ int radmc_engine_run_mono(int inu,
    camera_tausurface (tausurf only), 1 with dust (rt_incl_dust; 0: no
    kappa_a, kappa_s, scat), 1 with free-free (rt_incl_gascont and
    _freefree), 1 to take src and alp from the fields CELL_SRC and CELL_ALP
-   instead, the frequency (0-based) of their first component. freq, i0 (initial
-   intensity) per frequency; kappa_a, kappa_s (nfreq, nspec) as
-   sources_dustkappa_a, _s; scat (nsrc, ncells): the scattering source, nsrc 1
-   (monochromatic) or nfreq; nsrc 0: none. Frequencies inu0..inu1 (0-based).
-   image (nx, ny, nfreq) as camera_rect_image_iquv(:, :,
-   :, 1); stats: (sub)pixels traced (camera_subpixeling_npixtot), used
+   instead, the frequency (0-based) of their first component, the Stokes
+   components ns (1; 4: camera_stokesvector), nrcellsmax, 1 with aligned
+   grains (alignment_mode; then the CAM_ALIGN tables and the GRAINALIGN
+   fields), camera_dir (3), camera_svec (3). freq; i0 (nfreq, ns) the initial
+   intensity; kappa_a, kappa_s (nfreq, nspec) as
+   sources_dustkappa_a, _s; scat (nsrc, nrcellsmax, ns): the scattering
+   source, nsrc 1 (monochromatic) or nfreq; nsrc 0: none. Frequencies
+   inu0..inu1 (0-based). image (nx, ny, nfreq, ns) as
+   camera_rect_image_iquv; stats: (sub)pixels traced
+   (camera_subpixeling_npixtot), used
    (_npixfine), rays where Fortran would loop forever, 1 if a pixel needed
    more refinement than allowed (camera_warn_resolution), 1 if the optical
    depth exceeded 1e14 camera_tausurface (tausurf), rays where Fortran
@@ -298,7 +307,7 @@ int radmc_engine_render_rect(const double *cam,
 
 /* The tau surface (camera_make_rect_image with tausurf): pixel centres only
    (pix[2] unused), traced twice; zoom[9] -3, zoom[10] camera_tausurface.
-   image (nx, ny, nfreq) as camera_rect_image_iquv(:, :, :, 1), the depth
+   image (nx, ny, nfreq) as camera_rect_image_iquv(:, :, :, 1) (only), the depth
    of the surface (camera_dstop), xyz (nx, ny, nfreq, 3) as
    camera_tausurface_x, _y, _z; -1e91 where a ray has none. Otherwise as
    radmc_engine_render_rect. */
@@ -322,8 +331,7 @@ int radmc_engine_render_tausurf(const double *cam,
 
 /* Rays from image points pxy (n pairs px, py), as
    camera_make_circ_image_sub traces them: no sub-pixeling; otherwise as
-   radmc_engine_render_rect (zoom: only the four spherical limits, zoom[5..8],
-   and the trace mode, zoom[9], are used). image (n, nfreq). */
+   radmc_engine_render_rect (zoom[0..4] unused). image (n, nfreq, ns). */
 int radmc_engine_render_points(const double *cam,
     int                                      n,
     const double                            *pxy,

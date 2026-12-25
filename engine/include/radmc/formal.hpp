@@ -3,13 +3,15 @@
 // dust and gas continuum (free-free, gascont_addto_jnu_alpnu) parts of
 // sources_get_src_alp (sources module), with the same arithmetic.
 // Cartesian and spherical grids, regular or oct-tree. Not yet: stars as
-// spheres, thermal boundaries, lines, aligned grains, the 2-D scattering
-// mode, Stokes vectors. What only Fortran can compute per cell (stellar
+// spheres, thermal boundaries, lines, the 2-D scattering mode. With
+// Stokes vectors (camera_stokesvector) and aligned grains
+// (pol_integrate_rt_aligned). What only Fortran can compute per cell (stellar
 // sources, userdef_srcalp) it computes, and the engine reads.
 #pragma once
 
 #include <cmath>
 #include <radmc/field.hpp>
+#include <radmc/hunt.hpp>
 #include <radmc/octree.hpp>
 #include <radmc/raytrace.hpp>
 #include <radmc/table.hpp>
@@ -33,10 +35,22 @@ struct Formal {
     // sources_dustkappa_a, _s (nfreq, nspec) at those frequencies (kappa_s
     // 0 without scattering)
     TableView<double> kappa_a, kappa_s;
-    // Scattering source mcscat_scatsrc_iquv(:, :, 1, dir) of this view, as
-    // (n0, ncells): n0 = 1 (camera_mcscat_monochromatic) for any frequency;
-    // absent: no scattering (scattering_mode 0)
+    // Scattering source mcscat_scatsrc_iquv(:, :, 1:ns, dir) of this view,
+    // as (n0, scat_nc * ns): n0 = 1 (camera_mcscat_monochromatic) for any
+    // frequency; absent: no scattering (scattering_mode 0)
     TableView<double> scatsrc{};
+    std::size_t       scat_nc = 0; // its cells per component (nrcellsmax)
+    // Stokes components per ray: 1 (I), 4 (I, Q, U, V); a ray's intensity
+    // is (nfr, ns)
+    int               ns      = 1;
+    std::size_t       nfr     = 0;
+    // aligned grains (alignment_mode): sources_align_mu (munr),
+    // _orth, _para (munr, nfr * nspec), grainalign_dir (3), _eff;
+    // camera_dir, camera_svec
+    bool              aligned = false;
+    TableView<double> amu{}, aorth{}, apara{};
+    CellView<double>  adir{}, aeff{};
+    double            odir[3]{}, osvec[3]{};
     SpherFaces        faces{}; // spherical grids
     // spherical grids' cell size estimate: camera_min_drr, _max_dangle,
     // _min_dangle, _spher_cavity_relres
@@ -59,36 +73,49 @@ struct Formal {
 };
 
 // sources_get_src_alp at frequency inu in cell c (>= 0): the extinction
-// alp and the source function src
+// alp and the source function src[0..ns-1] (with aligned grains without
+// the dust's absorption and thermal emission, as Fortran)
 RADMC_HD void
-src_alp(const Formal &f, int c, int inu, double &src, double &alp) {
+src_alp(const Formal &f, int c, int inu, double *src, double &alp) {
     if (f.calp.data) {
-        src = f.csrc(c, inu - f.cinu0), alp = f.calp(c, inu - f.cinu0);
+        const int i = inu - f.cinu0;
+        for (int k = 0; k < f.ns; ++k) src[k] = f.csrc(c, i * f.ns + k);
+        alp = f.calp(c, i);
         return;
     }
-    double a = 0, j = 0;
-    for (int k = 0; k < f.nspec(); ++k)
-        a = a + f.rho(c, k) * f.kappa_a(inu, k) +
-            f.rho(c, k) * f.kappa_s(inu, k);
-    for (int k = 0; k < f.nspec(); ++k)
-        j = j + f.rho(c, k) * f.kappa_a(inu, k) *
-                    bplanck(f.temp(c, k), f.freq[inu]);
-    if (f.scatsrc.a) j = j + f.scatsrc(f.scatsrc.n0 == 1 ? 0 : inu, c);
+    double a = 0, j[4] = {0, 0, 0, 0};
+    if (f.aligned)
+        for (int k = 0; k < f.nspec(); ++k)
+            a = a + f.rho(c, k) * f.kappa_s(inu, k);
+    else {
+        for (int k = 0; k < f.nspec(); ++k)
+            a = a + f.rho(c, k) * f.kappa_a(inu, k) +
+                f.rho(c, k) * f.kappa_s(inu, k);
+        for (int k = 0; k < f.nspec(); ++k)
+            j[0] = j[0] + f.rho(c, k) * f.kappa_a(inu, k) *
+                              bplanck(f.temp(c, k), f.freq[inu]);
+    }
+    if (f.scatsrc.a) {
+        const std::size_t i = f.scatsrc.n0 == 1 ? 0 : inu;
+        for (int k = 0; k < f.ns; ++k)
+            j[k] = j[k] + f.scatsrc(i, c + f.scat_nc * k);
+    }
     if (f.ff) { // Gordon & Sorochenko (2002) Eq. 2.96, as Fortran writes it
         const double t = f.tgas(c), nu = f.freq[inu];
         const double al = 0.2120 * f.ne(c) * f.ni(c) * std::pow(nu, -2.1) *
                           std::pow(t, -1.35);
         a               = a + al;
-        j               = j + al * bplanck(t, nu);
+        j[0]            = j[0] + al * bplanck(t, nu);
     }
-    src = j / (a + 1e-199);
+    for (int k = 0; k < f.ns; ++k) src[k] = j[k] / (a + 1e-199);
     alp = a;
 }
 
-// One first-order step over ds at frequency inu in cell c
+// One first-order step over ds at frequency inu in cell c of the
+// intensity I (Stokes component k at I[k * f.nfr])
 RADMC_HD void
-formal_step(const Formal &f, int c, int inu, double ds, double &intensity) {
-    double src, alp;
+formal_step(const Formal &f, int c, int inu, double ds, double *I) {
+    double src[4], alp;
     src_alp(f, c, inu, src, alp);
     double xp = alp * ds, xp1;
     if (xp > 1e-4) {
@@ -98,7 +125,72 @@ formal_step(const Formal &f, int c, int inu, double ds, double &intensity) {
         xp1 = xp;
         xp  = std::exp(-xp);
     }
-    intensity = xp * intensity + xp1 * src;
+    for (int k = 0; k < f.ns; ++k)
+        I[k * f.nfr] = xp * I[k * f.nfr] + xp1 * src[k];
+}
+
+// pol_integrate_rt_aligned: formal_step of aligned grains (their
+// absorption and thermal emission per polarization, along camera_dir with
+// camera_svec), as Fortran writes it. The bridge sees to the inputs where
+// Fortran stops (unit vectors, a mu grid from 1 to 0).
+RADMC_HD void
+aligned_step(const Formal &f, int c, int inu, double ds, double *I) {
+    const double *ad = &f.adir(c, 0), *dir = f.odir, *sv = f.osvec;
+    double        cosb = ad[0] * dir[0] + ad[1] * dir[1] + ad[2] * dir[2];
+    double        sa[3];
+    for (int d = 0; d < 3; ++d) sa[d] = ad[d] - cosb * dir[d];
+    const double l = std::sqrt(sa[0] * sa[0] + sa[1] * sa[1] + sa[2] * sa[2]);
+    for (int d = 0; d < 3; ++d) sa[d] = l < 1e-8 ? sv[d] : sa[d] / l;
+    cosb = std::fabs(cosb);
+    if (cosb >= 1) cosb = 0.999999;
+    const int     nmu = int(f.amu.n0);
+    const double *mu  = &f.amu(0, 0);
+    int           iop = hunt(mu, nmu, cosb); // 1-based, as Fortran's
+    if (iop >= nmu) iop = nmu - 1;           // cosb == mu(munr)
+    const double      eps  = (cosb - mu[iop - 1]) / (mu[iop] - mu[iop - 1]);
+    const double      cosa = sa[0] * sv[0] + sa[1] * sv[1] + sa[2] * sv[2];
+    const double      sina = (sv[1] * sa[2] - sv[2] * sa[1]) * dir[0] +
+                             (sv[2] * sa[0] - sv[0] * sa[2]) * dir[1] +
+                             (sv[0] * sa[1] - sv[1] * sa[0]) * dir[2];
+    const double      c2 = cosa * cosa - sina * sina, s2 = 2 * sina * cosa;
+    const std::size_t n = f.nfr;
+    double            src[4], alp;
+    src_alp(f, c, inu, src, alp);
+    double iq[4] = {I[0],
+        I[n] * c2 + I[2 * n] * s2,
+        -I[n] * s2 + I[2 * n] * c2,
+        I[3 * n]};
+    double o[4]  = {0.5 * (iq[0] + iq[1]), 0.5 * (iq[0] - iq[1]), iq[2], iq[3]};
+    double jq[4] = {src[0],
+        src[1] * c2 + src[2] * s2,
+        -src[1] * s2 + src[2] * c2,
+        src[3]};
+    for (int k = 0; k < 4; ++k) jq[k] = jq[k] * alp;
+    double jo[4] = {0.5 * (jq[0] + jq[1]), 0.5 * (jq[0] - jq[1]), jq[2], jq[3]};
+    double ao[4] = {alp, alp, alp, alp};
+    const double e = f.aeff(c), e1 = 1 - e;
+    for (int s = 0; s < f.nspec(); ++s) {
+        const std::size_t j  = inu + n * s;
+        const double      ab = f.rho(c, s) * f.kappa_a(inu, s);
+        const double      orth =
+            ab * ((1 - eps) * f.aorth(iop - 1, j) + eps * f.aorth(iop, j));
+        const double para =
+            ab * ((1 - eps) * f.apara(iop - 1, j) + eps * f.apara(iop, j));
+        const double oe = e * orth + e1 * ab, pe = e * para + e1 * ab;
+        const double dum = 0.5 * (oe + pe);
+        ao[0] = ao[0] + oe, ao[1] = ao[1] + pe;
+        ao[2] = ao[2] + dum, ao[3] = ao[3] + dum;
+        const double bpl = bplanck(f.temp(c, s), f.freq[inu]);
+        jo[0] = jo[0] + 0.5 * oe * bpl, jo[1] = jo[1] + 0.5 * pe * bpl;
+    }
+    for (int k = 0; k < 4; ++k) {
+        const double sn = jo[k] / (ao[k] + 1e-40), xp = ao[k] * ds;
+        const double ex = std::exp(-xp);
+        o[k]            = ex * o[k] + (xp < 1e-5 ? xp : 1 - ex) * sn;
+    }
+    I[0]           = o[0] + o[1];
+    const double q = o[0] - o[1];
+    I[n] = q * c2 - o[2] * s2, I[2 * n] = q * s2 + o[2] * c2, I[3 * n] = o[3];
 }
 
 // camera_serial_raytrace's cell size in spherical grids after a step to
@@ -158,7 +250,7 @@ RADMC_HD void    tau_step(const Formal &f,
     double                          &tau,
     double                          &taustop,
     double                          *xyz) {
-    double src, alp;
+    double src[4], alp;
     src_alp(f, c, inu, src, alp);
     const double dtau = alp * ds, next = tau + dtau;
     if (next >= taustop) {
@@ -174,7 +266,8 @@ RADMC_HD void    tau_step(const Formal &f,
 
 // The ray from pos along the unit vector dir towards an observer at
 // distance (1e99: at infinity): adds what f.mode integrates in every cell
-// it crosses to intensity[inu0..inu1] (which holds what enters the ray),
+// it crosses to intensity[inu0..inu1] (which holds what enters the ray;
+// Stokes component k at intensity[inu + k * f.nfr]),
 // at Fortran's positions and path lengths: the emission, the dust column
 // (at inu0 only, as Fortran; so step 1), the optical depth, or in mode -3
 // the tau surface with taustop and xyz (3 per frequency), see tau_step
@@ -239,7 +332,10 @@ RADMC_HD double formal_trace(const Formal &f,
                 intensity[inu0] = intensity[inu0] + f.rho(c, k) * ds;
         else if (c >= 0)
             for (int inu = inu0; inu <= inu1; inu += step) {
-                if (f.mode == 1) formal_step(f, c, inu, ds, intensity[inu]);
+                if (f.mode == 1 && f.aligned)
+                    aligned_step(f, c, inu, ds, intensity + inu);
+                else if (f.mode == 1)
+                    formal_step(f, c, inu, ds, intensity + inu);
                 else if (f.mode == -3 && taustop && xyz)
                     tau_step(f,
                         c,
@@ -251,7 +347,7 @@ RADMC_HD double formal_trace(const Formal &f,
                         taustop[inu],
                         xyz + 3 * inu);
                 else {
-                    double src, alp;
+                    double src[4], alp;
                     src_alp(f, c, inu, src, alp);
                     intensity[inu] = intensity[inu] + alp * ds;
                 }

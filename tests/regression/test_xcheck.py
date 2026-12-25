@@ -156,10 +156,6 @@ def xcheck(radmc3d, d, what="grid", ok="volume mismatches:            0", *a):
     if not exe.is_file():
         pytest.skip(f"{exe.name} not built (configure with -DBUILD_TESTING=ON)")
     r = run([exe, *a], d)
-    if "STOP 8202" in r.stderr:
-        # find_dust_alignfact_interpol (dust_module.f90) starts hunt from
-        # an uninitialised imu, so mu = 0 stops or not depending on the build
-        pytest.xfail("STOP 8202 in find_dust_alignfact_interpol")
     assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-2000:]
     assert ok in r.stdout, r.stdout[-2000:]
     return r.stdout
@@ -940,4 +936,33 @@ def test_formal(model, scat, radmc3d, tmp_path):
     mono_inputs(d)
     a = ["scat"] if scat else []
     out = xcheck(radmc3d, d, "formal", "formal mismatches:            0", *a)
+    assert int(re.search(r"through the grid: +(\d+)", out)[1]) > 1000, out
+
+
+@pytest.mark.parametrize(
+    "model, args",
+    [
+        ("run_simple_1", "stokes"),
+        ("run_simple_1", "scat stokes"),
+        ("cart3d", "scat stokes"),
+        ("run_simple_1_align", "scat stokes align"),
+    ],
+)
+def test_formal_stokes(model, args, radmc3d, tmp_path):
+    """As test_formal with I, Q, U, V: a random polarized scattering source
+    and initial intensity, and aligned grains (random directions, some
+    along the rays, and efficiencies; at fixed temperatures)."""
+    from test_image import align
+    from test_mono import mono_inputs
+
+    if model in OCTREES:
+        d = mc_grid(tmp_path / model, model, "run_simple_2_scatiso")
+    else:
+        d = prepare(model, tmp_path / model)
+    mono_inputs(d)
+    if "align" in args:
+        align(d)
+    out = xcheck(
+        radmc3d, d, "formal", "formal mismatches:            0", *args.split()
+    )
     assert int(re.search(r"through the grid: +(\d+)", out)[1]) > 1000, out

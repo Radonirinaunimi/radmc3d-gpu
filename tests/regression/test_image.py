@@ -11,6 +11,9 @@ from test_xcheck import mc_grid
 
 pytestmark = pytest.mark.fortran
 
+# Aligned grains at fixed temperatures, without scattering photons
+ALIGN = {"align": 1, "inp": {"nphot_scat": 0}}
+
 # Pixels coarser than the cells are all sub-pixeled by Fortran, so most
 # cases trace one ray per pixel (nofluxcons) or have pixels finer than the
 # cells (npix 100 over 10 AU)
@@ -186,13 +189,42 @@ CASES = [
     ("run_simple_1", "tausurf 1 lambda 10 npix 20", {"stellarsrc": 1}),
     ("run_spher2d_1", "image lambda 1 incl 60 npix 30", {"stellarsrc": 1}),
     ("run_spher2d_1", "image circ lambda 1 incl 60", {"stellarsrc": 1}),
+    # Stokes vectors (Q, U, V of Fortran's sources: without scattering 0),
+    # with sub-pixels, an external source, the optical depth, circular
+    # images, spectra, stellar sources
+    ("run_simple_1", IMAGE + " stokes", {}),
+    ("run_simple_1", "image lambda 1000 incl 60 phi 30 npix 4 stokes", {}),
+    ("run_simple_1", IMAGE + ONE + " stokes", {"external": True}),
+    ("run_simple_1", "image lambda 10 npix 20 tracetau stokes", {}),
+    ("run_spher2d_1", "image circ lambda 100 incl 60 stokes", {}),
+    ("run_simple_1", "sed incl 45 phi 10 stokes", {}),
+    (
+        "run_simple_1",
+        "image lambda 0.5 incl 60 npix 20 stokes",
+        {"stellarsrc": 1},
+    ),
+    # aligned grains (no scattering photons, so the same bytes): along the
+    # field, across it (face-on: cos = 0 everywhere), posang, wavelengths
+    # and sub-pixels; Fortran stops on other trace modes
+    ("run_simple_1_align", "image lambda 400 incl 45 phi 45 npix 20", ALIGN),
+    ("run_simple_1_align", "image lambda 400 npix 20", ALIGN),
+    ("run_simple_1_align", "image lambda 400 incl 90 posang 30 npix 20", ALIGN),
+    (
+        "run_simple_1_align",
+        "image lambdarange 100 1000 nlam 4 incl 60 npix 4",
+        ALIGN,
+    ),
+    (
+        "run_simple_1_align",
+        "image lambda 400 incl 45 npix 20 tracetau",
+        {**ALIGN, "stops": "camera_tracemode than 1"},
+    ),
     # traced in Fortran
     (
         "run_simple_1",
         "image lambda 1000 incl 60 npix 8 diag_subpix",
         {"fortran": "diag_subpix"},
     ),
-    ("run_simple_1", IMAGE + " stokes", {"fortran": "Stokes vectors"}),
     (
         "run_simple_1",
         IMAGE + " tracetau secondorder",
@@ -247,6 +279,13 @@ def stellarsrc(d):
     (d / "stellarsrc_density.inp").write_text(f"1\n{n}\n1\n{v}\n")
 
 
+def align(d):
+    """Dust temperatures of 30 to 50 K (no mctherm)."""
+    n = int((d / "dust_density.inp").read_text().split()[1])
+    t = "\n".join(str(30 + 20 * (i % 7) / 6) for i in range(n))
+    (d / "dust_temperature.dat").write_text(f"1\n{n}\n1\n{t}\n")
+
+
 def external(d):
     """An external_source.inp: a flat 1e-20 on the model's wavelengths."""
     lam = (d / "wavelength_micron.inp").read_text().split()
@@ -263,12 +302,14 @@ def test_image(model, command, keys, radmc3d, tmp_path):
     several wavelengths, two species, oct-trees, spherical grids, an
     external source, circular images and spectra, an aperture, the trace
     modes and the tau surface (and tausurface_3d.out), free-free and the
-    dust, scattering and gas switches, stellar sources; and
+    dust, scattering and gas switches, stellar sources, Stokes vectors and
+    aligned grains; and
     where the engine hands over, with a note."""
     compare(radmc3d, model, command, keys, tmp_path)
 
 
-# A userdef_srcalp that replaces src and alp, per cell and frequency
+# A userdef_srcalp that replaces src and alp, per cell and frequency, and
+# sets Q and U (Stokes vectors)
 SRCALP = """subroutine userdef_srcalp(index,nrfreq,inu0,inu1,freq,src,alp)
   implicit none
   integer :: index,nrfreq,inu0,inu1,inu
@@ -277,6 +318,8 @@ SRCALP = """subroutine userdef_srcalp(index,nrfreq,inu0,inu1,freq,src,alp)
   do inu=inu0,inu1
      src(inu,1) = 0.5d0*src(inu,1) + 1d-35*mod(index,7)*freq(inu)/1d12
      alp(inu)   = 0.9d0*alp(inu) + 1d-17*mod(index,5)
+     src(inu,2) = 0.3d0*src(inu,1)*(mod(index,3)-1)
+     src(inu,3) = -0.2d0*src(inu,1)
   enddo
 end subroutine userdef_srcalp"""
 
@@ -285,7 +328,8 @@ end subroutine userdef_srcalp"""
 def test_userdef_srcalp(tmp_path):
     """userdef_srcalp (Fortran's src and alp per cell, with the hook): the
     same bytes as Fortran's, also with the optical depth, the tau surface,
-    and 2500 wavelengths (two chunks of the per-cell tables)."""
+    2500 wavelengths (two chunks of the per-cell tables) and Stokes
+    vectors."""
     m = (conftest.ROOT / "src" / "userdef_module.f90").read_text()
     i = m.index("subroutine userdef_srcalp(")
     j = m.index("end subroutine userdef_srcalp") + len(
@@ -300,6 +344,7 @@ def test_userdef_srcalp(tmp_path):
             "image lambda 10 npix 20 tracetau",
             "tausurf 1 lambda 10 npix 20",
             "image lambdarange 1 1000 nlam 2500 npix 4" + ONE,
+            "image lambda 10 incl 60 posang 20 npix 20 stokes",
         ]
     ):
         compare(radmc3d, "run_simple_1", cmd, inp, tmp_path / str(k))
@@ -322,7 +367,7 @@ def compare(radmc3d, model, command, keys, tmp_path):
         else:
             prepare(model, d, compute_backend=be, **keys.get("inp", {}))
         mono_inputs(d)
-        for k in ("external", "aperture", "au_walls", "stellarsrc"):
+        for k in ("external", "aperture", "au_walls", "stellarsrc", "align"):
             if keys.get(k):
                 globals()[k](d)
         if "ff" in keys:
@@ -358,4 +403,7 @@ def compare(radmc3d, model, command, keys, tmp_path):
         assert out["fortran"] == out[engine]
     else:
         a, b = (np.array(out[k].split(), float) for k in ("fortran", engine))
-        np.testing.assert_allclose(b, a, rtol=1e-12, atol=0)
+        # Q and U cancel to ~1e-9 of I in places, where exp's rounding
+        # grows: there 1e-12 of the image's largest intensity (all < 1)
+        floor = 1e-12 * np.abs(a[np.abs(a) < 1]).max(initial=0)
+        np.testing.assert_allclose(b, a, rtol=1e-12, atol=floor)

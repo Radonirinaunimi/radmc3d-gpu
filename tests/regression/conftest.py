@@ -109,10 +109,12 @@ def prepare(model, d, **inp):
 
 
 def userdef_build(src, build):
-    """radmc3d with the model's own userdef_module.f90 compiled in."""
+    """radmc3d with the model's own userdef_module.f90 compiled in, without
+    FMA (as the test builds, so its images are Fortran's bytes)."""
     cuda = f"-DRADMC_CUDA={'ON' if BACKEND == 'cuda' else 'OFF'}"
+    u = f"-DRADMC_USERDEF_FILE={src}"
     run(
-        ["cmake", "-S", ROOT, "-B", build, f"-DRADMC_USERDEF_FILE={src}", cuda],
+        ["cmake", "-S", ROOT, "-B", build, u, cuda, "-DRADMC_FMA=OFF"],
         ROOT,
         check=True,
     )

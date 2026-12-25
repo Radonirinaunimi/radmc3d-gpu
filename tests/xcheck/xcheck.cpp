@@ -425,7 +425,9 @@ extern "C" double xcheck_formal_trace(const double pos[3],
     const double                                  *scat,
     int                                            nsrc,
     double                                        *intensity,
-    int                                           *stuck) {
+    int                                           *stuck,
+    int                                            nstokes,
+    const double                                  *align) {
     const radmc::Model &m   = model();
     const auto          rho = m.field[RADMC_FIELD_RHO_DUST].host();
     const int           ns  = rho.ncomp;
@@ -447,10 +449,19 @@ extern "C" double xcheck_formal_trace(const double pos[3],
         {ka.data(), nf, nsp},
         {ks.data(), nf, nsp}
     };
-    if (nsrc)
-        f.scatsrc = {scat,
-            std::size_t(nsrc),
-            m.field[RADMC_FIELD_RHO_DUST].ncells()};
+    f.ns = nstokes, f.nfr = nf;
+    f.scat_nc = m.field[RADMC_FIELD_RHO_DUST].ncells();
+    if (nsrc) f.scatsrc = {scat, std::size_t(nsrc), f.scat_nc * nstokes};
+    if (m.table[RADMC_TABLE_CAM_ALIGN_MU].view().n0) { // align
+        f.aligned = true;
+        f.amu     = m.table[RADMC_TABLE_CAM_ALIGN_MU].view();
+        f.aorth   = m.table[RADMC_TABLE_CAM_ALIGN_ORTH].view();
+        f.apara   = m.table[RADMC_TABLE_CAM_ALIGN_PARA].view();
+        f.adir    = m.field[RADMC_FIELD_GRAINALIGN_DIR].host();
+        f.aeff    = m.field[RADMC_FIELD_GRAINALIGN_EFF].host();
+        for (int d = 0; d < 3; ++d)
+            f.odir[d] = align[d], f.osvec[d] = align[3 + d];
+    }
     bool         s  = false;
     const double dx = radmc::formal_trace(f,
         pos,

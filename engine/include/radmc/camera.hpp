@@ -134,9 +134,9 @@ struct SubPixel {
 };
 
 // The ray of each sub-pixel from intensity i0 (inu0..inu1, 0-based, of
-// nfreq) into out (n, nfreq); dxmin its celldxmin, stuck 1 where Fortran
-// would loop forever. lanes threads per ray, each every lanes-th frequency
-// (32: a warp per ray; the same arithmetic per frequency).
+// nfreq; (nfreq, f.ns)) into out (n, nfreq, f.ns); dxmin its celldxmin, stuck 1
+// where Fortran would loop forever. lanes threads per ray, each every lanes-th
+// frequency (32: a warp per ray; the same arithmetic per frequency).
 template <class Exec>
 void trace_pixels(Exec e,
     const Formal      &f,
@@ -155,11 +155,14 @@ void trace_pixels(Exec e,
         e,
         n * lanes,
         RADMC_LAMBDA(std::size_t t) {
-            const std::size_t p = t / lanes;
-            const int         l = int(t % lanes);
-            double            pos[3], dir[3], *in = out + p * nfreq;
+            const std::size_t p  = t / lanes;
+            const int         l  = int(t % lanes);
+            const std::size_t nf = nfreq;
+            double            pos[3], dir[3], *in = out + p * nf * f.ns;
             const double dist = camera_ray(c, sp[p].px, sp[p].py, pos, dir);
-            for (int i = inu0 + l; i <= inu1; i += lanes) in[i] = i0[i];
+            for (int k = 0; k < f.ns; ++k)
+                for (int i = inu0 + l; i <= inu1; i += lanes)
+                    in[i + nf * k] = i0[i + nf * k];
             bool         s = false;
             const double dx =
                 formal_trace(f, pos, dir, dist, inu0 + l, inu1, in, &s, lanes);
@@ -168,27 +171,31 @@ void trace_pixels(Exec e,
 }
 
 // Each refined sub-pixel k (first[k] >= 0) becomes the mean of its four
-// children from first[k], summed as camera_compute_one_pixel sums them
+// children from first[k], summed as camera_compute_one_pixel sums them;
+// ns Stokes components of nfreq
 template <class Exec>
 void average_children(Exec e,
     const int             *first,
     std::size_t            n,
     int                    nfreq,
+    int                    ns,
     int                    inu0,
     int                    inu1,
     double                *out,
     const double          *child) {
+    const std::size_t nr = std::size_t(nfreq) * ns; // per ray
     launch(
         e,
         n,
         RADMC_LAMBDA(std::size_t k) {
             if (first[k] < 0) return;
-            for (int i = inu0; i <= inu1; ++i) {
-                double s = 0;
-                for (int j = 0; j < 4; ++j)
-                    s = s + child[std::size_t(first[k] + j) * nfreq + i];
-                out[k * nfreq + i] = s * 0.25;
-            }
+            for (int m = 0; m < ns; ++m)
+                for (int i = inu0 + nfreq * m; i <= inu1 + nfreq * m; ++i) {
+                    double s = 0;
+                    for (int j = 0; j < 4; ++j)
+                        s = s + child[std::size_t(first[k] + j) * nr + i];
+                    out[k * nr + i] = s * 0.25;
+                }
         });
 }
 
@@ -196,8 +203,9 @@ void average_children(Exec e,
 // camera_make_circ_image_sub's rings) with camera_compute_one_pixel's
 // sub-pixeling (nrrefine < 1: none), a level at a time: every ray of a
 // level, then (on the host) which sub-pixels get four children, as Fortran
-// decides; at the end the means, deepest level first. i0 in e's memory;
-// image (npoints, nfreq) on the host, only inu0..inu1 written.
+// decides; at the end the means, deepest level first. i0 (nfreq, f.ns) in
+// e's memory; image (npoints, nfreq, f.ns) on the host, only inu0..inu1
+// written.
 template <class Exec>
 RectStats render_points(Exec e,
     const Formal            &f,
@@ -222,7 +230,7 @@ RectStats render_points(Exec e,
     for (int d = 0; h.size(); ++d) {
         const std::size_t   n = h.size();
         Buffer<SubPixel, S> sp(n);
-        Buffer<double, S>   dx(n), out(n * nfreq);
+        Buffer<double, S>   dx(n), out(n * nfreq * f.ns);
         Buffer<int, S>      sk(n), first(n);
         deep_copy(sp, h);
         trace_pixels(e,
@@ -272,25 +280,30 @@ RectStats render_points(Exec e,
             lv[d].first.data(),
             lv[d].first.size(),
             nfreq,
+            f.ns,
             inu0,
             inu1,
             lv[d].out.data(),
             lv[d + 1].out.data());
     // into Fortran's layout
-    const std::size_t nf = inu1 - inu0 + 1;
-    Buffer<double, S> img(npix * nf);
+    const std::size_t nf = inu1 - inu0 + 1, nr = std::size_t(nfreq) * f.ns;
+    Buffer<double, S> img(npix * nf * f.ns);
     double           *o = img.data();
     const double     *a = lv[0].out.data();
     launch(
         e,
-        npix * nf,
+        npix * nf * f.ns,
         RADMC_LAMBDA(std::size_t t) {
-            const std::size_t p = t % npix, i = t / npix;
-            o[t] = a[p * nfreq + inu0 + i];
+            const std::size_t p = t % npix, i = t / npix % nf,
+                              k = t / npix / nf;
+            o[t]                = a[p * nr + inu0 + i + std::size_t(nfreq) * k];
         });
-    Buffer<double> hi(npix * nf);
+    Buffer<double> hi(npix * nf * f.ns);
     deep_copy(hi, img);
-    std::memcpy(image + npix * inu0, hi.data(), npix * nf * sizeof(double));
+    for (int k = 0; k < f.ns; ++k)
+        std::memcpy(image + npix * (inu0 + std::size_t(nfreq) * k),
+            hi.data() + npix * nf * k,
+            npix * nf * sizeof(double));
     return st;
 }
 
@@ -326,6 +339,7 @@ inline Buffer<SubPixel> pixel_centres(const RectImage &im) {
 // stops where it reaches tau - tausurface. image (nx, ny, nfreq) the depth
 // of that point (camera_depth), xyz (nx, ny, nfreq, 3) its position; both
 // -1e91 where the ray has no such point. The counters count both rays.
+// Stokes components (as Fortran) not traced, nor written.
 template <class Exec>
 RectStats render_tausurf(Exec e,
     const Formal             &f,
@@ -421,8 +435,8 @@ RectStats render_tausurf(Exec e,
     return r;
 }
 
-// camera_make_rect_image_sub's pixels: image (nx, ny, nfreq) as
-// camera_rect_image_iquv(:, :, :, 1)
+// camera_make_rect_image_sub's pixels: image (nx, ny, nfreq, f.ns) as
+// camera_rect_image_iquv
 template <class Exec>
 RectStats render_rect(Exec e,
     const Formal          &f,

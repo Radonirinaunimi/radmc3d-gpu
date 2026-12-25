@@ -305,8 +305,15 @@ radmc::Formal on_device(radmc::Formal f,
              &f.faces.sinp2,
              &f.faces.cosp1,
              &f.faces.cosp2,
-             &f.faces.edges})
+             &f.faces.edges,
+             &f.amu,
+             &f.aorth,
+             &f.apara})
         dc.copy(*t);
+    if (f.aligned) {
+        f.adir = md.field[RADMC_FIELD_GRAINALIGN_DIR].device();
+        f.aeff = md.field[RADMC_FIELD_GRAINALIGN_EFF].device();
+    }
     if (f.nspec()) {
         f.rho  = md.field[RADMC_FIELD_RHO_DUST].device();
         f.temp = md.field[RADMC_FIELD_T_DUST].device();
@@ -658,8 +665,7 @@ int render_image(const double *cam,
         const bool    dust = zoom[11] != 0; // else no dust is read
         const auto    none = radmc::CellView<double>{nullptr, 0};
         const auto    rho = dust ? md.field[RADMC_FIELD_RHO_DUST].host() : none;
-        const std::size_t nf = nfreq, ns = rho.ncomp,
-                          nc = md.field[RADMC_FIELD_RHO_DUST].ncells();
+        const std::size_t nf = nfreq, ns = rho.ncomp;
         radmc::Formal     f{
             md.grid,
             md.tree,
@@ -670,7 +676,18 @@ int render_image(const double *cam,
             {kappa_a, nf, ns},
             {kappa_s, nf, ns}
         };
-        if (nsrc && dust) f.scatsrc = {scat, std::size_t(nsrc), nc};
+        f.ns = int(zoom[15]), f.nfr = nf, f.scat_nc = std::size_t(zoom[16]);
+        if (nsrc && dust)
+            f.scatsrc = {scat, std::size_t(nsrc), f.scat_nc * f.ns};
+        if ((f.aligned = zoom[17] != 0)) {
+            f.amu   = md.table[RADMC_TABLE_CAM_ALIGN_MU].view();
+            f.aorth = md.table[RADMC_TABLE_CAM_ALIGN_ORTH].view();
+            f.apara = md.table[RADMC_TABLE_CAM_ALIGN_PARA].view();
+            f.adir  = md.field[RADMC_FIELD_GRAINALIGN_DIR].host();
+            f.aeff  = md.field[RADMC_FIELD_GRAINALIGN_EFF].host();
+            for (int d = 0; d < 3; ++d)
+                f.odir[d] = zoom[18 + d], f.osvec[d] = zoom[21 + d];
+        }
         if (zoom[13] != 0) {
             f.csrc  = md.field[RADMC_FIELD_CELL_SRC].host();
             f.calp  = md.field[RADMC_FIELD_CELL_ALP].host();
@@ -717,7 +734,7 @@ int render_image(const double *cam,
             st = run(radmc::Cuda{},
                 on_device(f, md, dc, nf),
                 c,
-                dc.copy(i0, nf),
+                dc.copy(i0, nf * f.ns),
                 radmc::WarpRule{std::size_t(sms) * tpsm, 16, 128});
 #endif
         } else st = run(radmc::Host{}, f, c, i0, radmc::WarpRule{});

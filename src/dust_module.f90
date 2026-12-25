@@ -2394,10 +2394,16 @@ subroutine find_dust_alignfact_interpol(freq,mu,ispec,iabs,iscat,  &
      !
      ! Find where we are in the mu grid
      ! 
+     imu = 0
      call hunt(dust_kappa_arrays(ispec)%alignmu,nmu,mu,imu)
      if(imu.eq.nmu) then
         if(mu.eq.dust_kappa_arrays(ispec)%alignmu(nmu)) then
            imu = nmu-1
+        endif
+     endif
+     if(imu.eq.0) then
+        if(mu.eq.dust_kappa_arrays(ispec)%alignmu(1)) then
+           imu = 1
         endif
      endif
      if((imu.lt.1).or.(imu.gt.nmu)) stop 8202

@@ -299,6 +299,25 @@ module camera_module
   !
   double precision :: camera_maxdphi = 0.d0
   !
+  ! The image on the engine (bridge/engine_image.f90)
+  !
+  interface
+     function engine_rect_image(inu0,inu1,pdx,pdy) result(done)
+       integer :: inu0,inu1
+       double precision :: pdx,pdy
+       logical :: done
+     end function engine_rect_image
+     function engine_tausurf_image(inu0,inu1,pdx,pdy) result(done)
+       integer :: inu0,inu1
+       double precision :: pdx,pdy
+       logical :: done
+     end function engine_tausurf_image
+     function engine_circ_image(inu0,inu1) result(done)
+       integer :: inu0,inu1
+       logical :: done
+     end function engine_circ_image
+  end interface
+  !
 contains
 
 
@@ -1066,6 +1085,13 @@ subroutine camera_set_ray_stars_pntsrc(istar,x,y,z,dirx,diry,dirz,px,py,distance
      ybk   = py
      zbk   = z - camera_pointing_position(3)
      py    = camera_observer_cos_theta * ybk + camera_observer_sin_theta * zbk
+     !
+     ! And undo the position angle, which camera_set_ray applies first
+     !
+     xbk   = px
+     ybk   = py
+     px    = camera_pointing_cos_posang * xbk - camera_pointing_sin_posang * ybk
+     py    = camera_pointing_sin_posang * xbk + camera_pointing_cos_posang * ybk
      !
      ! The distance is infinite
      ! 
@@ -2857,6 +2883,11 @@ recursive subroutine camera_compute_one_pixel(nrfreq,inu0,inu1,px,py,pdx,pdy,  &
      ! continue to refine
      !
      if((camera_incl_stars.eq.1).and.(istar.ne.0)) then
+        !
+        ! The sub-pixels of a star get one refinement level less, as
+        ! those of the grid (idum was not set here)
+        !
+        idum = nrrefine-1
         if(istar.gt.0) then
            !
            ! There is precisely 1 star that contributes to this pixel
@@ -4184,6 +4215,7 @@ subroutine camera_make_rect_image(img,tausurf)
        ! *** NEAR FUTURE: PUT OPENMP DIRECTIVES HERE (START) ***
        !
        flag_quv_too_big = .false.
+       if(.not.engine_rect_image(inu00,inu11,pdx,pdy)) then
        do iy=1,camera_image_ny
           do ix=1,camera_image_nx
              !
@@ -4235,6 +4267,7 @@ subroutine camera_make_rect_image(img,tausurf)
              !
           enddo
        enddo
+       endif
        if(flag_quv_too_big) then
           write(stdo,*) 'WARNING: While making an image, I found an instance of Q^2+U^2+V^2>I^2...'
        endif
@@ -4247,6 +4280,7 @@ subroutine camera_make_rect_image(img,tausurf)
        !
        ! Set the nrrefine to 0, and set the camera_tracemode to -3
        !
+       if(.not.engine_tausurf_image(inu00,inu11,pdx,pdy)) then
        backup_nrrefine  = camera_nrrefine
        backup_tracemode = camera_tracemode
        camera_nrrefine  = 0
@@ -4325,6 +4359,7 @@ subroutine camera_make_rect_image(img,tausurf)
        !
        camera_nrrefine  = backup_nrrefine
        camera_tracemode = backup_tracemode
+       endif
     endif
     !
     ! Add the discrete star sources. 
@@ -7183,6 +7218,9 @@ subroutine camera_make_circ_image()
     ! *** NEAR FUTURE: PUT OPENMP DIRECTIVES HERE (START) ***
     !
     flag_quv_too_big = .false.
+    if(engine_circ_image(inu00,inu11)) then
+       call camera_set_ray(0.d0,0.d0,x,y,z,dirx,diry,dirz,distance)
+    else
     do ir=1,camera_image_nr
        r = cim_rc(ir)
        do iphi=1,camera_image_nphi
@@ -7246,6 +7284,7 @@ subroutine camera_make_circ_image()
           !
        enddo
     enddo
+    endif
     !
     ! *** NEAR FUTURE: PUT OPENMP DIRECTIVES HERE (FINISH) ***
     !

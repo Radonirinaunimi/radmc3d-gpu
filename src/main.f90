@@ -2859,7 +2859,7 @@ subroutine interpet_command_line_options(gotit,fromstdi,quit)
         !
         rt_incl_gascont_freefree  = .false.
         gotit = .true.
-     elseif(buffer(1:11).eq.'inclfreefree') then
+     elseif(buffer(1:12).eq.'inclfreefree') then
         !
         ! Include gas free-free in images/spectra. Use this last on the command line
         ! to ensure it has effect.
@@ -3328,7 +3328,7 @@ subroutine interpet_command_line_options(gotit,fromstdi,quit)
         !
         truepix = .true.
         !
-     elseif(buffer(1:7).eq.'truezoom') then
+     elseif(buffer(1:8).eq.'truezoom') then
         !
         ! Normally, if the zoom option is used (zoomau or zoompc) the
         ! number of pixels in one of the two direction may be reduced

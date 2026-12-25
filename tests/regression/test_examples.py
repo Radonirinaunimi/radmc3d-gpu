@@ -45,10 +45,7 @@ MODELS = {
     ),
 }
 # Known upstream bugs, model: reason
-XFAIL = {
-    "run_simple_1_align": "image: STOP 8202 in "
-    "find_dust_alignfact_interpol (dust_module.f90) at -O2"
-}
+XFAIL = {}
 
 
 @pytest.mark.fortran

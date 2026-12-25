@@ -1,6 +1,6 @@
 // Ray stepping from cell to cell, for regular grids and oct-trees:
 // amrray_find_next_location_cart and _spher (amrray_module), with stars
-// as spheres. Not yet: the 2-D scattering mode's maxdeltasina limit.
+// as spheres, and the maxdeltasina limit.
 #pragma once
 
 #include <radmc/octree.hpp>
@@ -20,8 +20,12 @@ struct RayStep {
     int    icross; // amrray_icross: face crossed, 1..6 = x-, x+, y-, y+, z-, z+
                    // leaving the cell, -1..-6 entering the grid there, 0 none
     int    nudges; // moves off a cell corner (see max_corner_nudges)
-    int    sphere = 0; // amrray_ispherehit: star isph * (-1 entering,
-                       // +1 leaving); the ray then stays where it is
+    int    sphere = 0;     // amrray_ispherehit: star isph * (-1 entering,
+                           // +1 leaving); the ray then stays where it is
+    bool   maxphi = false; // shortened by maxdeltasina (hitmaxphi): not
+                           // arrived
+    bool   missed = false; // Cartesian, from outside: misses the grid (not
+                           // moved; Fortran's arrived, even with a sphere)
 };
 
 // Stars as spheres: amrray_find_crossing_with_sphere. The ray's crossing
@@ -109,10 +113,11 @@ struct Spheres {
 
 // On a corner (two faces at the same distance) Fortran moves the ray by
 // tiny * (|x| + eps) towards the cell centre until the tie breaks. For |x|
-// much smaller than the face coordinates that move changes nothing and
-// Fortran loops forever; after this many tries the engine moves by tiny *
-// cell width instead.
-inline constexpr int max_corner_nudges = 16;
+// much smaller than the face coordinates that takes many moves (~2e4 for
+// |x| = 5e6 next to faces at 1e13: rays near a plane x = 0), and at x = 0
+// Fortran loops forever. The engine makes the same moves up to this many,
+// then moves by tiny * cell width instead.
+inline constexpr int max_corner_nudges = 1 << 20;
 
 // What the stepper needs of a grid, in nodes: a regular grid's nodes are
 // its cells; an oct-tree's are its tree nodes (base cell i is node i).
@@ -224,7 +229,7 @@ RADMC_HD RayStep next_crossing_cart(const Nodes &m,
                 return {fact, -(2 * d + 1 + up), 0};
             }
         }
-        return {0, 0, 0, sph}; // misses the grid (not moved to a star)
+        return {0, 0, 0, sph, false, true}; // misses the grid (not moved)
     }
     const int k = m.node(r.cell);
     double    lo[3], hi[3], ds[3];
@@ -322,13 +327,16 @@ struct SpherFaces {
 // Spherical grids: one call of amrray_find_next_location_spher, with the
 // same arithmetic. Fortran does not return the distance (its callers take
 // it from the positions, so must the engine's); ds is the step along the ray.
+// maxdeltasina > 0: its limit on the angle of a step inside a cell, seen
+// from the origin.
 template <class Nodes>
 RADMC_HD RayStep next_crossing_spher(const Nodes &m,
     const RegularGrid                            &g,
     const SpherFaces                             &f,
     RayState                                     &r,
     double                                        dsend,
-    const Spheres                                &sp) {
+    const Spheres                                &sp,
+    double                                        maxdeltasina) {
     const double pi = 3.14159265358979323846264338328, pihalf = pi / 2;
     const double twopi = 2 * pi, tiny = 1e-14, small = 1e-12;
     const double shift = 5.0 * 1e-12; // margin * small
@@ -591,6 +599,16 @@ RADMC_HD RayStep next_crossing_spher(const Nodes &m,
             if (t >= 0 && t < cross) face = 5 + s, cross = t;
         }
     }
+    bool maxphi = false;
+    if (maxdeltasina > 0) {
+        double a[3] = {p[1] * u[2] - p[2] * u[1],
+            p[2] * u[0] - p[0] * u[2],
+            p[0] * u[1] - p[1] * u[0]};
+        for (int e = 0; e < 3; ++e) a[e] = a[e] * cross / (r0 * (r0 + cross));
+        const double sa = std::sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]);
+        if (sa > maxdeltasina)
+            cross = cross * maxdeltasina / sa, face = 0, maxphi = true;
+    }
     const int sph = sp.in_cell(r.cell, p, u, cross); // a star first
     if (sph) face = 0;
     at(cross, p);
@@ -601,7 +619,7 @@ RADMC_HD RayStep next_crossing_spher(const Nodes &m,
             if (mirror) u[2] = std::fabs(u[2]);
         }
     }
-    if (face == 0) return {cross, 0, 0, sph}; // stops inside the cell
+    if (face == 0) return {cross, 0, 0, sph, maxphi}; // stops inside the cell
     const int  d  = (face - 1) / 2;
     const bool up = face % 2 == 0;
     // reflected at the mirror: back into the same cell
@@ -635,16 +653,30 @@ RADMC_HD RayStep next_crossing_spher(const RegularGrid &g,
     const SpherFaces                                   &f,
     RayState                                           &r,
     double                                              dsend,
-    const Spheres                                      &sp = {}) {
-    return next_crossing_spher(RegularNodes{g}, g, f, r, dsend, sp);
+    const Spheres                                      &sp           = {},
+    double                                              maxdeltasina = 0) {
+    return next_crossing_spher(RegularNodes{g},
+        g,
+        f,
+        r,
+        dsend,
+        sp,
+        maxdeltasina);
 }
 
 RADMC_HD RayStep next_crossing_spher(const Octree &t,
     const SpherFaces                              &f,
     RayState                                      &r,
     double                                         dsend,
-    const Spheres                                 &sp = {}) {
-    return next_crossing_spher(TreeNodes{t}, t.base, f, r, dsend, sp);
+    const Spheres                                 &sp           = {},
+    double                                         maxdeltasina = 0) {
+    return next_crossing_spher(TreeNodes{t},
+        t.base,
+        f,
+        r,
+        dsend,
+        sp,
+        maxdeltasina);
 }
 
 } // namespace radmc

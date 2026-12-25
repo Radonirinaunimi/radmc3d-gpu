@@ -60,6 +60,13 @@ enum {
     RADMC_FIELD_VOLUME         = 2, /* cellvolume(icell) */
     RADMC_FIELD_GRAINALIGN_DIR = 3, /* grainalign_dir(3, icell) */
     RADMC_FIELD_GRAINALIGN_EFF = 4, /* grainalign_eff(icell) */
+    RADMC_FIELD_T_GAS          = 5, /* gastemp(icell) */
+    RADMC_FIELD_N_ELECTRON     = 6, /* electron_numdens(icell) */
+    RADMC_FIELD_N_ION          = 7, /* ion_numdens(icell) */
+    /* sources_get_src_alp's src(inu, 1) and alp(inu), per cell, for some
+       frequencies (stellar sources, userdef_srcalp) */
+    RADMC_FIELD_CELL_SRC       = 8,
+    RADMC_FIELD_CELL_ALP       = 9,
     RADMC_NFIELDS
 };
 
@@ -158,6 +165,18 @@ enum {
     RADMC_TABLE_MRW_FREQ,    /* freq_nu, freq_dnu (nfreq, 2) */
     RADMC_TABLE_BC_EPS,      /* epsdist of the thermal boundaries (2, 3), as
                                 walk_full_path_* compute it */
+    /* Aligned grains at the camera's frequencies, as sources_init leaves
+       them */
+    RADMC_TABLE_CAM_ALIGN_MU,   /* sources_align_mu(munr) */
+    RADMC_TABLE_CAM_ALIGN_ORTH, /* sources_align_orth(munr, nfreq, nspec) */
+    RADMC_TABLE_CAM_ALIGN_PARA, /* sources_align_para(munr, nfreq, nspec) */
+    /* Second order, as sources_compute_snualphanu_at_vertices leaves them
+       (one frequency) */
+    RADMC_TABLE_VERTEX_SNU, /* sources_vertex_snu(nvertices_max, ns) */
+    RADMC_TABLE_VERTEX_ANU, /* sources_vertex_anu(nvertices_max) */
+    /* find_starlight_interpol at the camera's frequencies (stars as
+       spheres) */
+    RADMC_TABLE_CAM_STARLIGHT, /* (camera_nrfreq, nstars) */
     RADMC_NTABLES
 };
 enum {
@@ -166,6 +185,7 @@ enum {
     RADMC_ITABLE_STAR_SPHERE,   /* star_sphere (0/1) */
     RADMC_ITABLE_RAY_SPHIDX,    /* amrray_spheres_sphidx(nrleafs): spheres
                                    in the cell, 0 none, isph one, -1 more */
+    RADMC_ITABLE_CELL_CORNERS,  /* amr_cell_corners(2, 2, 2, ncells) */
     RADMC_NITABLES
 };
 
@@ -246,6 +266,103 @@ int radmc_engine_run_mono(int inu,
     long long                *nstop,
     char                     *msg,
     int                       len);
+
+/* A rectangular image (camera_make_rect_image
+   with camera_compute_one_pixel's sub-pixeling, dust only; Cartesian and
+   spherical grids). cam: camera_pointing_position (3), cos and sin of
+   posang, theta and phi, star_maxexterndist, then a local observer: 1 if
+   camera_localobserver, camera_observer_position (3),
+   camera_localobs_projection, cos and sin of camera_localobs_zenith; pix: nx,
+   ny, camera_nrrefine; zoom: camera_zoomcenter_x, _y, pdx, pdy,
+   camera_refine_criterion, camera_min_drr, _max_dangle, _min_dangle,
+   _spher_cavity_relres, camera_tracemode (1, -1 tracecolumn, -2 tracetau),
+   camera_tausurface (tausurf only), 1 with dust (rt_incl_dust; 0: no
+   kappa_a, kappa_s, scat), 1 with free-free (rt_incl_gascont and
+   _freefree), 1 to take src and alp from the fields CELL_SRC and CELL_ALP
+   instead, the frequency (0-based) of their first component, the Stokes
+   components ns (1; 4: camera_stokesvector), nrcellsmax, 1 with aligned
+   grains (alignment_mode; then the CAM_ALIGN tables and the GRAINALIGN
+   fields), camera_dir (3), camera_svec (3), 1 for second order (camera_
+   secondorder, inu0 == inu1; then the VERTEX tables, and for an oct-tree
+   CELL_CORNERS), sources_interpol_jnu (0/1), amr_xdim, _ydim, _zdim,
+   camera_maxdphi (spherical second order; 0: none), stars as spheres (0/1;
+   then RAY_SPHERES, CAM_STARLIGHT), camera_incl_stars,
+   camera_starsphere_nrpix. freq;
+   i0 (nfreq, ns) the initial
+   intensity; kappa_a, kappa_s (nfreq, nspec) as
+   sources_dustkappa_a, _s; scat (nsrc, nrcellsmax, ns): the scattering
+   source, nsrc 1 (monochromatic) or nfreq; nsrc 0: none. Frequencies
+   inu0..inu1 (0-based). image (nx, ny, nfreq, ns) as
+   camera_rect_image_iquv; stats: (sub)pixels traced
+   (camera_subpixeling_npixtot), used
+   (_npixfine), rays where Fortran would loop forever, 1 if a pixel needed
+   more refinement than allowed (camera_warn_resolution), 1 if the optical
+   depth exceeded 1e14 camera_tausurface (tausurf), rays where Fortran
+   stops finding the tau surface (STOP 9223). Needs the grid,
+   the fields RHO_DUST and T_DUST (with dust), T_GAS, N_ELECTRON and N_ION
+   (with free-free), and for spherical grids the
+   RADMC_TABLE_RAY_* tables. Returns 0 on success. */
+int radmc_engine_render_rect(const double *cam,
+    const int                             *pix,
+    const double                          *zoom,
+    int                                    nfreq,
+    int                                    inu0,
+    int                                    inu1,
+    const double                          *freq,
+    const double                          *i0,
+    const double                          *kappa_a,
+    const double                          *kappa_s,
+    const double                          *scat,
+    int                                    nsrc,
+    double                                *image,
+    long long                             *stats,
+    char                                  *msg,
+    int                                    len);
+
+/* The tau surface (camera_make_rect_image with tausurf): pixel centres only
+   (pix[2] unused), traced twice; zoom[9] -3, zoom[10] camera_tausurface.
+   image (nx, ny, nfreq) as camera_rect_image_iquv(:, :, :, 1) (only), the depth
+   of the surface (camera_dstop), xyz (nx, ny, nfreq, 3) as
+   camera_tausurface_x, _y, _z; -1e91 where a ray has none. Otherwise as
+   radmc_engine_render_rect. */
+int radmc_engine_render_tausurf(const double *cam,
+    const int                                *pix,
+    const double                             *zoom,
+    int                                       nfreq,
+    int                                       inu0,
+    int                                       inu1,
+    const double                             *freq,
+    const double                             *i0,
+    const double                             *kappa_a,
+    const double                             *kappa_s,
+    const double                             *scat,
+    int                                       nsrc,
+    double                                   *image,
+    double                                   *xyz,
+    long long                                *stats,
+    char                                     *msg,
+    int                                       len);
+
+/* Rays from image points pxy (n pairs px, py), as
+   camera_make_circ_image_sub traces them: no sub-pixeling; otherwise as
+   radmc_engine_render_rect (zoom[0..4] unused). image (n, nfreq, ns). */
+int radmc_engine_render_points(const double *cam,
+    int                                      n,
+    const double                            *pxy,
+    const double                            *zoom,
+    int                                      nfreq,
+    int                                      inu0,
+    int                                      inu1,
+    const double                            *freq,
+    const double                            *i0,
+    const double                            *kappa_a,
+    const double                            *kappa_s,
+    const double                            *scat,
+    int                                      nsrc,
+    double                                  *image,
+    long long                               *stats,
+    char                                    *msg,
+    int                                      len);
 
 #ifdef __cplusplus
 }

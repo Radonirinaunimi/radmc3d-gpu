@@ -272,10 +272,73 @@ struct DeviceCopies {
     }
 };
 
+// The grid and oct-tree on the device (tree: if has_tree)
+void on_device(radmc::RegularGrid &g,
+    radmc::Octree                 &t,
+    bool                           has_tree,
+    const radmc::Model            &md,
+    DeviceCopies                  &dc) {
+    for (int d = 0; d < 3; ++d) g.xi[d] = dc.copy(g.xi[d], g.n[d] + 1);
+    if (!has_tree) return;
+    const std::size_t nn = md.child0.size(), nc = md.node.size();
+    t.base   = g;
+    t.child0 = dc.copy(t.child0, nn), t.cell = dc.copy(t.cell, nn);
+    t.level = dc.copy(t.level, nn), t.ixyzf = dc.copy(t.ixyzf, 3 * nn);
+    t.nbr = dc.copy(t.nbr, 6 * nn), t.node = dc.copy(t.node, nc);
+}
+
+// f with device pointers: the fields' cached copies, the rest copied now
+radmc::Formal on_device(radmc::Formal f,
+    radmc::Model                     &md,
+    DeviceCopies                     &dc,
+    std::size_t                       nfreq) {
+    on_device(f.grid, f.tree, f.has_tree, md, dc);
+    f.freq = dc.copy(f.freq, nfreq);
+    for (auto *t : {&f.kappa_a,
+             &f.kappa_s,
+             &f.scatsrc,
+             &f.faces.sintsq1,
+             &f.faces.sintsq2,
+             &f.faces.costsq1,
+             &f.faces.costsq2,
+             &f.faces.sinp1,
+             &f.faces.sinp2,
+             &f.faces.cosp1,
+             &f.faces.cosp2,
+             &f.faces.edges,
+             &f.amu,
+             &f.aorth,
+             &f.apara,
+             &f.vsnu,
+             &f.vanu,
+             &f.spheres.s,
+             &f.starlight})
+        dc.copy(*t);
+    dc.copy(f.corners);
+    dc.copy(f.spheres.idx);
+    if (f.aligned) {
+        f.adir = md.field[RADMC_FIELD_GRAINALIGN_DIR].device();
+        f.aeff = md.field[RADMC_FIELD_GRAINALIGN_EFF].device();
+    }
+    if (f.nspec()) {
+        f.rho  = md.field[RADMC_FIELD_RHO_DUST].device();
+        f.temp = md.field[RADMC_FIELD_T_DUST].device();
+    }
+    if (f.calp.data) {
+        f.csrc = md.field[RADMC_FIELD_CELL_SRC].device();
+        f.calp = md.field[RADMC_FIELD_CELL_ALP].device();
+    }
+    if (f.ff) {
+        f.tgas = md.field[RADMC_FIELD_T_GAS].device();
+        f.ne   = md.field[RADMC_FIELD_N_ELECTRON].device();
+        f.ni   = md.field[RADMC_FIELD_N_ION].device();
+    }
+    return f;
+}
+
 // m with device pointers: the fields' cached copies, the rest copied now
 radmc::Mono on_device(radmc::Mono m, radmc::Model &md, DeviceCopies &dc) {
-    for (int d = 0; d < 3; ++d)
-        m.grid.xi[d] = dc.copy(m.grid.xi[d], m.grid.n[d] + 1);
+    on_device(m.grid, m.tree, m.has_tree, md, dc);
     for (auto *t : {&m.kappa_g,
              &m.pol.t.mui,
              &m.pol.t.zmatrix,
@@ -315,14 +378,6 @@ radmc::Mono on_device(radmc::Mono m, radmc::Model &md, DeviceCopies &dc) {
     dc.copy(m.stars.cell);
     dc.copy(m.spheres.idx);
     dc.copy(m.cellindex);
-    if (m.has_tree) {
-        const std::size_t nn = md.child0.size(), nc = md.node.size();
-        auto             &t = m.tree;
-        t.base              = m.grid;
-        t.child0 = dc.copy(t.child0, nn), t.cell = dc.copy(t.cell, nn);
-        t.level = dc.copy(t.level, nn), t.ixyzf = dc.copy(t.ixyzf, 3 * nn);
-        t.nbr = dc.copy(t.nbr, 6 * nn), t.node = dc.copy(t.node, nc);
-    }
     for (auto *t : {&m.faces.sintsq1,
              &m.faces.sintsq2,
              &m.faces.costsq1,
@@ -590,4 +645,286 @@ extern "C" int radmc_engine_run_thermal(long long nphot,
         std::snprintf(msg, len, "%s", e.what());
         return 1;
     }
+}
+
+namespace {
+
+// What both image calls share: the formal solution and camera from the
+// arguments, on the backend in use; run(exec, formal, camera, i0, warp)
+// traces
+template <class Run>
+int render_image(const double *cam,
+    const double              *zoom,
+    int                        nfreq,
+    const double              *freq,
+    const double              *i0,
+    const double              *kappa_a,
+    const double              *kappa_s,
+    const double              *scat,
+    int                        nsrc,
+    long long                 *stats,
+    char                      *msg,
+    int                        len,
+    Run                        run) {
+    try {
+        radmc::Model &md   = radmc::model();
+        const bool    dust = zoom[11] != 0; // else no dust is read
+        const auto    none = radmc::CellView<double>{nullptr, 0};
+        const auto    rho = dust ? md.field[RADMC_FIELD_RHO_DUST].host() : none;
+        const std::size_t nf = nfreq, ns = rho.ncomp;
+        radmc::Formal     f{
+            md.grid,
+            md.tree,
+            md.has_tree,
+            freq,
+            rho,
+            dust ? md.field[RADMC_FIELD_T_DUST].host() : none,
+            {kappa_a, nf, ns},
+            {kappa_s, nf, ns}
+        };
+        f.ns = int(zoom[15]), f.nfr = nf, f.scat_nc = std::size_t(zoom[16]);
+        if (nsrc && dust)
+            f.scatsrc = {scat, std::size_t(nsrc), f.scat_nc * f.ns};
+        if ((f.aligned = zoom[17] != 0)) {
+            f.amu   = md.table[RADMC_TABLE_CAM_ALIGN_MU].view();
+            f.aorth = md.table[RADMC_TABLE_CAM_ALIGN_ORTH].view();
+            f.apara = md.table[RADMC_TABLE_CAM_ALIGN_PARA].view();
+            f.adir  = md.field[RADMC_FIELD_GRAINALIGN_DIR].host();
+            f.aeff  = md.field[RADMC_FIELD_GRAINALIGN_EFF].host();
+            for (int d = 0; d < 3; ++d)
+                f.odir[d] = zoom[18 + d], f.osvec[d] = zoom[21 + d];
+        }
+        if ((f.second = zoom[24] != 0)) {
+            f.interpol_jnu = zoom[25] != 0;
+            for (int d = 0; d < 3; ++d) f.dim[d] = int(zoom[26 + d]);
+            f.maxdphi = zoom[29];
+            f.vsnu    = md.table[RADMC_TABLE_VERTEX_SNU].view();
+            f.vanu    = md.table[RADMC_TABLE_VERTEX_ANU].view();
+            if (md.has_tree)
+                f.corners = md.itable[RADMC_ITABLE_CELL_CORNERS].view();
+        }
+        if (zoom[30] != 0) { // stars as spheres
+            f.spheres    = md.spheres();
+            f.incl_stars = int(zoom[31]);
+            f.starlight  = md.table[RADMC_TABLE_CAM_STARLIGHT].view();
+        }
+        if (zoom[13] != 0) {
+            f.csrc  = md.field[RADMC_FIELD_CELL_SRC].host();
+            f.calp  = md.field[RADMC_FIELD_CELL_ALP].host();
+            f.cinu0 = int(zoom[14]);
+        }
+        if ((f.ff = zoom[12] != 0)) {
+            f.tgas = md.field[RADMC_FIELD_T_GAS].host();
+            f.ne   = md.field[RADMC_FIELD_N_ELECTRON].host();
+            f.ni   = md.field[RADMC_FIELD_N_ION].host();
+        }
+        if (md.grid.coord >= 100) f.faces = md.spher_faces();
+        f.min_drr = zoom[5], f.max_dangle = zoom[6], f.min_dangle = zoom[7];
+        f.cavity_relres = zoom[8], f.mode = int(zoom[9]);
+        radmc::Camera c{
+            {cam[0], cam[1], cam[2]},
+            cam[3],
+            cam[4],
+            cam[5],
+            cam[6],
+            cam[7],
+            cam[8],
+            0
+        };
+        c.local = cam[10] != 0, c.proj = int(cam[14]);
+        for (int d = 0; d < 3; ++d) c.obs[d] = cam[11 + d];
+        c.zcs = cam[15], c.zsn = cam[16];
+        c.shift = radmc::camera_shift(md.grid, c, cam[9]);
+        // camera_compute_one_pixel's refinement around stars as spheres
+        const radmc::PixelStars  pst{md.spheres(), zoom[32]};
+        const radmc::PixelStars *ps =
+            zoom[30] != 0 && zoom[31] == 1 ? &pst : nullptr;
+        radmc::RectStats st;
+        if (backend_in_use == RADMC_BACKEND_CUDA) {
+#ifdef RADMC_CUDA
+            // a thread per ray, or a warp per ray (each lane every 32nd
+            // frequency) where that fills the GPU better: from 16
+            // frequencies if the rays fit in its resident threads, else
+            // from 128 (measured, RTX 5070 Ti)
+            int dev, sms, tpsm;
+            RADMC_CUDA_CHECK(cudaGetDevice(&dev));
+            RADMC_CUDA_CHECK(cudaDeviceGetAttribute(&sms,
+                cudaDevAttrMultiProcessorCount,
+                dev));
+            RADMC_CUDA_CHECK(cudaDeviceGetAttribute(&tpsm,
+                cudaDevAttrMaxThreadsPerMultiProcessor,
+                dev));
+            DeviceCopies dc;
+            st = run(radmc::Cuda{},
+                on_device(f, md, dc, nf),
+                c,
+                dc.copy(i0, nf * f.ns),
+                radmc::WarpRule{std::size_t(sms) * tpsm, 16, 128},
+                ps);
+#endif
+        } else st = run(radmc::Host{}, f, c, i0, radmc::WarpRule{}, ps);
+        stats[0] = st.npixtot, stats[1] = st.npixfine, stats[2] = st.nstuck;
+        stats[3] = st.warn, stats[4] = st.tauwarn, stats[5] = st.nbadtau;
+        return 0;
+    } catch (const std::exception &e) {
+        std::snprintf(msg, len, "%s", e.what());
+        return 1;
+    }
+}
+
+} // namespace
+
+extern "C" int radmc_engine_render_rect(const double *cam,
+    const int                                        *pix,
+    const double                                     *zoom,
+    int                                               nfreq,
+    int                                               inu0,
+    int                                               inu1,
+    const double                                     *freq,
+    const double                                     *i0,
+    const double                                     *kappa_a,
+    const double                                     *kappa_s,
+    const double                                     *scat,
+    int                                               nsrc,
+    double                                           *image,
+    long long                                        *stats,
+    char                                             *msg,
+    int                                               len) {
+    const radmc::RectImage
+        im{pix[0], pix[1], zoom[0], zoom[1], zoom[2], zoom[3], pix[2], zoom[4]};
+    return render_image(cam,
+        zoom,
+        nfreq,
+        freq,
+        i0,
+        kappa_a,
+        kappa_s,
+        scat,
+        nsrc,
+        stats,
+        msg,
+        len,
+        [&](auto                     e,
+            const radmc::Formal     &f,
+            const radmc::Camera     &c,
+            const double            *in,
+            radmc::WarpRule          w,
+            const radmc::PixelStars *ps) {
+            return radmc::render_rect(e,
+                f,
+                c,
+                im,
+                nfreq,
+                inu0,
+                inu1,
+                in,
+                image,
+                w,
+                ps);
+        });
+}
+
+extern "C" int radmc_engine_render_tausurf(const double *cam,
+    const int                                           *pix,
+    const double                                        *zoom,
+    int                                                  nfreq,
+    int                                                  inu0,
+    int                                                  inu1,
+    const double                                        *freq,
+    const double                                        *i0,
+    const double                                        *kappa_a,
+    const double                                        *kappa_s,
+    const double                                        *scat,
+    int                                                  nsrc,
+    double                                              *image,
+    double                                              *xyz,
+    long long                                           *stats,
+    char                                                *msg,
+    int                                                  len) {
+    const radmc::RectImage
+        im{pix[0], pix[1], zoom[0], zoom[1], zoom[2], zoom[3], 0, zoom[4]};
+    return render_image(cam,
+        zoom,
+        nfreq,
+        freq,
+        i0,
+        kappa_a,
+        kappa_s,
+        scat,
+        nsrc,
+        stats,
+        msg,
+        len,
+        [&](auto                 e,
+            const radmc::Formal &f,
+            const radmc::Camera &c,
+            const double        *in,
+            radmc::WarpRule      w,
+            const radmc::PixelStars *) { // no stars refinement
+            return radmc::render_tausurf(e,
+                f,
+                c,
+                im,
+                zoom[10],
+                nfreq,
+                inu0,
+                inu1,
+                in,
+                image,
+                xyz,
+                w);
+        });
+}
+
+extern "C" int radmc_engine_render_points(const double *cam,
+    int                                                 n,
+    const double                                       *pxy,
+    const double                                       *zoom,
+    int                                                 nfreq,
+    int                                                 inu0,
+    int                                                 inu1,
+    const double                                       *freq,
+    const double                                       *i0,
+    const double                                       *kappa_a,
+    const double                                       *kappa_s,
+    const double                                       *scat,
+    int                                                 nsrc,
+    double                                             *image,
+    long long                                          *stats,
+    char                                               *msg,
+    int                                                 len) {
+    return render_image(cam,
+        zoom,
+        nfreq,
+        freq,
+        i0,
+        kappa_a,
+        kappa_s,
+        scat,
+        nsrc,
+        stats,
+        msg,
+        len,
+        [&](auto                 e,
+            const radmc::Formal &f,
+            const radmc::Camera &c,
+            const double        *in,
+            radmc::WarpRule      w,
+            const radmc::PixelStars *) { // no stars refinement
+            radmc::Buffer<radmc::SubPixel> h(n);
+            for (int p = 0; p < n; ++p)
+                h.data()[p] = {pxy[2 * p], pxy[2 * p + 1], 0, 0};
+            return radmc::render_points(e,
+                f,
+                c,
+                std::move(h),
+                0,
+                0,
+                nfreq,
+                inu0,
+                inu1,
+                in,
+                image,
+                w);
+        });
 }

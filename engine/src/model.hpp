@@ -3,6 +3,7 @@
 #pragma once
 
 #include <radmc/buffer.hpp>
+#include <radmc/camera.hpp>
 #include <radmc/dust.hpp>
 #include <radmc/emission.hpp>
 #include <radmc/emit.hpp>

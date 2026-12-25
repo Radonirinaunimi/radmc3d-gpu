@@ -1086,6 +1086,13 @@ subroutine camera_set_ray_stars_pntsrc(istar,x,y,z,dirx,diry,dirz,px,py,distance
      zbk   = z - camera_pointing_position(3)
      py    = camera_observer_cos_theta * ybk + camera_observer_sin_theta * zbk
      !
+     ! And undo the position angle, which camera_set_ray applies first
+     !
+     xbk   = px
+     ybk   = py
+     px    = camera_pointing_cos_posang * xbk - camera_pointing_sin_posang * ybk
+     py    = camera_pointing_sin_posang * xbk + camera_pointing_cos_posang * ybk
+     !
      ! The distance is infinite
      ! 
      distance = 1d99
@@ -2876,6 +2883,11 @@ recursive subroutine camera_compute_one_pixel(nrfreq,inu0,inu1,px,py,pdx,pdy,  &
      ! continue to refine
      !
      if((camera_incl_stars.eq.1).and.(istar.ne.0)) then
+        !
+        ! The sub-pixels of a star get one refinement level less, as
+        ! those of the grid (idum was not set here)
+        !
+        idum = nrrefine-1
         if(istar.gt.0) then
            !
            ! There is precisely 1 star that contributes to this pixel

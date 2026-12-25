@@ -29,6 +29,9 @@ CASES = [
     ),
     ("run_simple_1", "image lambda 1000 incl 40 pointau 3 -2 1" + ONE, {}),
     ("run_simple_1", "image lambdarange 5 2000 nlam 4 incl 70" + ONE, {}),
+    # on a GPU a warp per ray (>= 16 frequencies, few pixels), > 32: lanes
+    # take several
+    ("run_simple_1", "image lambdarange 5 2000 nlam 40 incl 70" + ONE, {}),
     ("run_simple_1", IMAGE + " nostar", {}),
     ("run_simple_1", "sed incl 45 phi 10", {}),
     ("run_simple_1", IMAGE + ONE, {"external": True}),

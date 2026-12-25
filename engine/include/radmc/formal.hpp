@@ -75,7 +75,8 @@ formal_step(const Formal &f, int c, int inu, double ds, double &intensity) {
 // crosses to intensity[inu0..inu1] (which holds what enters the ray), at
 // Fortran's positions and path lengths. Returns celldxmin, the size of
 // the smallest cell crossed; stuck (if given) is set if a corner took more
-// than max_corner_nudges moves, where Fortran loops forever.
+// than max_corner_nudges moves, where Fortran loops forever. With step > 1
+// only every step-th frequency from inu0 (one lane of a warp-per-ray).
 RADMC_HD double formal_trace(const Formal &f,
     const double                           pos[3],
     const double                           dir[3],
@@ -83,7 +84,8 @@ RADMC_HD double formal_trace(const Formal &f,
     int                                    inu0,
     int                                    inu1,
     double                                *intensity,
-    bool                                  *stuck = nullptr) {
+    bool                                  *stuck = nullptr,
+    int                                    step  = 1) {
     RayState r{
         {pos[0], pos[1], pos[2]},
         {dir[0], dir[1], dir[2]},
@@ -108,7 +110,7 @@ RADMC_HD double formal_trace(const Formal &f,
                                     (r.pos[1] - p[1]) * (r.pos[1] - p[1]) +
                                     (r.pos[2] - p[2]) * (r.pos[2] - p[2]));
         if (c >= 0) // outside, Fortran's src = alp = 0 leave it as it is
-            for (int inu = inu0; inu <= inu1; ++inu)
+            for (int inu = inu0; inu <= inu1; inu += step)
                 formal_step(f, c, inu, ds, intensity[inu]);
         dsend = dsend - ds;
         // Stopped inside a cell (an observer inside the grid): Fortran's

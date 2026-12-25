@@ -665,7 +665,21 @@ extern "C" int radmc_engine_render_rect(const double *cam,
         radmc::Buffer<int>     stuck(npix);
         if (backend_in_use == RADMC_BACKEND_CUDA) {
 #ifdef RADMC_CUDA
-            // one thread per pixel; only frequencies inu0..inu1 come back
+            // a thread per pixel, or a warp per pixel (each lane every 32nd
+            // frequency) where that fills the GPU better: from 16
+            // frequencies if the pixels fit in its resident threads, else
+            // from 128 (measured, RTX 5070 Ti). Only inu0..inu1 come back.
+            int dev, sms, tpsm;
+            RADMC_CUDA_CHECK(cudaGetDevice(&dev));
+            RADMC_CUDA_CHECK(cudaDeviceGetAttribute(&sms,
+                cudaDevAttrMultiProcessorCount,
+                dev));
+            RADMC_CUDA_CHECK(cudaDeviceGetAttribute(&tpsm,
+                cudaDevAttrMaxThreadsPerMultiProcessor,
+                dev));
+            const int  nfr = inu1 - inu0 + 1;
+            const bool warp =
+                nfr >= (npix <= std::size_t(sms) * tpsm ? 16 : 128);
             using DBuf = radmc::Buffer<double, radmc::Space::Device>;
             DeviceCopies  dc;
             const auto    df = on_device(f, md, dc, nf);
@@ -683,7 +697,8 @@ extern "C" int radmc_engine_render_rect(const double *cam,
                 dimg.data(),
                 dx.data(),
                 ds.data(),
-                work.data());
+                work.data(),
+                warp ? 32 : 1);
             const std::size_t o = npix * inu0, n = npix * (inu1 - inu0 + 1);
             RADMC_CUDA_CHECK(cudaMemcpy(image + o,
                 dimg.data() + o,

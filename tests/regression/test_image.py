@@ -16,6 +16,9 @@ pytestmark = pytest.mark.fortran
 # cells (npix 100 over 10 AU)
 IMAGE = "image lambda 1000 incl 60 phi 30 npix 40"
 ONE = " nofluxcons"
+LOCOBS = (
+    "image lambda 1000 locobsau 5 -3 40 pointau 0 0 0 npix 20 sizeradian 0.6"
+)
 CASES = [
     ("run_simple_1", IMAGE, {}),
     ("run_simple_1", IMAGE + ONE, {}),
@@ -79,7 +82,39 @@ CASES = [
     ("spher3dx", "image circ lambda 10 incl 110 phi 70", {}),
     ("run_spher2d_1", "sed circ incl 45", {}),
     ("run_simple_1", "sed incl 45 phi 10 useapert dpc 1", {"aperture": True}),
+    # camera options; a local observer (angles; Fortran: nofluxcons only)
+    ("run_spher2d_1", "image lambda 100 incl 60 npix 30 sloppy", {}),
+    (
+        "run_simple_1",
+        "image lambda 1000 incl 20 zoomau -5 10 -3 6 npixx 30 npixy 25 truepix",
+        {"stops": "Non-square pixels not allowed"},
+    ),
+    ("run_simple_1", "image lambda 1000 incl 40 pointpc 2e-5 0 0" + ONE, {}),
+    ("run_simple_1", LOCOBS + ONE, {}),
+    ("run_simple_1", LOCOBS + " projection 2 zenith 20 posang 30" + ONE, {}),
+    (
+        "run_spher2d_1",
+        "image lambda 100 locobsau 30 20 10 npix 20 sizeradian 2" + ONE,
+        {},
+    ),
+    (
+        "run_spher2d_1",
+        "image lambda 10 locobsau 0 300 300 pointau 0 0 0 npix 24 "
+        "sizeradian 1 projection 2" + ONE,
+        {},
+    ),
+    # where Fortran stops, the engine leaves it to Fortran
+    (
+        "run_simple_1",
+        "image lambda 1000 locobsau 1 2 3 npix 20 sizeradian 2" + ONE,
+        {"stops": "STOP 1031"},
+    ),
     # traced in Fortran
+    (
+        "run_simple_1",
+        "image lambda 1000 incl 60 npix 8 diag_subpix",
+        {"fortran": "diag_subpix"},
+    ),
     ("run_simple_1", IMAGE + " stokes", {"fortran": "Stokes vectors"}),
     (
         "run_simple_1",
@@ -129,11 +164,17 @@ def test_image(model, command, keys, radmc3d, tmp_path):
             if keys.get(k):
                 globals()[k](d)
         r = run([radmc3d, *command.split(), "setthreads", "4"], d)
+        if "stops" in keys:
+            assert keys["stops"] in r.stderr + r.stdout
+            continue
         assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-3000:]
         f = "spectrum.out" if command.startswith("sed") else "image.out"
         if command.startswith("image circ"):
             f = "circimage.out"
         out[be], text[be] = (d / f).read_bytes(), r.stdout
+
+    if "stops" in keys:
+        return
 
     # sub-pixeling diagnostics and resolution warnings, as Fortran's
     def diag(t):

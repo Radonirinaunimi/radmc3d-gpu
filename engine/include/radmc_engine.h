@@ -250,14 +250,16 @@ int radmc_engine_run_mono(int inu,
 /* A rectangular image of an observer at infinity (camera_make_rect_image
    with camera_compute_one_pixel's sub-pixeling, dust only; Cartesian and
    spherical grids). cam: camera_pointing_position (3), cos and sin of
-   posang, theta and phi, star_maxexterndist; pix: nx, ny, camera_nrrefine;
-   zoom: camera_zoomcenter_x, _y, pdx, pdy, camera_refine_criterion,
-   camera_min_drr, _max_dangle, _min_dangle, _spher_cavity_relres. freq, i0
-   (initial intensity) per frequency; kappa_a, kappa_s (nfreq, nspec) as
-   sources_dustkappa_a, _s; scat (nsrc, ncells): the scattering source, nsrc
-   1 (monochromatic) or nfreq; nsrc 0: none. Frequencies inu0..inu1
-   (0-based). image (nx, ny, nfreq) as camera_rect_image_iquv(:, :, :, 1);
-   stats: (sub)pixels traced (camera_subpixeling_npixtot), used
+   posang, theta and phi, star_maxexterndist, then a local observer: 1 if
+   camera_localobserver, camera_observer_position (3),
+   camera_localobs_projection, cos and sin of camera_localobs_zenith; pix: nx,
+   ny, camera_nrrefine; zoom: camera_zoomcenter_x, _y, pdx, pdy,
+   camera_refine_criterion, camera_min_drr, _max_dangle, _min_dangle,
+   _spher_cavity_relres. freq, i0 (initial intensity) per frequency; kappa_a,
+   kappa_s (nfreq, nspec) as sources_dustkappa_a, _s; scat (nsrc, ncells): the
+   scattering source, nsrc 1 (monochromatic) or nfreq; nsrc 0: none. Frequencies
+   inu0..inu1 (0-based). image (nx, ny, nfreq) as camera_rect_image_iquv(:, :,
+   :, 1); stats: (sub)pixels traced (camera_subpixeling_npixtot), used
    (_npixfine), rays where Fortran would loop forever, 1 if a pixel needed
    more refinement than allowed (camera_warn_resolution). Needs the grid,
    the fields RHO_DUST and T_DUST, and for spherical grids the

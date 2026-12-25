@@ -159,8 +159,11 @@ RADMC_HD double formal_trace(const Formal &f,
                               : next_crossing_cart(f.grid, r, dsend));
         if (stuck && s.nudges > max_corner_nudges) *stuck = true;
         // spherical: arrived once a ray outside does not (re-)enter (it may
-        // cross the inner cavity)
-        arrived = spher ? c < 0 && r.cell < 0 && s.sphere == 0 : r.cell < 0;
+        // cross the inner cavity); or it stops inside a cell (at distance:
+        // a local observer in the grid; Cartesian grids: where Fortran's
+        // loop goes on and stops, STOP 1031, so the bridge leaves it to it)
+        arrived = (c >= 0 && s.icross == 0 && s.sphere == 0) ||
+                  (spher ? c < 0 && r.cell < 0 && s.sphere == 0 : r.cell < 0);
         if (spher) celldxmin = spher_celldx(f, r, celldxmin);
         else if (f.has_tree && !arrived) {
             const int lev = f.tree.level[f.tree.node[r.cell]];
@@ -174,9 +177,6 @@ RADMC_HD double formal_trace(const Formal &f,
             for (int inu = inu0; inu <= inu1; inu += step)
                 formal_step(f, c, inu, ds, intensity[inu]);
         dsend = dsend - ds;
-        // Stopped inside a cell (an observer inside the grid): Fortran's
-        // stepper keeps the cell, and its loop goes on with ds = 0 forever
-        if (dsend <= 0) break;
     }
     if (spher) return celldxmin;
     return (f.grid.xi[0][1] - f.grid.xi[0][0]) / double(1 << deepest);

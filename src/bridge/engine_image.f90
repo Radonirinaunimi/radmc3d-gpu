@@ -48,7 +48,7 @@ function engine_image(circ,inu0,inu1,pdx,pdy) result(done)
           inu0,inu1,freq,i0,kappa_a,kappa_s,scat,nsrc,image,stats,msg,len) &
           bind(c)
        import :: c_int, c_long_long, c_double, c_char
-       real(c_double) :: cam(10),zoom(9),freq(*),i0(*),kappa_a(*)
+       real(c_double) :: cam(17),zoom(9),freq(*),i0(*),kappa_a(*)
        real(c_double) :: kappa_s(*),scat(*),image(*)
        integer(c_int) :: pix(3)
        integer(c_int), value :: nfreq,inu0,inu1,nsrc,len
@@ -59,7 +59,7 @@ function engine_image(circ,inu0,inu1,pdx,pdy) result(done)
           nfreq,inu0,inu1,freq,i0,kappa_a,kappa_s,scat,nsrc,image,stats, &
           msg,len) bind(c)
        import :: c_int, c_long_long, c_double, c_char
-       real(c_double) :: cam(10),pxy(*),zoom(9),freq(*),i0(*),kappa_a(*)
+       real(c_double) :: cam(17),pxy(*),zoom(9),freq(*),i0(*),kappa_a(*)
        real(c_double) :: kappa_s(*),scat(*),image(*)
        integer(c_int), value :: n,nfreq,inu0,inu1,nsrc,len
        integer(c_long_long) :: stats(4)
@@ -68,16 +68,18 @@ function engine_image(circ,inu0,inu1,pdx,pdy) result(done)
   end interface
   character(len=256,kind=c_char) :: msg
   character(len=80) :: why
-  double precision :: cam(10),zoom(9),i0(camera_nrfreq),none(1)
+  double precision :: cam(17),zoom(9),i0(camera_nrfreq),none(1)
   integer(c_long_long) :: stats(4)
   double precision, allocatable :: pxy(:,:),img(:,:,:)
   integer :: inu,nsrc,ierr,ir,iphi
+  double precision :: dum
   !
   done = .false.
   if(compute_backend.eq.0) return
   why = ''
   if((igrid_type.ge.100).or.(igrid_coord.ge.200)) why = 'cylindrical or unstructured grids'
-  if(camera_localobserver) why = 'the local observer'
+  if(circ.and.camera_localobserver) why = 'the local observer'
+  if(camera_diagnostics_subpix) why = 'diag_subpix'
   if(camera_tracemode.ne.1) why = 'tracetau or tracecolumn'
   if(camera_secondorder) why = 'second-order ray tracing'
   if(camera_stokesvector) why = 'Stokes vectors'
@@ -91,6 +93,21 @@ function engine_image(circ,inu0,inu1,pdx,pdy) result(done)
   if(dust_2daniso) why = 'the 2-D scattering mode'
   if(star_sphere.and.(camera_incl_stars.ne.0)) why = 'stars as spheres'
   if(debug_check_all.ne.0) why = 'self-checks'
+  ! Where Fortran stops (camera_compute_one_pixel), it stops itself
+  if((.not.circ).and.(abs(pdx-pdy).gt.1.d-6*(pdx+pdy))) why = 'stop'
+  if(camera_localobserver.and.(.not.circ)) then
+     ! Where Fortran stops (camera_set_ray, a local observer inside a
+     ! Cartesian grid), it stops itself
+     if(camera_localobs_projection.eq.1) then
+        dum = ((camera_image_nx-1)*0.5d0*pdx+abs(camera_zoomcenter_x))**2 + &
+              ((camera_image_ny-1)*0.5d0*pdy+abs(camera_zoomcenter_y))**2
+        if(dum.gt.10.d0) why = 'stop'
+     endif
+     if((igrid_coord.lt.100).and.                                       &
+        all(camera_observer_position.ge.amr_grid_xi(1,1:3)).and.        &
+        all(camera_observer_position.le.(/amr_grid_xi(amr_grid_nx+1,1), &
+        amr_grid_xi(amr_grid_ny+1,2),amr_grid_xi(amr_grid_nz+1,3)/))) why = 'stop'
+  endif
   if(scattering_mode.ge.1) then
      ! Where Fortran stops (camera_serial_raytrace), it stops itself
      if(.not.allocated(mcscat_scatsrc_iquv)) why = 'stop'
@@ -119,7 +136,11 @@ function engine_image(circ,inu0,inu1,pdx,pdy) result(done)
           camera_pointing_position(3),camera_pointing_cos_posang,      &
           camera_pointing_sin_posang,camera_observer_cos_theta,        &
           camera_observer_sin_theta,camera_observer_cos_phi,           &
-          camera_observer_sin_phi,star_maxexterndist/)
+          camera_observer_sin_phi,star_maxexterndist,                  &
+          merge(1.d0,0.d0,camera_localobserver),camera_observer_position, &
+          dble(camera_localobs_projection),                            &
+          cos(camera_localobs_zenith/57.295780d0),                     &
+          sin(camera_localobs_zenith/57.295780d0)/)
   zoom = (/camera_zoomcenter_x,camera_zoomcenter_y,pdx,pdy,               &
           camera_refine_criterion,camera_min_drr,camera_max_dangle,       &
           camera_min_dangle,camera_spher_cavity_relres/)

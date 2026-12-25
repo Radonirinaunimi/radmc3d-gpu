@@ -671,6 +671,9 @@ int render_image(const double *cam,
             cam[8],
             0
         };
+        c.local = cam[10] != 0, c.proj = int(cam[14]);
+        for (int d = 0; d < 3; ++d) c.obs[d] = cam[11 + d];
+        c.zcs = cam[15], c.zsn = cam[16];
         c.shift = radmc::camera_shift(md.grid, c, cam[9]);
         radmc::RectStats st;
         if (backend_in_use == RADMC_BACKEND_CUDA) {

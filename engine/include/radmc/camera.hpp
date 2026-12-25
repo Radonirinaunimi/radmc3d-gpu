@@ -1,7 +1,7 @@
-// The camera of an observer at infinity: camera_set_ray (camera module),
-// with the same arithmetic, and the pixel loop of camera_make_rect_image
-// with camera_compute_one_pixel's sub-pixeling. Not yet: the local
-// observer, stars as spheres.
+// The camera: camera_set_ray (camera module), with the same arithmetic,
+// for an observer at infinity or a local one, and the pixel loop of
+// camera_make_rect_image with camera_compute_one_pixel's sub-pixeling.
+// Not yet: stars as spheres.
 #pragma once
 #include <cmath>
 #include <cstring>
@@ -16,14 +16,19 @@ struct Camera {
     double cpa, spa, ct, st; // cos and sin of posang and theta
     double cph, sph;         // and of phi
     double shift;            // how far back rays start: camera_shift
+    // a local observer (camera_localobserver) at obs: projection
+    // camera_localobs_projection, cos and sin of camera_localobs_zenith
+    bool   local = false;
+    double obs[3]{};
+    int    proj = 1;
+    double zcs = 1, zsn = 0;
 };
 
 // camera_set_ray's distance from the pointing position at which rays start
 inline double
 camera_shift(const RegularGrid &g, const Camera &c, double maxexterndist) {
-    double shift = std::sqrt(c.pointing[0] * c.pointing[0] +
-                             c.pointing[1] * c.pointing[1] +
-                             c.pointing[2] * c.pointing[2]);
+    const double *o     = c.local ? c.obs : c.pointing;
+    double        shift = std::sqrt(o[0] * o[0] + o[1] * o[1] + o[2] * o[2]);
     if (maxexterndist > 0) shift = shift + 2 * maxexterndist;
     auto ext = [&](int d) {
         return std::fmax(std::fabs(g.xi[d][0]), std::fabs(g.xi[d][g.n[d]]));
@@ -40,26 +45,51 @@ camera_shift(const RegularGrid &g, const Camera &c, double maxexterndist) {
     return shift * 3;
 }
 
-// The ray of image point (px, py): start pos, direction dir (towards the
-// observer); its distance is infinite (1e99)
-RADMC_HD void camera_ray(const Camera &c,
-    double                             px,
-    double                             py,
-    double                             pos[3],
-    double                             dir[3]) {
-    double x = px, y = py, z = 0, xbk = x, ybk = y, zbk;
-    x   = c.cpa * xbk + c.spa * ybk;
-    y   = -c.spa * xbk + c.cpa * ybk;
-    ybk = y, zbk = z;
-    y   = c.ct * ybk - c.st * zbk;
-    z   = c.st * ybk + c.ct * zbk;
-    xbk = x, ybk = y;
-    x         = c.cph * xbk + c.sph * ybk;
-    y         = -c.sph * xbk + c.cph * ybk;
-    x         = x + c.pointing[0];
-    y         = y + c.pointing[1];
-    z         = z + c.pointing[2];
-    double dx = 0, dy = 0, dz = 1;
+// The ray of image point (px, py) (a local observer: angles): start pos,
+// direction dir (towards the observer); returns its distance (1e99: at
+// infinity)
+RADMC_HD double camera_ray(const Camera &c,
+    double                               px,
+    double                               py,
+    double                               pos[3],
+    double                               dir[3]) {
+    double x, y, z, dx = 0, dy = 0, dz = 1, xbk, ybk, zbk, distance = 1e99;
+    if (c.local) {
+        x = c.obs[0], y = c.obs[1], z = c.obs[2];
+        if (c.proj == 1) { // the caller has checked px^2 + py^2 <= 10
+            dx = -px, dy = -py;
+            double dum = dx * dx + dy * dy;
+            dum        = 1.0 / std::sqrt(dum + 1.0);
+            dx = dx * dum, dy = dy * dum, dz = dum;
+        } else {
+            double dum = std::sqrt(px * px + py * py);
+            if (dum > 0) {
+                dx = -px / dum, dy = -py / dum, dz = std::cos(dum);
+                dum = std::sin(dum);
+                dx = dx * dum, dy = dy * dum;
+            }
+        }
+        ybk = dy, zbk = dz;
+        dy       = c.zcs * ybk - c.zsn * zbk;
+        dz       = c.zsn * ybk + c.zcs * zbk;
+        distance = c.shift;
+        xbk = dx, ybk = dy;
+        dx = c.cpa * xbk + c.spa * ybk;
+        dy = -c.spa * xbk + c.cpa * ybk;
+    } else {
+        x = px, y = py, z = 0, xbk = x, ybk = y;
+        x   = c.cpa * xbk + c.spa * ybk;
+        y   = -c.spa * xbk + c.cpa * ybk;
+        ybk = y, zbk = z;
+        y   = c.ct * ybk - c.st * zbk;
+        z   = c.st * ybk + c.ct * zbk;
+        xbk = x, ybk = y;
+        x = c.cph * xbk + c.sph * ybk;
+        y = -c.sph * xbk + c.cph * ybk;
+        x = x + c.pointing[0];
+        y = y + c.pointing[1];
+        z = z + c.pointing[2];
+    }
     ybk = dy, zbk = dz;
     dy  = c.ct * ybk - c.st * zbk;
     dz  = c.st * ybk + c.ct * zbk;
@@ -69,6 +99,7 @@ RADMC_HD void camera_ray(const Camera &c,
     pos[0] = x - c.shift * dx, pos[1] = y - c.shift * dy;
     pos[2] = z - c.shift * dz;
     dir[0] = dx, dir[1] = dy, dir[2] = dz;
+    return distance;
 }
 
 struct RectImage {
@@ -124,11 +155,11 @@ void trace_pixels(Exec e,
             const std::size_t p = t / lanes;
             const int         l = int(t % lanes);
             double            pos[3], dir[3], *in = out + p * nfreq;
-            camera_ray(c, sp[p].px, sp[p].py, pos, dir);
+            const double dist = camera_ray(c, sp[p].px, sp[p].py, pos, dir);
             for (int i = inu0 + l; i <= inu1; i += lanes) in[i] = i0[i];
             bool         s = false;
             const double dx =
-                formal_trace(f, pos, dir, 1e99, inu0 + l, inu1, in, &s, lanes);
+                formal_trace(f, pos, dir, dist, inu0 + l, inu1, in, &s, lanes);
             if (l == 0) dxmin[p] = dx, stuck[p] = s;
         });
 }

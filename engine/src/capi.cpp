@@ -13,11 +13,15 @@
 #ifdef _OPENMP
 #include <omp.h>
 #endif
+#ifdef RADMC_MPI
+#include <mpi.h>
+#endif
 
 namespace {
 
 int         backend_in_use = RADMC_BACKEND_CPU; // set by radmc_engine_init
 long long   countwrite     = 0;                 // radmc_engine_set_countwrite
+int         local_rank     = 0; // MPI rank on this node: picks the GPU
 
 std::string describe(int backend) {
     if (backend == RADMC_BACKEND_CPU) {
@@ -34,6 +38,7 @@ std::string describe(int backend) {
 #ifdef RADMC_CUDA
     int n = 0, dev = 0;
     RADMC_CUDA_CHECK(cudaGetDeviceCount(&n));
+    if (local_rank) RADMC_CUDA_CHECK(cudaSetDevice(local_rank % n));
     RADMC_CUDA_CHECK(cudaGetDevice(&dev));
     RADMC_CUDA_CHECK(cudaFree(nullptr)); // creates the context now
     cudaDeviceProp p;
@@ -194,7 +199,38 @@ radmc_engine_set_itable(int id, const int *a, long long n0, long long n1) {
 
 extern "C" void radmc_engine_set_countwrite(long long n) { countwrite = n; }
 
-extern "C" int  radmc_engine_init(int abi, int backend, char *msg, int len) {
+extern "C" void radmc_engine_mpi_start(int *rank, int *size) {
+    *rank = local_rank; // 0 without MPI
+    *size = 1;
+#ifdef RADMC_MPI
+    int started = 0, level = 0;
+    MPI_Initialized(&started);
+    // MPI is called from the main thread only, OpenMP threads may run
+    if (!started)
+        MPI_Init_thread(nullptr, nullptr, MPI_THREAD_FUNNELED, &level);
+    MPI_Comm_rank(MPI_COMM_WORLD, rank);
+    MPI_Comm_size(MPI_COMM_WORLD, size);
+    MPI_Comm node;
+    MPI_Comm_split_type(MPI_COMM_WORLD,
+        MPI_COMM_TYPE_SHARED,
+        0,
+        MPI_INFO_NULL,
+        &node);
+    MPI_Comm_rank(node, &local_rank);
+    MPI_Comm_free(&node);
+#endif
+}
+
+extern "C" void radmc_engine_mpi_stop() {
+#ifdef RADMC_MPI
+    int started = 0, ended = 0;
+    MPI_Initialized(&started);
+    MPI_Finalized(&ended);
+    if (started && !ended) MPI_Finalize();
+#endif
+}
+
+extern "C" int radmc_engine_init(int abi, int backend, char *msg, int len) {
     int         status = 1;
     std::string text;
     try {

@@ -304,7 +304,9 @@ program radmc3d
   call userdef_defaults()
   !
   ! Very first action after defaults is: interpret command line options
+  ! (after starting MPI, if radmc3d was built with it)
   ! 
+  call engine_mpi_start()
   call interpet_command_line_options(gotit,.false.,quit)
   if(.not.gotit) goto 700
   !
@@ -316,7 +318,7 @@ program radmc3d
      stdo = 110
      open(unit=stdo,file='radmc3d.out')
      fflo = 6
-  else
+  elseif(engine_rank.eq.0) then
      open(unit=1,file='radmc3d.out')
      write(1,*) 'Standard output went to screen...'
      close(1)
@@ -683,7 +685,7 @@ program radmc3d
   ! must return after each action. 
   !
   itask = 1
-  quit = .false.
+  quit = engine_rank.ne.0    ! The other MPI ranks only did the setup
   do while(.not.quit) 
      !
      ! If in child process, then receive commands from the parent.
@@ -2236,6 +2238,7 @@ program radmc3d
   endif
   !
 700 continue
+  call engine_mpi_stop()
   !
 end program radmc3d
 

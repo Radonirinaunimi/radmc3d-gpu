@@ -11,9 +11,10 @@
 !=======================================================================
 module engine_bridge
   use iso_c_binding
-  use constants_module, only: stdo
+  use constants_module, only: stdo, radmc_as_child
   implicit none
   private
+  public :: engine_rank, engine_ranks, engine_mpi_start, engine_mpi_stop
   public :: compute_backend, tally_mode, engine_parse_namelist, engine_start, &
             engine_export_grid, engine_put_table, engine_put_itable, &
             engine_put
@@ -29,9 +30,20 @@ module engine_bridge
   !
   integer, save :: compute_backend = 0
   integer, save :: tally_mode = 0      ! 0 = float, 1 = fixed
+  !
+  ! MPI rank of this process and number of ranks (0 and 1 without MPI).
+  ! Only rank 0 prints and writes files.
+  !
+  integer, save :: engine_rank = 0, engine_ranks = 1
   integer(c_int), parameter :: engine_abi = 1   ! RADMC_ENGINE_ABI
   !
   interface
+     subroutine radmc_engine_mpi_start(rank,size) bind(c)
+       import :: c_int
+       integer(c_int) :: rank, size
+     end subroutine radmc_engine_mpi_start
+     subroutine radmc_engine_mpi_stop() bind(c)
+     end subroutine radmc_engine_mpi_stop
      integer(c_int) function radmc_engine_init(abi,backend,msg,len) bind(c)
        import :: c_int, c_char
        integer(c_int), value :: abi, backend, len
@@ -109,10 +121,34 @@ end subroutine engine_parse_namelist
 !-----------------------------------------------------------------------
 !  Start the engine, once the number of OpenMP threads is set.
 !-----------------------------------------------------------------------
+!-----------------------------------------------------------------------
+!  Start MPI (if radmc3d was built with it), before anything is printed:
+!  the other ranks print to /dev/null (stdo and write(*,*) alike).
+!-----------------------------------------------------------------------
+subroutine engine_mpi_start()
+  use iso_fortran_env, only: output_unit
+  implicit none
+  integer(c_int) :: rank, size
+  call radmc_engine_mpi_start(rank,size)
+  engine_rank  = rank
+  engine_ranks = size
+  if(engine_rank.ne.0) open(unit=output_unit,file='/dev/null',action='write')
+  if(engine_ranks.gt.1) write(stdo,*) 'MPI ranks: ',engine_ranks
+end subroutine engine_mpi_start
+
+subroutine engine_mpi_stop()
+  implicit none
+  call radmc_engine_mpi_stop()
+end subroutine engine_mpi_stop
+
 subroutine engine_start()
   implicit none
   character(len=256,kind=c_char) :: msg
   integer :: status
+  if(radmc_as_child.and.(engine_ranks.gt.1)) then
+     write(stdo,*) 'ERROR: radmc3d as a child process runs on one MPI rank only'
+     stop
+  endif
   if(compute_backend.eq.0) return
   status = radmc_engine_init(engine_abi,compute_backend,msg,len(msg))
   msg = msg(1:index(msg,c_null_char)-1)

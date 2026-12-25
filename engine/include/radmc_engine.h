@@ -12,6 +12,14 @@ extern "C" {
 
 enum { RADMC_BACKEND_CPU = 1, RADMC_BACKEND_CUDA = 2 };
 
+/* Starts MPI if radmc3d was built with it (RADMC_MPI) and gives this
+   process's rank and the number of ranks; otherwise 0 and 1. Call it first,
+   before anything is printed or written. */
+void radmc_engine_mpi_start(int *rank, int *size);
+
+/* Ends MPI, if it was started. */
+void radmc_engine_mpi_stop(void);
+
 /* Starts the engine with the given backend, for the rest of the process.
    Writes a one-line description of the backend, or the error, to msg (at
    most len bytes, null-terminated). Returns 0 on success. */

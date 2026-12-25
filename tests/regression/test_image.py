@@ -22,6 +22,7 @@ ONE = " nofluxcons"
 LOCOBS = (
     "image lambda 1000 locobsau 5 -3 40 pointau 0 0 0 npix 20 sizeradian 0.6"
 )
+SO = " secondorder"
 CASES = [
     ("run_simple_1", IMAGE, {}),
     ("run_simple_1", IMAGE + ONE, {}),
@@ -219,6 +220,44 @@ CASES = [
         "image lambda 400 incl 45 npix 20 tracetau",
         {**ALIGN, "stops": "camera_tracemode than 1"},
     ),
+    # second order (Fortran's values at the cell corners): sub-pixels,
+    # wavelengths, an external source, Stokes vectors, the optical depth and
+    # the tau surface, oct-trees, spherical grids (camera_maxdphi's limit;
+    # 0: none), circular images, spectra, free-free, stellar sources, jnu
+    # or snu interpolated
+    ("run_simple_1", IMAGE + SO, {}),
+    ("run_simple_1", "image lambda 1000 incl 60 phi 30 npix 4" + SO, {}),
+    ("run_simple_1", "image lambdarange 5 2000 nlam 4 incl 70" + ONE + SO, {}),
+    ("run_simple_1", IMAGE + ONE + SO, {"external": True}),
+    ("run_simple_1", IMAGE + " stokes" + SO, {}),
+    (
+        "run_simple_1",
+        "image lambda 10 incl 60 phi 30 npix 20 tracetau" + SO,
+        {},
+    ),
+    ("run_simple_1", "tausurf 1 lambda 10 incl 60 phi 30 npix 30" + SO, {}),
+    ("cart3d", "image lambda 10 incl 50 phi 20 npix 32 sizeau 3" + SO, {}),
+    ("cart2d", "image lambda 10 incl 50 phi 20 npix 32 sizeau 3" + SO, {}),
+    ("cart0", "image lambda 10 incl 35 phi 60 npix 32 sizeau 2" + ONE + SO, {}),
+    ("run_spher2d_1", "image lambda 100 incl 60 npix 30" + SO, {}),
+    (
+        "run_spher2d_1",
+        "image lambda 100 incl 60 npix 30" + SO,
+        {"inp": {"camera_maxdphi": 0}},
+    ),
+    ("run_spher2d_1_nomirror", "image lambda 100 incl 120 npix 30" + SO, {}),
+    ("run_spher1d_1", "image lambda 100 npix 25" + SO, {}),
+    ("spher3d", "image lambda 10 incl 50 phi 20 npix 24 sizeau 30" + SO, {}),
+    ("sphere", "image lambda 10 incl 70 phi 10 npix 24 sizeau 30" + SO, {}),
+    ("run_spher2d_1", "image circ lambda 100 incl 60" + SO, {}),
+    ("run_simple_1", "sed incl 45 phi 10" + SO, {}),
+    ("run_simple_1", "image lambda 1e4 incl 60 npix 20" + SO, {"ff": 1}),
+    (
+        "run_simple_1",
+        "image lambda 0.5 incl 60 npix 20" + SO,
+        {"stellarsrc": 1},
+    ),
+    ("run_simple_1", IMAGE + SO, {"inp": {"camera_interpol_jnu": 0}}),
     # traced in Fortran
     (
         "run_simple_1",
@@ -227,8 +266,8 @@ CASES = [
     ),
     (
         "run_simple_1",
-        IMAGE + " tracetau secondorder",
-        {"fortran": "second-order ray tracing"},
+        "image lambdarange 5 2000 nlam 4 tracecolumn" + SO,
+        {"fortran": "second-order tracecolumn"},
     ),
 ]
 
@@ -329,7 +368,7 @@ def test_userdef_srcalp(tmp_path):
     """userdef_srcalp (Fortran's src and alp per cell, with the hook): the
     same bytes as Fortran's, also with the optical depth, the tau surface,
     2500 wavelengths (two chunks of the per-cell tables) and Stokes
-    vectors."""
+    vectors, of first and second order."""
     m = (conftest.ROOT / "src" / "userdef_module.f90").read_text()
     i = m.index("subroutine userdef_srcalp(")
     j = m.index("end subroutine userdef_srcalp") + len(
@@ -345,6 +384,7 @@ def test_userdef_srcalp(tmp_path):
             "tausurf 1 lambda 10 npix 20",
             "image lambdarange 1 1000 nlam 2500 npix 4" + ONE,
             "image lambda 10 incl 60 posang 20 npix 20 stokes",
+            "image lambda 10 incl 60 posang 20 npix 20 stokes" + SO,
         ]
     ):
         compare(radmc3d, "run_simple_1", cmd, inp, tmp_path / str(k))

@@ -170,6 +170,10 @@ enum {
     RADMC_TABLE_CAM_ALIGN_MU,   /* sources_align_mu(munr) */
     RADMC_TABLE_CAM_ALIGN_ORTH, /* sources_align_orth(munr, nfreq, nspec) */
     RADMC_TABLE_CAM_ALIGN_PARA, /* sources_align_para(munr, nfreq, nspec) */
+    /* Second order, as sources_compute_snualphanu_at_vertices leaves them
+       (one frequency) */
+    RADMC_TABLE_VERTEX_SNU, /* sources_vertex_snu(nvertices_max, ns) */
+    RADMC_TABLE_VERTEX_ANU, /* sources_vertex_anu(nvertices_max) */
     RADMC_NTABLES
 };
 enum {
@@ -178,6 +182,7 @@ enum {
     RADMC_ITABLE_STAR_SPHERE,   /* star_sphere (0/1) */
     RADMC_ITABLE_RAY_SPHIDX,    /* amrray_spheres_sphidx(nrleafs): spheres
                                    in the cell, 0 none, isph one, -1 more */
+    RADMC_ITABLE_CELL_CORNERS,  /* amr_cell_corners(2, 2, 2, ncells) */
     RADMC_NITABLES
 };
 
@@ -274,7 +279,11 @@ int radmc_engine_run_mono(int inu,
    instead, the frequency (0-based) of their first component, the Stokes
    components ns (1; 4: camera_stokesvector), nrcellsmax, 1 with aligned
    grains (alignment_mode; then the CAM_ALIGN tables and the GRAINALIGN
-   fields), camera_dir (3), camera_svec (3). freq; i0 (nfreq, ns) the initial
+   fields), camera_dir (3), camera_svec (3), 1 for second order (camera_
+   secondorder, inu0 == inu1; then the VERTEX tables, and for an oct-tree
+   CELL_CORNERS), sources_interpol_jnu (0/1), amr_xdim, _ydim, _zdim,
+   camera_maxdphi (spherical second order; 0: none). freq;
+   i0 (nfreq, ns) the initial
    intensity; kappa_a, kappa_s (nfreq, nspec) as
    sources_dustkappa_a, _s; scat (nsrc, nrcellsmax, ns): the scattering
    source, nsrc 1 (monochromatic) or nfreq; nsrc 0: none. Frequencies

@@ -59,7 +59,7 @@ function engine_image(circ,tau,inu0,inu1,pdx,pdy) result(done)
           inu0,inu1,freq,i0,kappa_a,kappa_s,scat,nsrc,image,stats,msg,len) &
           bind(c)
        import :: c_int, c_long_long, c_double, c_char
-       real(c_double) :: cam(17),zoom(24),freq(*),i0(*),kappa_a(*)
+       real(c_double) :: cam(17),zoom(30),freq(*),i0(*),kappa_a(*)
        real(c_double) :: kappa_s(*),scat(*),image(*)
        integer(c_int) :: pix(3)
        integer(c_int), value :: nfreq,inu0,inu1,nsrc,len
@@ -70,7 +70,7 @@ function engine_image(circ,tau,inu0,inu1,pdx,pdy) result(done)
           nfreq,inu0,inu1,freq,i0,kappa_a,kappa_s,scat,nsrc,image,xyz,    &
           stats,msg,len) bind(c)
        import :: c_int, c_long_long, c_double, c_char
-       real(c_double) :: cam(17),zoom(24),freq(*),i0(*),kappa_a(*)
+       real(c_double) :: cam(17),zoom(30),freq(*),i0(*),kappa_a(*)
        real(c_double) :: kappa_s(*),scat(*),image(*),xyz(*)
        integer(c_int) :: pix(3)
        integer(c_int), value :: nfreq,inu0,inu1,nsrc,len
@@ -81,7 +81,7 @@ function engine_image(circ,tau,inu0,inu1,pdx,pdy) result(done)
           nfreq,inu0,inu1,freq,i0,kappa_a,kappa_s,scat,nsrc,image,stats, &
           msg,len) bind(c)
        import :: c_int, c_long_long, c_double, c_char
-       real(c_double) :: cam(17),pxy(*),zoom(24),freq(*),i0(*),kappa_a(*)
+       real(c_double) :: cam(17),pxy(*),zoom(30),freq(*),i0(*),kappa_a(*)
        real(c_double) :: kappa_s(*),scat(*),image(*)
        integer(c_int), value :: n,nfreq,inu0,inu1,nsrc,len
        integer(c_long_long) :: stats(6)
@@ -90,13 +90,15 @@ function engine_image(circ,tau,inu0,inu1,pdx,pdy) result(done)
   end interface
   character(len=256,kind=c_char) :: msg
   character(len=80) :: why
-  double precision :: cam(17),zoom(24),i0(camera_nrfreq,4),none(1)
+  double precision :: cam(17),zoom(30),i0(camera_nrfreq,4),none(1)
   integer(c_long_long) :: stats(6)
   double precision, allocatable :: pxy(:,:),img(:,:,:,:),xyz(:,:,:,:)
   double precision, allocatable :: csrc(:,:,:),calp(:,:)
   integer(c_long_long) :: st(6)
   integer :: inu,nsrc,ierr,ir,iphi,nfc,c0,c1,ns,ic
   logical :: cells
+  ! RADMC_TABLE_VERTEX_*, RADMC_ITABLE_CELL_CORNERS of radmc_engine.h
+  integer, parameter :: t_vertex_snu=55, t_vertex_anu=56, it_cell_corners=4
   double precision :: dum
   !
   done = .false.
@@ -108,7 +110,10 @@ function engine_image(circ,tau,inu0,inu1,pdx,pdy) result(done)
   ! Fortran stops on other modes, or (-3 outside tausurf) has no taustop
   if((.not.tau).and.(camera_tracemode.ne.1).and.(camera_tracemode.ne.-1)  &
        .and.(camera_tracemode.ne.-2)) why = 'stop'
-  if(camera_secondorder) why = 'second-order ray tracing'
+  if(camera_secondorder) then
+     ! Fortran adds a stale sources_dustdens there, at the first frequency
+     if((.not.tau).and.(camera_tracemode.eq.-1)) why = 'second-order tracecolumn'
+  endif
   if(camera_catch_doppler_line.or.rt_incl_lines) why = 'lines'
   if(incl_thermbc.ne.0) why = 'thermal boundaries'
   ! Fortran reads sources_dustdens, unallocated without dust
@@ -189,7 +194,20 @@ function engine_image(circ,tau,inu0,inu1,pdx,pdy) result(done)
           merge(1.d0,0.d0,rt_incl_dust),                                  &
           merge(1.d0,0.d0,rt_incl_gascont.and.rt_incl_gascont_freefree), &
           0.d0,0.d0,dble(ns),dble(nrcellsmax),                         &
-          merge(1.d0,0.d0,alignment_mode.ne.0),camera_dir,camera_svec/)
+          merge(1.d0,0.d0,alignment_mode.ne.0),camera_dir,camera_svec,    &
+          merge(1.d0,0.d0,camera_secondorder),                           &
+          merge(1.d0,0.d0,sources_interpol_jnu),dble(amr_xdim),          &
+          dble(amr_ydim),dble(amr_zdim),                                 &
+          merge(max(camera_maxdphi,0.d0),0.d0,camera_secondorder)/)
+  if(camera_secondorder) then
+     ! Fortran's values at the cell corners, at this frequency
+     call engine_put_table(t_vertex_snu,sources_vertex_snu(:,1:ns),        &
+          amr_nr_vertices_max,ns)
+     call engine_put_table(t_vertex_anu,sources_vertex_anu,                &
+          amr_nr_vertices_max,1)
+     if(amr_tree_present) call engine_put_itable(it_cell_corners,          &
+          amr_cell_corners,8,nrcells)
+  endif
   i0   = 0.d0
   if(incl_extlum.ne.0) then
      do inu=inu0,inu1
@@ -212,7 +230,9 @@ function engine_image(circ,tau,inu0,inu1,pdx,pdy) result(done)
   ! What only Fortran computes per cell (stellar sources, userdef_srcalp):
   ! its src and alp per cell, in chunks of frequencies of at most 2**26
   ! values per table. Every chunk traces the same rays, so one counts.
-  cells = rt_incl_userdef_srcalp.or.(incl_stellarsrc.ne.0)
+  ! (Second order reads the values at the corners, which have it all.)
+  cells = (rt_incl_userdef_srcalp.or.(incl_stellarsrc.ne.0)).and.        &
+       (.not.camera_secondorder)
   nfc   = inu1-inu0+1
   if(cells) nfc = max(1,min(nfc,int(67108864_8/max(nrcells,1))))
   do c0=inu0,inu1,nfc

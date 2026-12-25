@@ -308,8 +308,11 @@ radmc::Formal on_device(radmc::Formal f,
              &f.faces.edges,
              &f.amu,
              &f.aorth,
-             &f.apara})
+             &f.apara,
+             &f.vsnu,
+             &f.vanu})
         dc.copy(*t);
+    dc.copy(f.corners);
     if (f.aligned) {
         f.adir = md.field[RADMC_FIELD_GRAINALIGN_DIR].device();
         f.aeff = md.field[RADMC_FIELD_GRAINALIGN_EFF].device();
@@ -687,6 +690,15 @@ int render_image(const double *cam,
             f.aeff  = md.field[RADMC_FIELD_GRAINALIGN_EFF].host();
             for (int d = 0; d < 3; ++d)
                 f.odir[d] = zoom[18 + d], f.osvec[d] = zoom[21 + d];
+        }
+        if ((f.second = zoom[24] != 0)) {
+            f.interpol_jnu = zoom[25] != 0;
+            for (int d = 0; d < 3; ++d) f.dim[d] = int(zoom[26 + d]);
+            f.maxdphi = zoom[29];
+            f.vsnu    = md.table[RADMC_TABLE_VERTEX_SNU].view();
+            f.vanu    = md.table[RADMC_TABLE_VERTEX_ANU].view();
+            if (md.has_tree)
+                f.corners = md.itable[RADMC_ITABLE_CELL_CORNERS].view();
         }
         if (zoom[13] != 0) {
             f.csrc  = md.field[RADMC_FIELD_CELL_SRC].host();

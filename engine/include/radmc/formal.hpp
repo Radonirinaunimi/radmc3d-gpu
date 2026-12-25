@@ -5,7 +5,9 @@
 // Cartesian and spherical grids, regular or oct-tree. Not yet: stars as
 // spheres, thermal boundaries, lines, the 2-D scattering mode. With
 // Stokes vectors (camera_stokesvector) and aligned grains
-// (pol_integrate_rt_aligned). What only Fortran can compute per cell (stellar
+// (pol_integrate_rt_aligned); second order (camera_secondorder) from
+// Fortran's values at the cell corners (sources_compute_snualphanu_at_
+// vertices). What only Fortran can compute per cell (stellar
 // sources, userdef_srcalp) it computes, and the engine reads.
 #pragma once
 
@@ -51,7 +53,15 @@ struct Formal {
     TableView<double> amu{}, aorth{}, apara{};
     CellView<double>  adir{}, aeff{};
     double            odir[3]{}, osvec[3]{};
-    SpherFaces        faces{}; // spherical grids
+    // second order (one frequency): sources_vertex_snu (nvertices, ns) and
+    // _anu (nvertices, 1) at it, amr_cell_corners (8, ncells) of an
+    // oct-tree, amr_xdim, _ydim, _zdim, sources_interpol_jnu
+    bool              second = false, interpol_jnu = true;
+    TableView<double> vsnu{}, vanu{};
+    TableView<int>    corners{};
+    int               dim[3]  = {1, 1, 1};
+    double            maxdphi = 0; // spherical: camera_maxdphi (maxdeltasina)
+    SpherFaces        faces{};     // spherical grids
     // spherical grids' cell size estimate: camera_min_drr, _max_dangle,
     // _min_dangle, _spher_cavity_relres
     double            min_drr = 0.003, max_dangle = 0.3, min_dangle = 0.05;
@@ -236,23 +246,18 @@ RADMC_HD double spher_celldx(const Formal &f, const RayState &r, double dx) {
 
 constexpr double bad_taustop = -2e91; // tau - tausurface is never that
 
-// Mode -3 over ds from p to q in cell c: the optical depth tau (in
+// Mode -3 over dtau from p to q: the optical depth tau (in
 // intensity) reaches taustop, then xyz becomes the point where it does,
 // by linear interpolation, and taustop 1e91; -1e91 if taustop <= 0.
 // Where the interpolation falls outside the step (Fortran: STOP 9223)
 // taustop becomes bad_taustop.
-RADMC_HD void    tau_step(const Formal &f,
-    int                              c,
-    int                              inu,
-    double                           ds,
-    const double                     p[3],
-    const double                     q[3],
-    double                          &tau,
-    double                          &taustop,
-    double                          *xyz) {
-    double src[4], alp;
-    src_alp(f, c, inu, src, alp);
-    const double dtau = alp * ds, next = tau + dtau;
+RADMC_HD void    tau_step(double dtau,
+    const double              p[3],
+    const double              q[3],
+    double                   &tau,
+    double                   &taustop,
+    double                   *xyz) {
+    const double next = tau + dtau;
     if (next >= taustop) {
         if (taustop <= 0) xyz[0] = xyz[1] = xyz[2] = -1e91;
         else {
@@ -264,6 +269,107 @@ RADMC_HD void    tau_step(const Formal &f,
     tau = next;
 }
 
+// sources_find_srcalp_interpol: snu[0..ns-1] and anu at pos after a step
+// from cell c to next that crossed face icross (amrray_icross): bilinear
+// on that face of the cell left (icross > 0) or entered (< 0), trilinear
+// inside c (0; outside the grid snu 0, anu 1e-99), from the corner values,
+// in Fortran's order
+RADMC_HD void vertex_srcalp(const Formal &f,
+    int                                   icross,
+    int                                   c,
+    int                                   next,
+    const double                          pos[3],
+    double                               *snu,
+    double                               &anu) {
+    int idx = c, face = icross;
+    if (face < 0) idx = next, face = -face;
+    for (int k = 0; k < 4; ++k) snu[k] = 0;
+    if (face == 0 && c < 0) {
+        anu = 1e-99;
+        return;
+    }
+    double q[3], lo[3], hi[3], e[3], e1[3];
+    if (f.grid.coord >= 100) rthphi(pos, q);
+    else q[0] = pos[0], q[1] = pos[1], q[2] = pos[2];
+    int i[3] = {idx % f.grid.n[0],
+        idx / f.grid.n[0] % f.grid.n[1],
+        idx / (f.grid.n[0] * f.grid.n[1])};
+    if (f.has_tree) f.tree.bounds(f.tree.node[idx], lo, hi);
+    else
+        for (int d = 0; d < 3; ++d)
+            lo[d] = f.grid.xi[d][i[d]], hi[d] = f.grid.xi[d][i[d] + 1];
+    for (int d = 0; d < 3; ++d) {
+        e[d]  = f.dim[d] ? (q[d] - lo[d]) / (hi[d] - lo[d]) : 0;
+        e1[d] = f.dim[d] ? 1 - e[d] : 1;
+    }
+    // the corner at offsets (0/1 per dimension; 0 along an inactive one)
+    const int nnx = f.grid.n[0] + f.dim[0], nny = f.grid.n[1] + f.dim[1];
+    auto      vt = [&](int ox, int oy, int oz) {
+        ox *= f.dim[0], oy *= f.dim[1], oz *= f.dim[2];
+        if (f.has_tree) return f.corners(ox + 2 * oy + 4 * oz, idx) - 1;
+        return i[0] + ox + ((i[1] + oy) + (i[2] + oz) * nny) * nnx;
+    };
+    auto interp = [&](const double *v) {
+        if (face == 0)
+            return e1[0] * (e1[2] * (e1[1] * v[vt(0, 0, 0)] +
+                                        e[1] * v[vt(0, 1, 0)]) +
+                               e[2] * (e1[1] * v[vt(0, 0, 1)] +
+                                          e[1] * v[vt(0, 1, 1)])) +
+                   e[0] * (e1[2] * (e1[1] * v[vt(1, 0, 0)] +
+                                       e[1] * v[vt(1, 1, 0)]) +
+                              e[2] * (e1[1] * v[vt(1, 0, 1)] +
+                                         e[1] * v[vt(1, 1, 1)]));
+        // the face's dimension d at side h; the other two inner (a), outer (b)
+        const int d = (face - 1) / 2, h = (face - 1) % 2;
+        const int a = d == 0 ? 1 : 0, b = d == 2 ? 1 : 2;
+        auto      V = [&](int ia, int ib) {
+            int o[3];
+            o[d] = h, o[a] = ia, o[b] = ib;
+            return v[vt(o[0], o[1], o[2])];
+        };
+        return e1[b] * (e1[a] * V(0, 0) + e[a] * V(1, 0)) +
+               e[b] * (e1[a] * V(0, 1) + e[a] * V(1, 1));
+    };
+    for (int k = 0; k < f.ns; ++k) snu[k] = interp(&f.vsnu(0, k));
+    anu = interp(&f.vanu(0, 0));
+}
+
+// camera_serial_raytrace's second-order step over ds between the previous
+// point (sp, jp, ap: snu, jnu, anu) and this one (sc, jc, ac), on I
+// (component k at I[k * f.nfr]), mode 1
+RADMC_HD void second_step(const Formal &f,
+    double                              ds,
+    const double                       *sp,
+    const double                       *jp,
+    double                              ap,
+    const double                       *sc,
+    const double                       *jc,
+    double                              ac,
+    double                             *I) {
+    const double dtau = 0.5 * (ap + ac) * ds;
+    double       th[4], q[4], xp, ax, bx;
+    for (int k = 0; k < f.ns; ++k) th[k] = 0.5 * (jp[k] + jc[k]) * ds;
+    if (dtau > 1e-6) {
+        xp              = std::exp(-dtau);
+        const double e0 = 1 - xp, e1 = dtau - e0;
+        bx = e1 / dtau, ax = e0 - bx;
+    } else ax = 0.5 * dtau, bx = 0.5 * dtau, xp = 1 - dtau;
+    const double tiny = double(1e-9f); // Fortran's 1e-9 is single precision
+    for (int k = 0; k < f.ns; ++k)
+        q[k] = dtau > tiny ? ax * sp[k] + bx * sc[k] : th[k];
+    if (f.ns == 1) q[0] = std::fmin(q[0], th[0]);
+    else {
+        if (q[0] > th[0]) {
+            const double t = th[0] / q[0];
+            for (int k = 0; k < 4; ++k) q[k] = q[k] * t;
+        }
+        for (int k = 1; k < 4; ++k)
+            q[k] = std::copysign(std::fmin(std::fabs(q[k]), std::fabs(th[k])),
+                th[k]);
+    }
+    for (int k = 0; k < f.ns; ++k) I[k * f.nfr] = xp * I[k * f.nfr] + q[k];
+}
+
 // The ray from pos along the unit vector dir towards an observer at
 // distance (1e99: at infinity): adds what f.mode integrates in every cell
 // it crosses to intensity[inu0..inu1] (which holds what enters the ray;
@@ -271,7 +377,8 @@ RADMC_HD void    tau_step(const Formal &f,
 // at Fortran's positions and path lengths: the emission, the dust column
 // (at inu0 only, as Fortran; so step 1), the optical depth, or in mode -3
 // the tau surface with taustop and xyz (3 per frequency), see tau_step
-// (without them, the optical depth). Returns
+// (without them, the optical depth); with f.second at inu0 only, from the
+// corner values (the dust column not). Returns
 // celldxmin, the size of the smallest cell crossed (in spherical grids
 // Fortran's estimate from the cells' extent across the ray); stuck (if given)
 // is set if a corner took more than max_corner_nudges moves, where Fortran
@@ -302,20 +409,32 @@ RADMC_HD double formal_trace(const Formal &f,
                               : f.grid.locate(r.pos[0], r.pos[1], r.pos[2]);
     double dsend = distance, celldxmin = 1e99;
     int    deepest = 0;
+    // second order: snu, jnu, anu at the previous and the current point
+    double sp[4] = {0, 0, 0, 0}, jp[4] = {0, 0, 0, 0}, ap = 0;
+    double sc[4] = {0, 0, 0, 0}, jc[4] = {0, 0, 0, 0}, ac = 0;
     for (bool arrived = false; !arrived;) {
         const double  p[3] = {r.pos[0], r.pos[1], r.pos[2]};
         const int     c    = r.cell;
         const RayStep s =
-            spher
-                ? (f.has_tree ? next_crossing_spher(f.tree, f.faces, r, dsend)
-                              : next_crossing_spher(f.grid, f.faces, r, dsend))
-                : (f.has_tree ? next_crossing_cart(f.tree, r, dsend)
-                              : next_crossing_cart(f.grid, r, dsend));
+            spher ? (f.has_tree ? next_crossing_spher(f.tree,
+                                      f.faces,
+                                      r,
+                                      dsend,
+                                      {},
+                                      f.maxdphi)
+                                : next_crossing_spher(f.grid,
+                                      f.faces,
+                                      r,
+                                      dsend,
+                                      {},
+                                      f.maxdphi))
+                  : (f.has_tree ? next_crossing_cart(f.tree, r, dsend)
+                                : next_crossing_cart(f.grid, r, dsend));
         if (stuck && s.nudges > max_corner_nudges) *stuck = true;
         // spherical: arrived once a ray outside does not (re-)enter (it may
         // cross the inner cavity); or it stops inside a cell (at distance:
         // a local observer in the grid)
-        arrived = (c >= 0 && s.icross == 0 && s.sphere == 0) ||
+        arrived = (c >= 0 && s.icross == 0 && s.sphere == 0 && !s.maxphi) ||
                   (spher ? c < 0 && r.cell < 0 && s.sphere == 0 : r.cell < 0);
         if (spher) celldxmin = spher_celldx(f, r, celldxmin);
         else if (f.has_tree && !arrived) {
@@ -326,8 +445,29 @@ RADMC_HD double formal_trace(const Formal &f,
         const double ds = std::sqrt((r.pos[0] - p[0]) * (r.pos[0] - p[0]) +
                                     (r.pos[1] - p[1]) * (r.pos[1] - p[1]) +
                                     (r.pos[2] - p[2]) * (r.pos[2] - p[2]));
+        if (f.second) {
+            for (int k = 0; k < 4; ++k) sp[k] = sc[k], jp[k] = jc[k];
+            ap = ac;
+            vertex_srcalp(f, s.icross, c, r.cell, r.pos, sc, ac);
+            for (int k = 0; k < 4; ++k) {
+                if (f.interpol_jnu) jc[k] = sc[k], sc[k] = jc[k] / (ac + 1e-99);
+                else jc[k] = sc[k] * (ac + 1e-99);
+            }
+            const double dtau = 0.5 * (ap + ac) * ds;
+            if (c < 0) {
+            } else if (f.mode == 1)
+                second_step(f, ds, sp, jp, ap, sc, jc, ac, intensity + inu0);
+            else if (f.mode == -3 && taustop && xyz)
+                tau_step(dtau,
+                    p,
+                    r.pos,
+                    intensity[inu0],
+                    taustop[inu0],
+                    xyz + 3 * inu0);
+            else intensity[inu0] = intensity[inu0] + dtau;
+        }
         // outside, Fortran's src = alp = dustdens = 0 leave it as it is
-        if (c >= 0 && f.mode == -1)
+        else if (c >= 0 && f.mode == -1)
             for (int k = 0; k < f.nspec(); ++k)
                 intensity[inu0] = intensity[inu0] + f.rho(c, k) * ds;
         else if (c >= 0)
@@ -336,20 +476,17 @@ RADMC_HD double formal_trace(const Formal &f,
                     aligned_step(f, c, inu, ds, intensity + inu);
                 else if (f.mode == 1)
                     formal_step(f, c, inu, ds, intensity + inu);
-                else if (f.mode == -3 && taustop && xyz)
-                    tau_step(f,
-                        c,
-                        inu,
-                        ds,
-                        p,
-                        r.pos,
-                        intensity[inu],
-                        taustop[inu],
-                        xyz + 3 * inu);
                 else {
                     double src[4], alp;
                     src_alp(f, c, inu, src, alp);
-                    intensity[inu] = intensity[inu] + alp * ds;
+                    if (f.mode == -3 && taustop && xyz)
+                        tau_step(alp * ds,
+                            p,
+                            r.pos,
+                            intensity[inu],
+                            taustop[inu],
+                            xyz + 3 * inu);
+                    else intensity[inu] = intensity[inu] + alp * ds;
                 }
             }
         dsend = dsend - ds;

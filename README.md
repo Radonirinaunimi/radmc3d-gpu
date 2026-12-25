@@ -33,6 +33,7 @@ Options are given at configure time as `-D<option>=<value>`:
 | Option | Default | Meaning |
 |---|---|---|
 | `RADMC_OPENMP` | `ON` | Build the OpenMP-parallel version (`OFF`: serial) |
+| `RADMC_MPI` | `OFF` | Build for several MPI ranks (`mpirun -n N radmc3d`): see [Running on several MPI ranks](#running-on-several-mpi-ranks) |
 | `RADMC_BOUNDS_CHECK` | `OFF` | Runtime array bounds checking, useful with `-DCMAKE_BUILD_TYPE=Debug` |
 | `RADMC_USERDEF_FILE` | `src/userdef_module.f90` | The `userdef_module.f90` to compile in (see below) |
 | `CMAKE_BUILD_TYPE` | `Release` | `Release` uses `-O2`. `Debug` uses `-g` |
@@ -46,6 +47,43 @@ cmake --build build -j
 ln -sf build/radmc3d radmc3d
 ./radmc3d mctherm
 ```
+
+### Running on several MPI ranks
+
+With `-DRADMC_MPI=ON`, `radmc3d` can run as one MPI job over several processes (ranks), on one or more nodes. CMake needs an MPI library with its C++ compiler wrapper (e.g. Open MPI, MPICH, Intel MPI or ParaStation MPI). The Fortran code is compiled as usual, without `mpif90`.
+
+```sh
+cmake -S . -B build-mpi -G Ninja -DRADMC_MPI=ON
+cmake --build build-mpi -j
+mpirun -n 4 build-mpi/radmc3d mctherm
+```
+
+- Every rank reads the input files. Only rank 0 prints and writes files, so the output is that of one `radmc3d` with one extra line, `MPI ranks: 4`. For now each command still runs on rank 0 alone; spreading the Monte Carlo over the ranks follows.
+- With GPUs, start one rank per GPU. Each rank uses the GPU given by its rank on the node: the ranks on a node with 4 GPUs take GPUs 0, 1, 2 and 3.
+- `radmc3d child` (commands on standard input) runs on one rank only, and stops with an error on more.
+
+**Use two builds: one without MPI, one with it.** An MPI build calls `MPI_Init` every time it starts, also when it runs without `mpirun`. That start-up costs time on every run, whatever the model:
+
+| MPI library | MPI build, no `mpirun` | `mpirun -n 1` | build without MPI |
+|---|---|---|---|
+| Open MPI 4.1 (Linux) | 1.7 s | 1.2 s | 0.01 s |
+| Open MPI 5.0 (macOS) | 0.04 s | 0.06 s | 0.01 s |
+
+Open MPI 4 also starts a helper process (`orted`) for each run, which counts against the process limits of shared machines and containers. So:
+
+- **Many separate models** (parameter studies, pipelines that call `radmc3d` once per model): use the build **without** MPI (the default, `RADMC_MPI=OFF`), and run the models side by side.
+- **One large model** spread over several GPUs or nodes: use the MPI build under `mpirun` or `srun`.
+
+Install them under different prefixes, so that the two `radmc3d` executables do not overwrite each other:
+
+```sh
+cmake -S . -B build     -G Ninja                && cmake --build build -j     && cmake --install build     --prefix ~/radmc3d
+cmake -S . -B build-mpi -G Ninja -DRADMC_MPI=ON && cmake --build build-mpi -j && cmake --install build-mpi --prefix ~/radmc3d-mpi
+```
+
+Then `~/radmc3d/bin/radmc3d` is the build without MPI, and `~/radmc3d-mpi/bin/radmc3d` the MPI build. The `RADMC_MPI` line of the summary that `cmake` prints when it configures (e.g. `RADMC_MPI : ON 3.1`) tells which one a build directory holds.
+
+If `mpirun` hangs before printing anything, even `mpirun -n 1 hostname`, the hardware probe of Open MPI (hwloc) may be waiting for an X display: a service on a TCP port 6000–6009 that does not answer. `export HWLOC_COMPONENTS=-gl` turns that probe off.
 
 ### Checking a build
 

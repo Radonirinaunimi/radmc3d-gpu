@@ -13,6 +13,10 @@
 #     RADMC_OPENMP        ON   Build the OpenMP-parallel version (-fopenmp).
 #     RADMC_BOUNDS_CHECK  OFF  Enable runtime array bounds checking.
 #     RADMC_CUDA          OFF  Build the engine's CUDA backend (CUDA toolkit).
+#     RADMC_MPI           OFF  Run on several MPI ranks (mpirun -n N radmc3d),
+#                              one per GPU of a node. Keep a build without
+#                              it for many separate runs: an MPI build pays
+#                              MPI's start-up (up to ~2 s) at every start.
 #     RADMC_FMA           ON   Fuse multiply-adds (faster). OFF by default
 #                              with BUILD_TESTING: the engine (CPU and GPU)
 #                              then matches the Fortran code bitwise. FMA
@@ -73,6 +77,7 @@ endif()
 option(RADMC_OPENMP       "Build the OpenMP-parallel version of RADMC-3D" ON)
 option(RADMC_BOUNDS_CHECK "Enable runtime array bounds checking"          OFF)
 option(RADMC_CUDA         "Build the CUDA backend of the engine"          OFF)
+option(RADMC_MPI          "Run on several MPI ranks, one per GPU"         OFF)
 if(BUILD_TESTING)
   option(RADMC_FMA "Fuse multiply-adds" OFF)
 else()
@@ -184,6 +189,12 @@ if(RADMC_CUDA)
   target_compile_options(radmc_engine PUBLIC
     $<$<COMPILE_LANGUAGE:CUDA>:--extended-lambda>)
 endif()
+# MPI lives in the engine; the Fortran code reaches it through the bridge
+if(RADMC_MPI)
+  find_package(MPI REQUIRED COMPONENTS CXX)
+  target_link_libraries(radmc_engine PUBLIC MPI::MPI_CXX)
+  target_compile_definitions(radmc_engine PUBLIC RADMC_MPI)
+endif()
 # OpenMP for the engine's host loops. Apple Clang has none: they run serially.
 if(RADMC_OPENMP)
   find_package(OpenMP COMPONENTS CXX)
@@ -251,5 +262,6 @@ message(STATUS "  RADMC_OPENMP        : ${RADMC_OPENMP}")
 message(STATUS "  RADMC_BOUNDS_CHECK  : ${RADMC_BOUNDS_CHECK}")
 message(STATUS "  RADMC_CUDA          : ${RADMC_CUDA} ${CMAKE_CUDA_ARCHITECTURES}")
 message(STATUS "  RADMC_FMA           : ${RADMC_FMA}")
+message(STATUS "  RADMC_MPI           : ${RADMC_MPI} ${MPI_CXX_VERSION}")
 message(STATUS "  Engine host OpenMP  : ${OpenMP_CXX_FOUND}")
 message(STATUS "  RADMC_USERDEF_FILE  : ${_radmc_userdef}")

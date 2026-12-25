@@ -16,18 +16,25 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
         openmp: [ON, OFF]
+        mpi: [OFF]
+        include:
+          - os: ubuntu-latest
+            openmp: ON
+            mpi: ON
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v7
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y gfortran ninja-build
+      - if: matrix.mpi == 'ON'
+        run: sudo apt-get install -y libopenmpi-dev openmpi-bin
       - if: runner.os == 'macOS'
         # Homebrew GCC links only if it is told where the macOS SDK is
         run: |
           brew install gcc ninja
           echo "SDKROOT=$(xcrun --show-sdk-path)" >> "$GITHUB_ENV"
-      - run: cmake -S . -B build -G Ninja -DRADMC_OPENMP=${{ matrix.openmp }} -DBUILD_TESTING=ON
+      - run: cmake -S . -B build -G Ninja -DRADMC_OPENMP=${{ matrix.openmp }} -DRADMC_MPI=${{ matrix.mpi }} -DBUILD_TESTING=ON
       - run: cmake --build build -j
       - run: ctest --test-dir build --output-on-failure
       - run: uv run --group test pytest tests/regression -n auto

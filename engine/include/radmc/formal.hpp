@@ -1,8 +1,8 @@
 // The camera's formal solution, first order: camera_serial_raytrace (camera
 // module) with camera_secondorder off and camera_tracemode 1, and the dust
 // part of sources_get_src_alp (sources module), with the same arithmetic.
-// Cartesian grids, regular or oct-tree. Not yet: stars as spheres, thermal
-// boundaries, spherical grids, gas continuum, lines, stellar sources,
+// Cartesian and spherical grids, regular or oct-tree. Not yet: stars as
+// spheres, thermal boundaries, gas continuum, lines, stellar sources,
 // userdef_srcalp, aligned grains, the 2-D scattering mode, Stokes vectors.
 #pragma once
 
@@ -35,6 +35,11 @@ struct Formal {
     // (n0, ncells): n0 = 1 (camera_mcscat_monochromatic) for any frequency;
     // absent: no scattering (scattering_mode 0)
     TableView<double> scatsrc{};
+    SpherFaces        faces{}; // spherical grids
+    // spherical grids' cell size estimate: camera_min_drr, _max_dangle,
+    // _min_dangle, _spher_cavity_relres
+    double            min_drr = 0.003, max_dangle = 0.3, min_dangle = 0.05;
+    double            cavity_relres = 0.05;
     RADMC_HD int      nspec() const { return rho.ncomp; }
 };
 
@@ -70,13 +75,56 @@ formal_step(const Formal &f, int c, int inu, double ds, double &intensity) {
     intensity = xp * intensity + xp1 * src;
 }
 
+// camera_serial_raytrace's cell size in spherical grids after a step to
+// r.cell: its extent in r, theta and (from theta, so in Fortran) phi,
+// within limits, projected on the ray; a ray outside that passed within
+// the inner radius takes a fraction of it
+RADMC_HD double spher_celldx(const Formal &f, const RayState &r, double dx) {
+    const double  pi = 3.14159265358979323846264338328;
+    const double *p = r.pos, *u = r.dir;
+    if (r.cell >= 0) {
+        double lo[3], hi[3];
+        if (f.has_tree) f.tree.bounds(f.tree.node[r.cell], lo, hi);
+        else {
+            const int *n    = f.grid.n;
+            const int  i[3] = {r.cell % n[0],
+                r.cell / n[0] % n[1],
+                r.cell / (n[0] * n[1])};
+            for (int d = 0; d < 3; ++d)
+                lo[d] = f.grid.xi[d][i[d]], hi[d] = f.grid.xi[d][i[d] + 1];
+        }
+        const double rc = 0.5 * (lo[0] + hi[0]), tc = 0.5 * (lo[1] + hi[1]);
+        const double dr = std::fmax(hi[0] - lo[0], rc * f.min_drr);
+        const double dt = rc * std::fmax(std::fmin(hi[1] - lo[1], f.max_dangle),
+                                   f.min_dangle);
+        const double m  = tc < 1 ? tc : (pi - tc < 1 ? pi - tc : 1);
+        const double dp = rc * std::fmax(std::fmin(m * std::fabs(hi[1] - lo[1]),
+                                             f.max_dangle),
+                                   f.min_dangle);
+        const double rr = std::sqrt(p[0] * p[0] + p[1] * p[1] + p[2] * p[2]);
+        const double proj =
+            std::fabs(u[0] * p[0] + u[1] * p[1] + u[2] * p[2]) / rr;
+        const double a = std::fabs(u[2]);
+        return std::fmin(dx,
+            std::fmax(dr,
+                std::fmin(std::fmin(dt, dp), (a * dt + (1 - a) * dp) * proj)));
+    }
+    const double d = u[0] * p[0] + u[1] * p[1] + u[2] * p[2];
+    const double x = p[0] - d * u[0], y = p[1] - d * u[1], z = p[2] - d * u[2];
+    if (std::sqrt(x * x + y * y + z * z) <= f.grid.xi[0][0])
+        return std::fmin(dx, f.cavity_relres * f.grid.xi[0][0]);
+    return dx;
+}
+
 // The ray from pos along the unit vector dir towards an observer at
 // distance (1e99: at infinity): adds the emission of every cell it
 // crosses to intensity[inu0..inu1] (which holds what enters the ray), at
 // Fortran's positions and path lengths. Returns celldxmin, the size of
-// the smallest cell crossed; stuck (if given) is set if a corner took more
-// than max_corner_nudges moves, where Fortran loops forever. With step > 1
-// only every step-th frequency from inu0 (one lane of a warp-per-ray).
+// the smallest cell crossed (in spherical grids Fortran's estimate from
+// the cells' extent across the ray); stuck (if given) is set if a corner
+// took more than max_corner_nudges moves, where Fortran loops forever.
+// With step > 1 only every step-th frequency from inu0 (one lane of a
+// warp-per-ray).
 RADMC_HD double formal_trace(const Formal &f,
     const double                           pos[3],
     const double                           dir[3],
@@ -86,22 +134,35 @@ RADMC_HD double formal_trace(const Formal &f,
     double                                *intensity,
     bool                                  *stuck = nullptr,
     int                                    step  = 1) {
-    RayState r{
+    const bool spher = f.grid.coord >= 100;
+    RayState   r{
         {pos[0], pos[1], pos[2]},
         {dir[0], dir[1], dir[2]},
-        f.has_tree ? f.tree.locate(pos[0], pos[1], pos[2])
-                   : f.grid.locate(pos[0], pos[1], pos[2])
+        0
     };
-    double dsend   = distance;
+    if (spher && f.faces.edges(11) != 0) { // the mirror at the equator
+        if (r.pos[2] == 0) r.dir[2] = std::fabs(r.dir[2]);
+        else if (r.pos[2] < 0) r.pos[2] = -r.pos[2], r.dir[2] = -r.dir[2];
+    }
+    r.cell       = f.has_tree ? f.tree.locate(r.pos[0], r.pos[1], r.pos[2])
+                              : f.grid.locate(r.pos[0], r.pos[1], r.pos[2]);
+    double dsend = distance, celldxmin = 1e99;
     int    deepest = 0;
     for (bool arrived = false; !arrived;) {
         const double  p[3] = {r.pos[0], r.pos[1], r.pos[2]};
         const int     c    = r.cell;
-        const RayStep s    = f.has_tree ? next_crossing_cart(f.tree, r, dsend)
-                                        : next_crossing_cart(f.grid, r, dsend);
+        const RayStep s =
+            spher
+                ? (f.has_tree ? next_crossing_spher(f.tree, f.faces, r, dsend)
+                              : next_crossing_spher(f.grid, f.faces, r, dsend))
+                : (f.has_tree ? next_crossing_cart(f.tree, r, dsend)
+                              : next_crossing_cart(f.grid, r, dsend));
         if (stuck && s.nudges > max_corner_nudges) *stuck = true;
-        arrived = r.cell < 0;
-        if (f.has_tree && !arrived) {
+        // spherical: arrived once a ray outside does not (re-)enter (it may
+        // cross the inner cavity)
+        arrived = spher ? c < 0 && r.cell < 0 && s.sphere == 0 : r.cell < 0;
+        if (spher) celldxmin = spher_celldx(f, r, celldxmin);
+        else if (f.has_tree && !arrived) {
             const int lev = f.tree.level[f.tree.node[r.cell]];
             if (lev > deepest) deepest = lev; // std::max is host-only
         }
@@ -117,6 +178,7 @@ RADMC_HD double formal_trace(const Formal &f,
         // stepper keeps the cell, and its loop goes on with ds = 0 forever
         if (dsend <= 0) break;
     }
+    if (spher) return celldxmin;
     return (f.grid.xi[0][1] - f.grid.xi[0][0]) / double(1 << deepest);
 }
 

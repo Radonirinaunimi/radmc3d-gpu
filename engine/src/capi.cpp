@@ -294,7 +294,19 @@ radmc::Formal on_device(radmc::Formal f,
     std::size_t                       nfreq) {
     on_device(f.grid, f.tree, f.has_tree, md, dc);
     f.freq = dc.copy(f.freq, nfreq);
-    for (auto *t : {&f.kappa_a, &f.kappa_s, &f.scatsrc}) dc.copy(*t);
+    for (auto *t : {&f.kappa_a,
+             &f.kappa_s,
+             &f.scatsrc,
+             &f.faces.sintsq1,
+             &f.faces.sintsq2,
+             &f.faces.costsq1,
+             &f.faces.costsq2,
+             &f.faces.sinp1,
+             &f.faces.sinp2,
+             &f.faces.cosp1,
+             &f.faces.cosp2,
+             &f.faces.edges})
+        dc.copy(*t);
     f.rho  = md.field[RADMC_FIELD_RHO_DUST].device();
     f.temp = md.field[RADMC_FIELD_T_DUST].device();
     return f;
@@ -643,6 +655,9 @@ extern "C" int radmc_engine_render_rect(const double *cam,
             {kappa_s, nf, ns}
         };
         if (nsrc) f.scatsrc = {scat, std::size_t(nsrc), nc};
+        if (md.grid.coord >= 100) f.faces = md.spher_faces();
+        f.min_drr = zoom[5], f.max_dangle = zoom[6], f.min_dangle = zoom[7];
+        f.cavity_relres = zoom[8];
         radmc::Camera c{
             {cam[0], cam[1], cam[2]},
             cam[3],

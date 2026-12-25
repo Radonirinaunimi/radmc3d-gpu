@@ -1,7 +1,6 @@
 """Images and spectra on the engine == Fortran's, byte for byte (the tests
-build without FMA; on a GPU to 1e-12: its exp rounds differently): one
-ray per pixel on the engine, the pixels Fortran sub-pixels traced again
-by Fortran."""
+build without FMA; on a GPU to 1e-12: its exp rounds differently), with
+Fortran's sub-pixels, counters and warnings."""
 
 import conftest
 import numpy as np
@@ -42,6 +41,36 @@ CASES = [
     ("cart3d", "image lambda 10 incl 50 phi 20 npix 32 sizeau 3", {}),
     ("cart3d", "image lambda 10 incl 50 phi 20 npix 32 sizeau 3" + ONE, {}),
     ("cart0", "image lambda 10 incl 35 phi 60 npix 32 sizeau 2" + ONE, {}),
+    # spherical: the inner cavity, the mirror, 1-D, oct-trees
+    ("run_spher2d_1", "image lambda 100 incl 60 npix 30", {}),
+    ("run_spher2d_1", "image lambda 10 incl 85 phi 40 npix 20" + ONE, {}),
+    ("run_spher2d_1_nomirror", "image lambda 100 incl 120 npix 30", {}),
+    # the limits of Fortran's cell size estimate, binding
+    (
+        "run_spher2d_1",
+        "image lambda 100 incl 60 npix 30",
+        {
+            "inp": {
+                "camera_min_drr": 0.5,
+                "camera_min_dangle": 0.2,
+                "camera_max_dangle": 0.25,
+                "camera_spher_cavity_relres": 0.3,
+            }
+        },
+    ),
+    ("run_spher1d_1", "image lambda 100 npix 25", {}),
+    # (its dust scatters: the engine's scattering Monte Carlo is Fortran's
+    # only statistically)
+    (
+        "run_ppdisk_simple_1",
+        "image lambda 1000 incl 50 phi 20 npix 30",
+        {"inp": {"scattering_mode_max": 0}},
+    ),
+    ("spher3d", "image lambda 10 incl 50 phi 20 npix 24 sizeau 30", {}),
+    ("spher3dx", "image lambda 10 incl 110 phi 70 npix 24 sizeau 30", {}),
+    ("spher3dm", "image lambda 10 incl 30 phi 200 npix 24 sizeau 30", {}),
+    ("sphere", "image lambda 10 incl 70 phi 10 npix 24 sizeau 30", {}),
+    ("cap", "image lambda 10 incl 20 phi 100 npix 24 sizeau 30" + ONE, {}),
     # traced in Fortran
     ("run_simple_1", IMAGE + " stokes", {"fortran": "Stokes vectors"}),
     (
@@ -65,13 +94,14 @@ def test_image(model, command, keys, radmc3d, tmp_path):
     """camera_make_rect_image on the engine (the backend of the run; cpu in
     a fortran run): image.out (spectrum.out) the same bytes as Fortran's,
     at sub-pixeled and plain pixels, point stars, posang, zoom, pointing,
-    several wavelengths, two species, oct-trees, an external source; and
+    several wavelengths, two species, oct-trees, spherical grids, an
+    external source; and
     where the engine hands over, with a note."""
     engine = "cpu" if conftest.BACKEND == "fortran" else conftest.BACKEND
     out, text = {}, {}
     for be in ("fortran", engine):
         d = tmp_path / be
-        if model in ("cart3d", "cart0"):
+        if not model.startswith("run_"):
             mc_grid(
                 d,
                 model,
@@ -80,7 +110,7 @@ def test_image(model, command, keys, radmc3d, tmp_path):
                 compute_backend=be,
             )
         else:
-            prepare(model, d, compute_backend=be)
+            prepare(model, d, compute_backend=be, **keys.get("inp", {}))
         mono_inputs(d)
         if keys.get("external"):
             external(d)

@@ -15,6 +15,7 @@ function engine_rect_image(inu0,inu1,pdx,pdy) result(done)
   use montecarlo_module
   use camera_module, interface_only => engine_rect_image
   use engine_bridge
+  use export_rays, only: engine_export_rays
   use export_fields
   implicit none
   integer :: inu0,inu1
@@ -25,7 +26,7 @@ function engine_rect_image(inu0,inu1,pdx,pdy) result(done)
           inu0,inu1,freq,i0,kappa_a,kappa_s,scat,nsrc,image,stats,msg,len) &
           bind(c)
        import :: c_int, c_long_long, c_double, c_char
-       real(c_double) :: cam(10),zoom(5),freq(*),i0(*),kappa_a(*)
+       real(c_double) :: cam(10),zoom(9),freq(*),i0(*),kappa_a(*)
        real(c_double) :: kappa_s(*),scat(*),image(*)
        integer(c_int) :: pix(3)
        integer(c_int), value :: nfreq,inu0,inu1,nsrc,len
@@ -35,14 +36,14 @@ function engine_rect_image(inu0,inu1,pdx,pdy) result(done)
   end interface
   character(len=256,kind=c_char) :: msg
   character(len=80) :: why
-  double precision :: cam(10),zoom(5),i0(camera_nrfreq),none(1)
+  double precision :: cam(10),zoom(9),i0(camera_nrfreq),none(1)
   integer(c_long_long) :: stats(4)
   integer :: inu,nsrc,ierr
   !
   done = .false.
   if(compute_backend.eq.0) return
   why = ''
-  if((igrid_type.ge.100).or.(igrid_coord.ge.100)) why = 'non-Cartesian grids'
+  if((igrid_type.ge.100).or.(igrid_coord.ge.200)) why = 'cylindrical or unstructured grids'
   if(camera_localobserver) why = 'the local observer'
   if(camera_tracemode.ne.1) why = 'tracetau or tracecolumn'
   if(camera_secondorder) why = 'second-order ray tracing'
@@ -80,13 +81,15 @@ function engine_rect_image(inu0,inu1,pdx,pdy) result(done)
   call engine_export_grid()
   call engine_export_field(field_rho_dust)
   call engine_export_field(field_t_dust)
+  if(igrid_coord.ge.100) call engine_export_rays()
   cam = (/camera_pointing_position(1),camera_pointing_position(2),     &
           camera_pointing_position(3),camera_pointing_cos_posang,      &
           camera_pointing_sin_posang,camera_observer_cos_theta,        &
           camera_observer_sin_theta,camera_observer_cos_phi,           &
           camera_observer_sin_phi,star_maxexterndist/)
   zoom = (/camera_zoomcenter_x,camera_zoomcenter_y,pdx,pdy,               &
-          camera_refine_criterion/)
+          camera_refine_criterion,camera_min_drr,camera_max_dangle,       &
+          camera_min_dangle,camera_spher_cavity_relres/)
   i0   = 0.d0
   if(incl_extlum.ne.0) then
      do inu=inu0,inu1

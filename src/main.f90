@@ -3328,7 +3328,7 @@ subroutine interpet_command_line_options(gotit,fromstdi,quit)
         !
         truepix = .true.
         !
-     elseif(buffer(1:7).eq.'truezoom') then
+     elseif(buffer(1:8).eq.'truezoom') then
         !
         ! Normally, if the zoom option is used (zoomau or zoompc) the
         ! number of pixels in one of the two direction may be reduced

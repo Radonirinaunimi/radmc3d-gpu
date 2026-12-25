@@ -1351,6 +1351,8 @@ do idir=1,3
       if(associated(neigh)) then
          call amr_link_neighbors_back(a,neigh,idir,+1)
       endif
+   else
+      nullify(a%neighbor(1,idir)%link,a%neighbor(2,idir)%link)
    endif
 enddo
 !
@@ -1496,11 +1498,12 @@ if(ierr.ne.0) then
    stop
 endif
 !
-! Nullify these pointers first
+! Nullify these pointers first (all of them: the slots of inactive
+! dimensions are tested with associated() too)
 !
-do iz=1,1+amr_zdim
-   do iy=1,1+amr_ydim
-      do ix=1,1+amr_xdim
+do iz=1,2
+   do iy=1,2
+      do ix=1,2
          nullify(a%child(ix,iy,iz)%link)
       enddo
    enddo

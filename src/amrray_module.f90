@@ -1085,7 +1085,7 @@ do while(.not.cell%leaf)
       write(stdo,*) 'INTERNAL ERROR: This mode not yet ready'
       stop 9103
    case(1)
-      ix = ilr
+      ix = merge(ilr,1,amr_xdim.eq.1)   ! one child along an inactive dimension
       if(amr_ydim.eq.1) then
          if(y.lt.axc(2)) then
             iy = 1
@@ -1115,7 +1115,7 @@ do while(.not.cell%leaf)
          iz = 1
       endif
    case(2)
-      iy = ilr
+      iy = merge(ilr,1,amr_ydim.eq.1)   ! one child along an inactive dimension
       if(amr_xdim.eq.1) then
          if(x.lt.axc(1)) then
             ix = 1
@@ -1145,7 +1145,7 @@ do while(.not.cell%leaf)
          iz = 1
       endif
    case(3)
-      iz = ilr
+      iz = merge(ilr,1,amr_zdim.eq.1)   ! one child along an inactive dimension
       if(amr_xdim.eq.1) then
          if(x.lt.axc(1)) then
             ix = 1
@@ -1439,8 +1439,12 @@ if(ray_indexcurr.le.0) then
          !
          ! ...finding which cell
          !
+         iy = 0       ! no guess: the same cell whatever iy was before
+         iz = 0
          call amrhunt(amr_grid_xi(:,2),amr_grid_ny+1,ray_cart_y,iy)
          call amrhunt(amr_grid_xi(:,3),amr_grid_nz+1,ray_cart_z,iz)
+         iy = max(1,min(amr_grid_ny,iy))   ! on the grid's edge: the edge cell
+         iz = max(1,min(amr_grid_nz,iz))
          ix = 1
          if(amrray_selfcheck) then
             if((iy.lt.1).or.(iy.gt.amr_grid_ny).or.&
@@ -1552,8 +1556,12 @@ if(ray_indexcurr.le.0) then
          !
          ! ...finding which cell
          !
+         iy = 0       ! no guess: the same cell whatever iy was before
+         iz = 0
          call amrhunt(amr_grid_xi(:,2),amr_grid_ny+1,ray_cart_y,iy)
          call amrhunt(amr_grid_xi(:,3),amr_grid_nz+1,ray_cart_z,iz)
+         iy = max(1,min(amr_grid_ny,iy))   ! on the grid's edge: the edge cell
+         iz = max(1,min(amr_grid_nz,iz))
          ix = amr_grid_nx
          if(amrray_selfcheck) then
             if((iy.lt.1).or.(iy.gt.amr_grid_ny).or.&
@@ -1665,8 +1673,12 @@ if(ray_indexcurr.le.0) then
          !
          ! ...finding which cell
          !
+         ix = 0       ! no guess: the same cell whatever ix was before
+         iz = 0
          call amrhunt(amr_grid_xi(:,1),amr_grid_nx+1,ray_cart_x,ix)
          call amrhunt(amr_grid_xi(:,3),amr_grid_nz+1,ray_cart_z,iz)
+         ix = max(1,min(amr_grid_nx,ix))   ! on the grid's edge: the edge cell
+         iz = max(1,min(amr_grid_nz,iz))
          iy = 1
          if(amrray_selfcheck) then
             if((ix.lt.1).or.(ix.gt.amr_grid_nx).or.&
@@ -1778,8 +1790,12 @@ if(ray_indexcurr.le.0) then
          !
          ! ...finding which cell
          !
+         ix = 0       ! no guess: the same cell whatever ix was before
+         iz = 0
          call amrhunt(amr_grid_xi(:,1),amr_grid_nx+1,ray_cart_x,ix)
          call amrhunt(amr_grid_xi(:,3),amr_grid_nz+1,ray_cart_z,iz)
+         ix = max(1,min(amr_grid_nx,ix))   ! on the grid's edge: the edge cell
+         iz = max(1,min(amr_grid_nz,iz))
          iy = amr_grid_ny
          if(amrray_selfcheck) then
             if((ix.lt.1).or.(ix.gt.amr_grid_nx).or.&
@@ -1891,8 +1907,12 @@ if(ray_indexcurr.le.0) then
          !
          ! ...finding which cell
          !
+         ix = 0       ! no guess: the same cell whatever ix was before
+         iy = 0
          call amrhunt(amr_grid_xi(:,1),amr_grid_nx+1,ray_cart_x,ix)
          call amrhunt(amr_grid_xi(:,2),amr_grid_ny+1,ray_cart_y,iy)
+         ix = max(1,min(amr_grid_nx,ix))   ! on the grid's edge: the edge cell
+         iy = max(1,min(amr_grid_ny,iy))
          iz = 1
          if(amrray_selfcheck) then
             if((iy.lt.1).or.(iy.gt.amr_grid_ny).or.&
@@ -2004,8 +2024,12 @@ if(ray_indexcurr.le.0) then
          !
          ! ...finding which cell
          !
+         ix = 0       ! no guess: the same cell whatever ix was before
+         iy = 0
          call amrhunt(amr_grid_xi(:,1),amr_grid_nx+1,ray_cart_x,ix)
          call amrhunt(amr_grid_xi(:,2),amr_grid_ny+1,ray_cart_y,iy)
+         ix = max(1,min(amr_grid_nx,ix))   ! on the grid's edge: the edge cell
+         iy = max(1,min(amr_grid_ny,iy))
          iz = amr_grid_nz
          if(amrray_selfcheck) then
             if((iy.lt.1).or.(iy.gt.amr_grid_ny).or.&
@@ -2651,7 +2675,7 @@ if(amr_tree_present) then
    ! Now return the arrived argument and possibly the level of the next cell
    !
    if(associated(amrray_nextcell)) then
-      arrived = .false.
+      arrived = (idir.eq.0)   ! stopped at ray_dsend inside the cell
       if(present(levelnext)) levelnext = amrray_nextcell%level
    else
       arrived = .true.
@@ -2672,7 +2696,7 @@ else
    ! Now return the arrived argument and possibly the level of the next cell
    !
    if(ray_indexnext.gt.0) then
-      arrived = .false.
+      arrived = (idir.eq.0)   ! stopped at ray_dsend inside the cell
       if(present(levelnext)) levelnext = 0
    else
       arrived = .true.

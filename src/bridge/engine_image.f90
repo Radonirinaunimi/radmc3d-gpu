@@ -95,18 +95,12 @@ function engine_image(circ,inu0,inu1,pdx,pdy) result(done)
   if(debug_check_all.ne.0) why = 'self-checks'
   ! Where Fortran stops (camera_compute_one_pixel), it stops itself
   if((.not.circ).and.(abs(pdx-pdy).gt.1.d-6*(pdx+pdy))) why = 'stop'
-  if(camera_localobserver.and.(.not.circ)) then
-     ! Where Fortran stops (camera_set_ray, a local observer inside a
-     ! Cartesian grid), it stops itself
-     if(camera_localobs_projection.eq.1) then
-        dum = ((camera_image_nx-1)*0.5d0*pdx+abs(camera_zoomcenter_x))**2 + &
-              ((camera_image_ny-1)*0.5d0*pdy+abs(camera_zoomcenter_y))**2
-        if(dum.gt.10.d0) why = 'stop'
-     endif
-     if((igrid_coord.lt.100).and.                                       &
-        all(camera_observer_position.ge.amr_grid_xi(1,1:3)).and.        &
-        all(camera_observer_position.le.(/amr_grid_xi(amr_grid_nx+1,1), &
-        amr_grid_xi(amr_grid_ny+1,2),amr_grid_xi(amr_grid_nz+1,3)/))) why = 'stop'
+  if(camera_localobserver.and.(.not.circ).and.                          &
+     (camera_localobs_projection.eq.1)) then
+     ! Where Fortran stops (camera_set_ray), it stops itself
+     dum = ((camera_image_nx-1)*0.5d0*pdx+abs(camera_zoomcenter_x))**2 +    &
+           ((camera_image_ny-1)*0.5d0*pdy+abs(camera_zoomcenter_y))**2
+     if(dum.gt.10.d0) why = 'stop'
   endif
   if(scattering_mode.ge.1) then
      ! Where Fortran stops (camera_serial_raytrace), it stops itself

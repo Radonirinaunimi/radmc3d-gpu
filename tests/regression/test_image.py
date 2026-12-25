@@ -103,12 +103,29 @@ CASES = [
         "sizeradian 1 projection 2" + ONE,
         {},
     ),
-    # where Fortran stops, the engine leaves it to Fortran
+    # the observer inside a Cartesian grid
     (
         "run_simple_1",
         "image lambda 1000 locobsau 1 2 3 npix 20 sizeradian 2" + ONE,
-        {"stops": "STOP 1031"},
+        {},
     ),
+    # truezoom; rays entering on grid lines (x = 0, y = 0); a 2-D oct-tree
+    # entered through the upper face of its inactive dimension (and freed:
+    # on Linux that crashed)
+    (
+        "run_simple_1",
+        "image lambda 1000 incl 20 zoomau -5 10 -3 6 npixx 30 npixy 18 "
+        "truezoom",
+        {},
+    ),
+    ("run_simple_1", "image lambda 1000 incl 0 npix 31" + ONE, {}),
+    # pixel centres on the walls, the outer ones on the grid's edge
+    (
+        "run_simple_1",
+        "image lambda 1000 incl 0 npix 33 sizeau 33" + ONE,
+        {"au_walls": True},
+    ),
+    ("cart2d", "image lambda 10 incl 150 phi 20 npix 32 sizeau 3" + ONE, {}),
     # traced in Fortran
     (
         "run_simple_1",
@@ -127,6 +144,15 @@ CASES = [
 def aperture(d):
     """An aperture_info.inp: radius 3 to 8 arcsec over the wavelengths."""
     (d / "aperture_info.inp").write_text("1\n2\n0.01 3.0\n1e5 8.0\n")
+
+
+def au_walls(d):
+    """The model's cells between walls at whole AU (as sizeau counts
+    them), so that pixel centres can lie exactly on walls."""
+    t = (d / "amr_grid.inp").read_text().split("\n")
+    n = [int(v) for v in t[5].split()]
+    walls = [repr((i - k // 2) * 1.496e13) for k in n for i in range(k + 1)]
+    (d / "amr_grid.inp").write_text("\n".join(t[:6] + walls) + "\n")
 
 
 def external(d):
@@ -160,7 +186,7 @@ def test_image(model, command, keys, radmc3d, tmp_path):
         else:
             prepare(model, d, compute_backend=be, **keys.get("inp", {}))
         mono_inputs(d)
-        for k in ("external", "aperture"):
+        for k in ("external", "aperture", "au_walls"):
             if keys.get(k):
                 globals()[k](d)
         r = run([radmc3d, *command.split(), "setthreads", "4"], d)

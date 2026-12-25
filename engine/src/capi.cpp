@@ -272,10 +272,37 @@ struct DeviceCopies {
     }
 };
 
+// The grid and oct-tree on the device (tree: if has_tree)
+void on_device(radmc::RegularGrid &g,
+    radmc::Octree                 &t,
+    bool                           has_tree,
+    const radmc::Model            &md,
+    DeviceCopies                  &dc) {
+    for (int d = 0; d < 3; ++d) g.xi[d] = dc.copy(g.xi[d], g.n[d] + 1);
+    if (!has_tree) return;
+    const std::size_t nn = md.child0.size(), nc = md.node.size();
+    t.base   = g;
+    t.child0 = dc.copy(t.child0, nn), t.cell = dc.copy(t.cell, nn);
+    t.level = dc.copy(t.level, nn), t.ixyzf = dc.copy(t.ixyzf, 3 * nn);
+    t.nbr = dc.copy(t.nbr, 6 * nn), t.node = dc.copy(t.node, nc);
+}
+
+// f with device pointers: the fields' cached copies, the rest copied now
+radmc::Formal on_device(radmc::Formal f,
+    radmc::Model                     &md,
+    DeviceCopies                     &dc,
+    std::size_t                       nfreq) {
+    on_device(f.grid, f.tree, f.has_tree, md, dc);
+    f.freq = dc.copy(f.freq, nfreq);
+    for (auto *t : {&f.kappa_a, &f.kappa_s, &f.scatsrc}) dc.copy(*t);
+    f.rho  = md.field[RADMC_FIELD_RHO_DUST].device();
+    f.temp = md.field[RADMC_FIELD_T_DUST].device();
+    return f;
+}
+
 // m with device pointers: the fields' cached copies, the rest copied now
 radmc::Mono on_device(radmc::Mono m, radmc::Model &md, DeviceCopies &dc) {
-    for (int d = 0; d < 3; ++d)
-        m.grid.xi[d] = dc.copy(m.grid.xi[d], m.grid.n[d] + 1);
+    on_device(m.grid, m.tree, m.has_tree, md, dc);
     for (auto *t : {&m.kappa_g,
              &m.pol.t.mui,
              &m.pol.t.zmatrix,
@@ -315,14 +342,6 @@ radmc::Mono on_device(radmc::Mono m, radmc::Model &md, DeviceCopies &dc) {
     dc.copy(m.stars.cell);
     dc.copy(m.spheres.idx);
     dc.copy(m.cellindex);
-    if (m.has_tree) {
-        const std::size_t nn = md.child0.size(), nc = md.node.size();
-        auto             &t = m.tree;
-        t.base              = m.grid;
-        t.child0 = dc.copy(t.child0, nn), t.cell = dc.copy(t.cell, nn);
-        t.level = dc.copy(t.level, nn), t.ixyzf = dc.copy(t.ixyzf, 3 * nn);
-        t.nbr = dc.copy(t.nbr, 6 * nn), t.node = dc.copy(t.node, nc);
-    }
     for (auto *t : {&m.faces.sintsq1,
              &m.faces.sintsq2,
              &m.faces.costsq1,
@@ -610,30 +629,90 @@ extern "C" int radmc_engine_render_rect(const double *cam,
     char                                             *msg,
     int                                               len) {
     try {
-        const radmc::Model &md = radmc::model();
-        const auto          rho = md.field[RADMC_FIELD_RHO_DUST].host();
-        const std::size_t   nf = nfreq, ns = rho.ncomp,
-                          nc   = md.field[RADMC_FIELD_RHO_DUST].ncells();
-        radmc::Formal f{md.grid,
+        radmc::Model     &md  = radmc::model();
+        const auto        rho = md.field[RADMC_FIELD_RHO_DUST].host();
+        const std::size_t nf = nfreq, ns = rho.ncomp,
+                          nc = md.field[RADMC_FIELD_RHO_DUST].ncells();
+        radmc::Formal     f{
+            md.grid,
             md.tree,
             md.has_tree,
             freq,
             rho,
             md.field[RADMC_FIELD_T_DUST].host(),
             {kappa_a, nf, ns},
-            {kappa_s, nf, ns}};
+            {kappa_s, nf, ns}
+        };
         if (nsrc) f.scatsrc = {scat, std::size_t(nsrc), nc};
-        radmc::Camera c{{cam[0], cam[1], cam[2]},
-            cam[3], cam[4], cam[5], cam[6], cam[7], cam[8], 0};
+        radmc::Camera c{
+            {cam[0], cam[1], cam[2]},
+            cam[3],
+            cam[4],
+            cam[5],
+            cam[6],
+            cam[7],
+            cam[8],
+            0
+        };
         c.shift = radmc::camera_shift(md.grid, c, cam[9]);
-        const radmc::RectImage im{pix[0], pix[1], zoom[0], zoom[1], zoom[2],
+        const radmc::RectImage im{pix[0],
+            pix[1],
+            zoom[0],
+            zoom[1],
+            zoom[2],
             zoom[3]};
         const std::size_t      npix = std::size_t(pix[0]) * pix[1];
-        radmc::Buffer<double>  work(npix * nf);
         radmc::Buffer<int>     stuck(npix);
-        // the host for now, also with the cuda backend
-        radmc::render_rect(radmc::Host{}, f, c, im, nfreq, inu0, inu1, i0,
-            image, dxmin, stuck.data(), work.data());
+        if (backend_in_use == RADMC_BACKEND_CUDA) {
+#ifdef RADMC_CUDA
+            // one thread per pixel; only frequencies inu0..inu1 come back
+            using DBuf = radmc::Buffer<double, radmc::Space::Device>;
+            DeviceCopies  dc;
+            const auto    df = on_device(f, md, dc, nf);
+            const double *di = dc.copy(i0, nf);
+            DBuf          dimg(npix * nf), dx(npix), work(npix * nf);
+            radmc::Buffer<int, radmc::Space::Device> ds(npix);
+            radmc::render_rect(radmc::Cuda{},
+                df,
+                c,
+                im,
+                nfreq,
+                inu0,
+                inu1,
+                di,
+                dimg.data(),
+                dx.data(),
+                ds.data(),
+                work.data());
+            const std::size_t o = npix * inu0, n = npix * (inu1 - inu0 + 1);
+            RADMC_CUDA_CHECK(cudaMemcpy(image + o,
+                dimg.data() + o,
+                n * sizeof(double),
+                cudaMemcpyDeviceToHost));
+            RADMC_CUDA_CHECK(cudaMemcpy(dxmin,
+                dx.data(),
+                npix * sizeof(double),
+                cudaMemcpyDeviceToHost));
+            RADMC_CUDA_CHECK(cudaMemcpy(stuck.data(),
+                ds.data(),
+                npix * sizeof(int),
+                cudaMemcpyDeviceToHost));
+#endif
+        } else {
+            radmc::Buffer<double> work(npix * nf);
+            radmc::render_rect(radmc::Host{},
+                f,
+                c,
+                im,
+                nfreq,
+                inu0,
+                inu1,
+                i0,
+                image,
+                dxmin,
+                stuck.data(),
+                work.data());
+        }
         *nstuck = 0;
         for (std::size_t p = 0; p < npix; ++p) *nstuck += stuck.data()[p];
         return 0;

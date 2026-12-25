@@ -1,8 +1,10 @@
 """Images and spectra on the engine == Fortran's, byte for byte (the tests
-build without FMA): one ray per pixel on the engine, the pixels Fortran
-sub-pixels traced again by Fortran."""
+build without FMA; on a GPU to 1e-12: its exp rounds differently): one
+ray per pixel on the engine, the pixels Fortran sub-pixels traced again
+by Fortran."""
 
 import conftest
+import numpy as np
 import pytest
 from conftest import prepare, run
 from test_mono import mono_inputs
@@ -85,4 +87,8 @@ def test_image(model, command, keys, radmc3d, tmp_path):
         assert f"{keys['fortran']}; {note}" in text[engine]
     else:
         assert note not in text[engine], text[engine][-2000:]
-    assert out["fortran"] == out[engine]
+    if engine != "cuda":
+        assert out["fortran"] == out[engine]
+    else:
+        a, b = (np.array(out[k].split(), float) for k in ("fortran", engine))
+        np.testing.assert_allclose(b, a, rtol=1e-12, atol=0)

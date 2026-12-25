@@ -1,10 +1,13 @@
 // The camera of an observer at infinity: camera_set_ray (camera module),
 // with the same arithmetic, and the pixel loop of camera_make_rect_image
-// without sub-pixeling (one ray per pixel). Not yet: the local observer.
+// with camera_compute_one_pixel's sub-pixeling. Not yet: the local
+// observer, stars as spheres.
 #pragma once
 #include <cmath>
+#include <cstring>
 #include <radmc/formal.hpp>
 #include <radmc/launch.hpp>
+#include <vector>
 
 namespace radmc {
 
@@ -71,48 +74,196 @@ RADMC_HD void camera_ray(const Camera &c,
 struct RectImage {
     int    nx, ny;
     double zoomx, zoomy, pdx, pdy; // camera_zoomcenter_x, _y; pixel size
+    int    nrrefine;               // camera_nrrefine (< 1: no sub-pixels)
+    double criterion;              // camera_refine_criterion
 };
 
-// Every pixel's ray from intensity i0 (inu0..inu1, 0-based, of nfreq):
-// image (nx, ny, nfreq) as Fortran's camera_rect_image_iquv(:, :, :, 1),
-// dxmin (nx, ny) celldxmin of each ray, stuck (nx, ny) 1 where Fortran
-// would loop forever. work: nx * ny * nfreq doubles. lanes threads per
-// pixel, each every lanes-th frequency (32: a warp per ray; the same
-// arithmetic per frequency, so the same result).
+// camera_make_rect_image's counters and warning
+struct RectStats {
+    long long npixtot = 0, npixfine = 0, nstuck = 0;
+    bool      warn = false; // camera_warn_resolution
+};
+
+// Threads per ray for a level of n rays and nfr frequencies: a warp (32)
+// from small frequencies if the rays fit in full resident threads, else
+// from large; the default never (the host)
+struct WarpRule {
+    std::size_t full  = 0;
+    int         small = 1 << 30, large = 1 << 30;
+    int         lanes(std::size_t n, int nfr) const {
+        return nfr >= (n <= full ? small : large) ? 32 : 1;
+    }
+};
+
+struct SubPixel {
+    double px, py, pdx, pdy;
+};
+
+// The ray of each sub-pixel from intensity i0 (inu0..inu1, 0-based, of
+// nfreq) into out (n, nfreq); dxmin its celldxmin, stuck 1 where Fortran
+// would loop forever. lanes threads per ray, each every lanes-th frequency
+// (32: a warp per ray; the same arithmetic per frequency).
 template <class Exec>
-void render_rect(Exec e,
-    const Formal     &f,
-    const Camera     &c,
-    RectImage         im,
-    int               nfreq,
-    int               inu0,
-    int               inu1,
-    const double     *i0,
-    double           *image,
-    double           *dxmin,
-    int              *stuck,
-    double           *work,
-    int               lanes = 1) {
-    const std::size_t npix = std::size_t(im.nx) * im.ny;
+void trace_pixels(Exec e,
+    const Formal      &f,
+    const Camera      &c,
+    const SubPixel    *sp,
+    std::size_t        n,
+    int                nfreq,
+    int                inu0,
+    int                inu1,
+    const double      *i0,
+    double            *out,
+    double            *dxmin,
+    int               *stuck,
+    int                lanes) {
     launch(
         e,
-        npix * lanes,
+        n * lanes,
         RADMC_LAMBDA(std::size_t t) {
-            const std::size_t p  = t / lanes;
-            const int         l  = int(t % lanes);
-            const int         ix = int(p % im.nx), iy = int(p / im.nx);
-            const double px = im.zoomx + (ix - (0.5 * (im.nx - 1))) * im.pdx;
-            const double py = im.zoomy + (iy - (0.5 * (im.ny - 1))) * im.pdy;
-            double       pos[3], dir[3], *in = work + p * nfreq;
-            camera_ray(c, px, py, pos, dir);
+            const std::size_t p = t / lanes;
+            const int         l = int(t % lanes);
+            double            pos[3], dir[3], *in = out + p * nfreq;
+            camera_ray(c, sp[p].px, sp[p].py, pos, dir);
             for (int i = inu0 + l; i <= inu1; i += lanes) in[i] = i0[i];
             bool         s = false;
             const double dx =
                 formal_trace(f, pos, dir, 1e99, inu0 + l, inu1, in, &s, lanes);
             if (l == 0) dxmin[p] = dx, stuck[p] = s;
-            for (int i = inu0 + l; i <= inu1; i += lanes)
-                image[p + npix * i] = in[i];
         });
+}
+
+// Each refined sub-pixel k (first[k] >= 0) becomes the mean of its four
+// children from first[k], summed as camera_compute_one_pixel sums them
+template <class Exec>
+void average_children(Exec e,
+    const int             *first,
+    std::size_t            n,
+    int                    nfreq,
+    int                    inu0,
+    int                    inu1,
+    double                *out,
+    const double          *child) {
+    launch(
+        e,
+        n,
+        RADMC_LAMBDA(std::size_t k) {
+            if (first[k] < 0) return;
+            for (int i = inu0; i <= inu1; ++i) {
+                double s = 0;
+                for (int j = 0; j < 4; ++j)
+                    s = s + child[std::size_t(first[k] + j) * nfreq + i];
+                out[k * nfreq + i] = s * 0.25;
+            }
+        });
+}
+
+// The pixels of camera_make_rect_image_sub with camera_compute_one_pixel's
+// sub-pixeling, a level at a time: every ray of a level, then (on the host)
+// which sub-pixels get four children, as Fortran decides; at the end the
+// means, deepest level first. i0 in e's memory; image (nx, ny, nfreq) on
+// the host as camera_rect_image_iquv(:, :, :, 1), only inu0..inu1 written.
+template <class Exec>
+RectStats render_rect(Exec e,
+    const Formal          &f,
+    const Camera          &c,
+    RectImage              im,
+    int                    nfreq,
+    int                    inu0,
+    int                    inu1,
+    const double          *i0,
+    double                *image,
+    WarpRule               warp = {}) {
+    constexpr Space S = Exec::space;
+    struct Level {
+        Buffer<double, S> out;
+        Buffer<int, S>    first;
+    };
+    std::vector<Level> lv;
+    const std::size_t  npix = std::size_t(im.nx) * im.ny;
+    Buffer<SubPixel>   h(npix);
+    for (std::size_t p = 0; p < npix; ++p) {
+        const int ix = int(p % im.nx), iy = int(p / im.nx);
+        h.data()[p] = {im.zoomx + (ix - (0.5 * (im.nx - 1))) * im.pdx,
+            im.zoomy + (iy - (0.5 * (im.ny - 1))) * im.pdy,
+            im.pdx,
+            im.pdy};
+    }
+    RectStats st;
+    for (int d = 0; h.size(); ++d) {
+        const std::size_t   n = h.size();
+        Buffer<SubPixel, S> sp(n);
+        Buffer<double, S>   dx(n), out(n * nfreq);
+        Buffer<int, S>      sk(n), first(n);
+        deep_copy(sp, h);
+        trace_pixels(e,
+            f,
+            c,
+            sp.data(),
+            n,
+            nfreq,
+            inu0,
+            inu1,
+            i0,
+            out.data(),
+            dx.data(),
+            sk.data(),
+            warp.lanes(n, inu1 - inu0 + 1));
+        Buffer<double> hdx(n);
+        Buffer<int>    hsk(n), hfirst(n);
+        deep_copy(hdx, dx), deep_copy(hsk, sk);
+        std::size_t nref = 0;
+        for (std::size_t k = 0; k < n; ++k) {
+            const SubPixel &q = h.data()[k];
+            const bool      r =
+                std::fmax(q.pdx, q.pdy) > hdx.data()[k] * im.criterion;
+            hfirst.data()[k] = r && im.nrrefine - d > 0 ? int(4 * nref++) : -1;
+            st.npixtot++, st.nstuck += hsk.data()[k];
+            if (!r) st.npixfine++;
+            else if (im.nrrefine - d <= 0) st.warn = true;
+        }
+        Buffer<SubPixel> next(4 * nref);
+        for (std::size_t k = 0; k < n; ++k) {
+            const int f4 = hfirst.data()[k];
+            if (f4 < 0) continue;
+            const SubPixel &q    = h.data()[k];
+            const double    x[2] = {q.px - 0.25 * q.pdx, q.px + 0.25 * q.pdx};
+            const double    y[2] = {q.py - 0.25 * q.pdy, q.py + 0.25 * q.pdy};
+            for (int j = 0; j < 4; ++j)
+                next.data()[f4 + j] = {x[j % 2],
+                    y[j / 2],
+                    0.5 * q.pdx,
+                    0.5 * q.pdy};
+        }
+        deep_copy(first, hfirst);
+        lv.push_back({std::move(out), std::move(first)});
+        h = std::move(next);
+    }
+    for (std::size_t d = lv.size() - 1; d-- > 0;)
+        average_children(e,
+            lv[d].first.data(),
+            lv[d].first.size(),
+            nfreq,
+            inu0,
+            inu1,
+            lv[d].out.data(),
+            lv[d + 1].out.data());
+    // into Fortran's layout
+    const std::size_t nf = inu1 - inu0 + 1;
+    Buffer<double, S> img(npix * nf);
+    double           *o = img.data();
+    const double     *a = lv[0].out.data();
+    launch(
+        e,
+        npix * nf,
+        RADMC_LAMBDA(std::size_t t) {
+            const std::size_t p = t % npix, i = t / npix;
+            o[t] = a[p * nfreq + inu0 + i];
+        });
+    Buffer<double> hi(npix * nf);
+    deep_copy(hi, img);
+    std::memcpy(image + npix * inu0, hi.data(), npix * nf * sizeof(double));
+    return st;
 }
 
 } // namespace radmc

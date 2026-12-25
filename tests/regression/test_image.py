@@ -20,6 +20,9 @@ ONE = " nofluxcons"
 CASES = [
     ("run_simple_1", IMAGE, {}),
     ("run_simple_1", IMAGE + ONE, {}),
+    # several levels of sub-pixels; too few allowed (a warning)
+    ("run_simple_1", "image lambda 1000 incl 60 phi 30 npix 4", {}),
+    ("run_simple_1", "image lambda 1000 incl 60 phi 30 npix 8 nrrefine 1", {}),
     ("run_simple_1", "image lambda 1000 incl 60 npix 100 sizeau 10", {}),
     ("run_simple_1", "image lambda 10 incl 130 phi 250 posang 35" + ONE, {}),
     (
@@ -85,6 +88,13 @@ def test_image(model, command, keys, radmc3d, tmp_path):
         assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-3000:]
         f = "spectrum.out" if command.startswith("sed") else "image.out"
         out[be], text[be] = (d / f).read_bytes(), r.stdout
+
+    # sub-pixeling diagnostics and resolution warnings, as Fortran's
+    def diag(t):
+        keep = ("(sub)pixels", "raytracing cost", "WARNING")
+        return [x for x in t.splitlines() if any(k in x for k in keep)]
+
+    assert diag(text[engine]) == diag(text["fortran"])
     note = "the image is traced in Fortran"
     if "fortran" in keys:
         assert f"{keys['fortran']}; {note}" in text[engine]

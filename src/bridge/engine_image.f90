@@ -1,9 +1,8 @@
 !=======================================================================
 !  The rectangular image on the engine: the pixel loop of
-!  camera_make_rect_image_sub, one ray per pixel. Pixels that Fortran
-!  would sub-pixel are then traced again by camera_compute_one_pixel. An
-!  external function, not in a module: it uses camera_module, which calls
-!  it.
+!  camera_make_rect_image_sub, with camera_compute_one_pixel's
+!  sub-pixeling. An external function, not in a module: it uses
+!  camera_module, which calls it.
 !=======================================================================
 function engine_rect_image(inu0,inu1,pdx,pdy) result(done)
   use iso_c_binding
@@ -23,24 +22,22 @@ function engine_rect_image(inu0,inu1,pdx,pdy) result(done)
   logical :: done
   interface
      integer(c_int) function radmc_engine_render_rect(cam,pix,zoom,nfreq, &
-          inu0,inu1,freq,i0,kappa_a,kappa_s,scat,nsrc,image,dxmin,nstuck, &
-          msg,len) bind(c)
+          inu0,inu1,freq,i0,kappa_a,kappa_s,scat,nsrc,image,stats,msg,len) &
+          bind(c)
        import :: c_int, c_long_long, c_double, c_char
-       real(c_double) :: cam(10),zoom(4),freq(*),i0(*),kappa_a(*)
-       real(c_double) :: kappa_s(*),scat(*),image(*),dxmin(*)
-       integer(c_int) :: pix(2)
+       real(c_double) :: cam(10),zoom(5),freq(*),i0(*),kappa_a(*)
+       real(c_double) :: kappa_s(*),scat(*),image(*)
+       integer(c_int) :: pix(3)
        integer(c_int), value :: nfreq,inu0,inu1,nsrc,len
-       integer(c_long_long) :: nstuck
+       integer(c_long_long) :: stats(4)
        character(kind=c_char) :: msg(*)
      end function radmc_engine_render_rect
   end interface
   character(len=256,kind=c_char) :: msg
   character(len=80) :: why
-  double precision :: cam(10),zoom(4),i0(camera_nrfreq),none(1)
-  double precision, allocatable :: dxmin(:,:)
-  integer(c_long_long) :: nstuck
-  integer :: ix,iy,inu,nsrc,ierr
-  double precision :: px,py
+  double precision :: cam(10),zoom(5),i0(camera_nrfreq),none(1)
+  integer(c_long_long) :: stats(4)
+  integer :: inu,nsrc,ierr
   !
   done = .false.
   if(compute_backend.eq.0) return
@@ -88,14 +85,14 @@ function engine_rect_image(inu0,inu1,pdx,pdy) result(done)
           camera_pointing_sin_posang,camera_observer_cos_theta,        &
           camera_observer_sin_theta,camera_observer_cos_phi,           &
           camera_observer_sin_phi,star_maxexterndist/)
-  zoom = (/camera_zoomcenter_x,camera_zoomcenter_y,pdx,pdy/)
+  zoom = (/camera_zoomcenter_x,camera_zoomcenter_y,pdx,pdy,               &
+          camera_refine_criterion/)
   i0   = 0.d0
   if(incl_extlum.ne.0) then
      do inu=inu0,inu1
         i0(inu) = find_extlumintens_interpol(camera_frequencies(inu))
      enddo
   endif
-  allocate(dxmin(camera_image_nx,camera_image_ny))
   nsrc = 0
   if(scattering_mode.ge.1) nsrc = mc_nrfreq
   if(nsrc.gt.0) then
@@ -107,39 +104,20 @@ function engine_rect_image(inu0,inu1,pdx,pdy) result(done)
      write(stdo,*) 'ERROR: compute_backend: ',msg(1:index(msg,c_null_char)-1)
      stop
   endif
-  if(nstuck.gt.0) then
-     write(stdo,*) 'ERROR: compute_backend: ',nstuck,' pixel rays where ', &
-          'Fortran would loop forever (a cell corner at a plane x, y, z = 0)'
+  if(stats(3).gt.0) then
+     write(stdo,*) 'ERROR: compute_backend: ',stats(3),' (sub)pixel rays ', &
+          'where Fortran would loop forever (a cell corner at a plane x, y, z = 0)'
      stop
   endif
-  ! The pixels Fortran sub-pixels (or warns about), as it would
-  do iy=1,camera_image_ny
-     do ix=1,camera_image_nx
-        camera_subpixeling_npixtot = camera_subpixeling_npixtot + 1
-        if(max(pdx,pdy).gt.dxmin(ix,iy)*camera_refine_criterion) then
-           if(camera_nrrefine.gt.0) then
-              camera_subpixeling_npixtot = camera_subpixeling_npixtot - 1
-              px = camera_zoomcenter_x + ((ix-1)-(0.5d0*(camera_image_nx-1)))*pdx
-              py = camera_zoomcenter_y + ((iy-1)-(0.5d0*(camera_image_ny-1)))*pdy
-              call camera_compute_one_pixel(camera_nrfreq,inu0,inu1,px,py,   &
-                   pdx,pdy,camera_nrrefine,camera_intensity_iquv,-1)
-              camera_rect_image_iquv(ix,iy,inu0:inu1,1) =                   &
-                   camera_intensity_iquv(inu0:inu1,1)
-           else
-              camera_warn_resolution = .true.
-           endif
-        else
-           camera_subpixeling_npixfine = camera_subpixeling_npixfine + 1
-        endif
-     enddo
-  enddo
-  deallocate(dxmin)
+  camera_subpixeling_npixtot  = camera_subpixeling_npixtot + stats(1)
+  camera_subpixeling_npixfine = camera_subpixeling_npixfine + stats(2)
+  if(stats(4).ne.0) camera_warn_resolution = .true.
 contains
   integer function render(scat)
     double precision :: scat(*)
-    render = radmc_engine_render_rect(cam,(/camera_image_nx,camera_image_ny/), &
-         zoom,camera_nrfreq,inu0-1,inu1-1,camera_frequencies,i0,           &
-         sources_dustkappa_a,sources_dustkappa_s,scat,nsrc,                &
-         camera_rect_image_iquv,dxmin,nstuck,msg,len(msg))
+    render = radmc_engine_render_rect(cam,(/camera_image_nx,camera_image_ny, &
+         camera_nrrefine/),zoom,camera_nrfreq,inu0-1,inu1-1,               &
+         camera_frequencies,i0,sources_dustkappa_a,sources_dustkappa_s,    &
+         scat,nsrc,camera_rect_image_iquv,stats,msg,len(msg))
   end function render
 end function engine_rect_image

@@ -624,8 +624,7 @@ extern "C" int radmc_engine_render_rect(const double *cam,
     const double                                     *scat,
     int                                               nsrc,
     double                                           *image,
-    double                                           *dxmin,
-    long long                                        *nstuck,
+    long long                                        *stats,
     char                                             *msg,
     int                                               len) {
     try {
@@ -660,15 +659,16 @@ extern "C" int radmc_engine_render_rect(const double *cam,
             zoom[0],
             zoom[1],
             zoom[2],
-            zoom[3]};
-        const std::size_t      npix = std::size_t(pix[0]) * pix[1];
-        radmc::Buffer<int>     stuck(npix);
+            zoom[3],
+            pix[2],
+            zoom[4]};
+        radmc::RectStats       st;
         if (backend_in_use == RADMC_BACKEND_CUDA) {
 #ifdef RADMC_CUDA
-            // a thread per pixel, or a warp per pixel (each lane every 32nd
+            // a thread per ray, or a warp per ray (each lane every 32nd
             // frequency) where that fills the GPU better: from 16
-            // frequencies if the pixels fit in its resident threads, else
-            // from 128 (measured, RTX 5070 Ti). Only inu0..inu1 come back.
+            // frequencies if the rays fit in its resident threads, else
+            // from 128 (measured, RTX 5070 Ti)
             int dev, sms, tpsm;
             RADMC_CUDA_CHECK(cudaGetDevice(&dev));
             RADMC_CUDA_CHECK(cudaDeviceGetAttribute(&sms,
@@ -677,45 +677,20 @@ extern "C" int radmc_engine_render_rect(const double *cam,
             RADMC_CUDA_CHECK(cudaDeviceGetAttribute(&tpsm,
                 cudaDevAttrMaxThreadsPerMultiProcessor,
                 dev));
-            const int  nfr = inu1 - inu0 + 1;
-            const bool warp =
-                nfr >= (npix <= std::size_t(sms) * tpsm ? 16 : 128);
-            using DBuf = radmc::Buffer<double, radmc::Space::Device>;
-            DeviceCopies  dc;
-            const auto    df = on_device(f, md, dc, nf);
-            const double *di = dc.copy(i0, nf);
-            DBuf          dimg(npix * nf), dx(npix), work(npix * nf);
-            radmc::Buffer<int, radmc::Space::Device> ds(npix);
-            radmc::render_rect(radmc::Cuda{},
-                df,
+            DeviceCopies dc;
+            st = radmc::render_rect(radmc::Cuda{},
+                on_device(f, md, dc, nf),
                 c,
                 im,
                 nfreq,
                 inu0,
                 inu1,
-                di,
-                dimg.data(),
-                dx.data(),
-                ds.data(),
-                work.data(),
-                warp ? 32 : 1);
-            const std::size_t o = npix * inu0, n = npix * (inu1 - inu0 + 1);
-            RADMC_CUDA_CHECK(cudaMemcpy(image + o,
-                dimg.data() + o,
-                n * sizeof(double),
-                cudaMemcpyDeviceToHost));
-            RADMC_CUDA_CHECK(cudaMemcpy(dxmin,
-                dx.data(),
-                npix * sizeof(double),
-                cudaMemcpyDeviceToHost));
-            RADMC_CUDA_CHECK(cudaMemcpy(stuck.data(),
-                ds.data(),
-                npix * sizeof(int),
-                cudaMemcpyDeviceToHost));
+                dc.copy(i0, nf),
+                image,
+                {std::size_t(sms) * tpsm, 16, 128});
 #endif
-        } else {
-            radmc::Buffer<double> work(npix * nf);
-            radmc::render_rect(radmc::Host{},
+        } else
+            st = radmc::render_rect(radmc::Host{},
                 f,
                 c,
                 im,
@@ -723,13 +698,9 @@ extern "C" int radmc_engine_render_rect(const double *cam,
                 inu0,
                 inu1,
                 i0,
-                image,
-                dxmin,
-                stuck.data(),
-                work.data());
-        }
-        *nstuck = 0;
-        for (std::size_t p = 0; p < npix; ++p) *nstuck += stuck.data()[p];
+                image);
+        stats[0] = st.npixtot, stats[1] = st.npixfine, stats[2] = st.nstuck;
+        stats[3] = st.warn;
         return 0;
     } catch (const std::exception &e) {
         std::snprintf(msg, len, "%s", e.what());

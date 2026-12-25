@@ -247,17 +247,19 @@ int radmc_engine_run_mono(int inu,
     char                     *msg,
     int                       len);
 
-/* A rectangular image of an observer at infinity, one ray per pixel
-   (camera_make_rect_image without sub-pixeling, dust only; Cartesian grids).
+/* A rectangular image of an observer at infinity (camera_make_rect_image
+   with camera_compute_one_pixel's sub-pixeling, dust only; Cartesian grids).
    cam: camera_pointing_position (3), cos and sin of posang, theta and phi,
-   star_maxexterndist; pix: nx, ny; zoom: camera_zoomcenter_x, _y, pdx,
-   pdy. freq, i0 (initial intensity) per frequency; kappa_a, kappa_s
-   (nfreq, nspec) as sources_dustkappa_a, _s; scat (nsrc, ncells): the
-   scattering source, nsrc 1 (monochromatic) or nfreq; nsrc 0: none.
-   Frequencies inu0..inu1 (0-based). image (nx, ny, nfreq) as
-   camera_rect_image_iquv(:, :, :, 1); dxmin (nx, ny) celldxmin of each
-   pixel's ray. Needs the grid and the fields RHO_DUST and T_DUST. Returns 0
-   on success; nstuck gets the pixels where Fortran would loop forever. */
+   star_maxexterndist; pix: nx, ny, camera_nrrefine; zoom:
+   camera_zoomcenter_x, _y, pdx, pdy, camera_refine_criterion. freq, i0
+   (initial intensity) per frequency; kappa_a, kappa_s (nfreq, nspec) as
+   sources_dustkappa_a, _s; scat (nsrc, ncells): the scattering source, nsrc
+   1 (monochromatic) or nfreq; nsrc 0: none. Frequencies inu0..inu1
+   (0-based). image (nx, ny, nfreq) as camera_rect_image_iquv(:, :, :, 1);
+   stats: (sub)pixels traced (camera_subpixeling_npixtot), used
+   (_npixfine), rays where Fortran would loop forever, 1 if a pixel needed
+   more refinement than allowed (camera_warn_resolution). Needs the grid
+   and the fields RHO_DUST and T_DUST. Returns 0 on success. */
 int radmc_engine_render_rect(const double *cam,
     const int                             *pix,
     const double                          *zoom,
@@ -271,8 +273,7 @@ int radmc_engine_render_rect(const double *cam,
     const double                          *scat,
     int                                    nsrc,
     double                                *image,
-    double                                *dxmin,
-    long long                             *nstuck,
+    long long                             *stats,
     char                                  *msg,
     int                                    len);
 

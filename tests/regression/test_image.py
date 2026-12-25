@@ -5,7 +5,7 @@ Fortran's sub-pixels, counters and warnings."""
 import conftest
 import numpy as np
 import pytest
-from conftest import prepare, run
+from conftest import prepare, run, userdef_build
 from test_mono import mono_inputs
 from test_xcheck import mc_grid
 
@@ -174,6 +174,18 @@ CASES = [
     ("run_simple_1", "image lambda 1e4 npix 20 nodust", {}),
     # noscat: no scattering Monte Carlo, so the same bytes
     ("run_ppdisk_simple_1", "image lambda 1000 incl 50 npix 30 noscat", {}),
+    # stellar sources (Fortran's src and alp per cell): optical and
+    # infrared, wavelengths, the optical depth, the tau surface, spherical
+    ("run_simple_1", "image lambda 0.5 incl 60 npix 20", {"stellarsrc": 1}),
+    (
+        "run_simple_1",
+        "image lambdarange 0.3 30 nlam 40" + ONE,
+        {"stellarsrc": 1},
+    ),
+    ("run_simple_1", "image lambda 10 npix 20 tracetau", {"stellarsrc": 1}),
+    ("run_simple_1", "tausurf 1 lambda 10 npix 20", {"stellarsrc": 1}),
+    ("run_spher2d_1", "image lambda 1 incl 60 npix 30", {"stellarsrc": 1}),
+    ("run_spher2d_1", "image circ lambda 1 incl 60", {"stellarsrc": 1}),
     # traced in Fortran
     (
         "run_simple_1",
@@ -222,6 +234,19 @@ def ff(d, on):
             fh.write("incl_freefree = 1\n")
 
 
+def stellarsrc(d):
+    """Stellar sources: one template, an 8000 K blackbody of 1 R_sun and
+    1 M_sun, at 1e3 times the dust density."""
+    lam = (d / "wavelength_micron.inp").read_text().split()
+    t = (d / "dust_density.inp").read_text().split()
+    n = int(t[1])
+    rho = 1e3 * np.array(t[3 : 3 + n], float)
+    tpl = ["2", "1", lam[0], *lam[1 : 1 + int(lam[0])], "-8000", "6.96e10"]
+    (d / "stellarsrc_templates.inp").write_text("\n".join([*tpl, "1.99e33\n"]))
+    v = "\n".join("%.17e" % x for x in rho)
+    (d / "stellarsrc_density.inp").write_text(f"1\n{n}\n1\n{v}\n")
+
+
 def external(d):
     """An external_source.inp: a flat 1e-20 on the model's wavelengths."""
     lam = (d / "wavelength_micron.inp").read_text().split()
@@ -238,8 +263,50 @@ def test_image(model, command, keys, radmc3d, tmp_path):
     several wavelengths, two species, oct-trees, spherical grids, an
     external source, circular images and spectra, an aperture, the trace
     modes and the tau surface (and tausurface_3d.out), free-free and the
-    dust, scattering and gas switches; and
+    dust, scattering and gas switches, stellar sources; and
     where the engine hands over, with a note."""
+    compare(radmc3d, model, command, keys, tmp_path)
+
+
+# A userdef_srcalp that replaces src and alp, per cell and frequency
+SRCALP = """subroutine userdef_srcalp(index,nrfreq,inu0,inu1,freq,src,alp)
+  implicit none
+  integer :: index,nrfreq,inu0,inu1,inu
+  double precision :: freq(1:nrfreq),src(1:nrfreq,1:4),alp(1:nrfreq)
+  if(index.lt.1) return
+  do inu=inu0,inu1
+     src(inu,1) = 0.5d0*src(inu,1) + 1d-35*mod(index,7)*freq(inu)/1d12
+     alp(inu)   = 0.9d0*alp(inu) + 1d-17*mod(index,5)
+  enddo
+end subroutine userdef_srcalp"""
+
+
+@pytest.mark.userdef
+def test_userdef_srcalp(tmp_path):
+    """userdef_srcalp (Fortran's src and alp per cell, with the hook): the
+    same bytes as Fortran's, also with the optical depth, the tau surface,
+    and 2500 wavelengths (two chunks of the per-cell tables)."""
+    m = (conftest.ROOT / "src" / "userdef_module.f90").read_text()
+    i = m.index("subroutine userdef_srcalp(")
+    j = m.index("end subroutine userdef_srcalp") + len(
+        "end subroutine userdef_srcalp"
+    )
+    (tmp_path / "userdef_module.f90").write_text(m[:i] + SRCALP + m[j:])
+    radmc3d = userdef_build(tmp_path / "userdef_module.f90", tmp_path / "build")
+    inp = {"inp": {"incl_userdef_srcalp": 1}}
+    for k, cmd in enumerate(
+        [
+            "image lambda 10 incl 60 npix 20",
+            "image lambda 10 npix 20 tracetau",
+            "tausurf 1 lambda 10 npix 20",
+            "image lambdarange 1 1000 nlam 2500 npix 4" + ONE,
+        ]
+    ):
+        compare(radmc3d, "run_simple_1", cmd, inp, tmp_path / str(k))
+
+
+def compare(radmc3d, model, command, keys, tmp_path):
+    """Run command with Fortran and with the engine, compare the outputs"""
     engine = "cpu" if conftest.BACKEND == "fortran" else conftest.BACKEND
     out, text = {}, {}
     for be in ("fortran", engine):
@@ -255,7 +322,7 @@ def test_image(model, command, keys, radmc3d, tmp_path):
         else:
             prepare(model, d, compute_backend=be, **keys.get("inp", {}))
         mono_inputs(d)
-        for k in ("external", "aperture", "au_walls"):
+        for k in ("external", "aperture", "au_walls", "stellarsrc"):
             if keys.get(k):
                 globals()[k](d)
         if "ff" in keys:

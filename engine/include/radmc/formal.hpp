@@ -3,8 +3,9 @@
 // dust and gas continuum (free-free, gascont_addto_jnu_alpnu) parts of
 // sources_get_src_alp (sources module), with the same arithmetic.
 // Cartesian and spherical grids, regular or oct-tree. Not yet: stars as
-// spheres, thermal boundaries, lines, stellar sources,
-// userdef_srcalp, aligned grains, the 2-D scattering mode, Stokes vectors.
+// spheres, thermal boundaries, lines, aligned grains, the 2-D scattering
+// mode, Stokes vectors. What only Fortran can compute per cell (stellar
+// sources, userdef_srcalp) it computes, and the engine reads.
 #pragma once
 
 #include <cmath>
@@ -50,6 +51,10 @@ struct Formal {
     // ion_numdens
     bool              ff            = false;
     CellView<double>  tgas{}, ne{}, ni{};
+    // if given, sources_get_src_alp's src and alp per cell (ncomp: the
+    // frequencies from cinu0), computed by Fortran, in place of the above
+    CellView<double>  csrc{}, calp{};
+    int               cinu0 = 0;
     RADMC_HD int      nspec() const { return rho.ncomp; }
 };
 
@@ -57,6 +62,10 @@ struct Formal {
 // alp and the source function src
 RADMC_HD void
 src_alp(const Formal &f, int c, int inu, double &src, double &alp) {
+    if (f.calp.data) {
+        src = f.csrc(c, inu - f.cinu0), alp = f.calp(c, inu - f.cinu0);
+        return;
+    }
     double a = 0, j = 0;
     for (int k = 0; k < f.nspec(); ++k)
         a = a + f.rho(c, k) * f.kappa_a(inu, k) +

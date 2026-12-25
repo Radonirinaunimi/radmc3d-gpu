@@ -311,6 +311,10 @@ radmc::Formal on_device(radmc::Formal f,
         f.rho  = md.field[RADMC_FIELD_RHO_DUST].device();
         f.temp = md.field[RADMC_FIELD_T_DUST].device();
     }
+    if (f.calp.data) {
+        f.csrc = md.field[RADMC_FIELD_CELL_SRC].device();
+        f.calp = md.field[RADMC_FIELD_CELL_ALP].device();
+    }
     if (f.ff) {
         f.tgas = md.field[RADMC_FIELD_T_GAS].device();
         f.ne   = md.field[RADMC_FIELD_N_ELECTRON].device();
@@ -667,6 +671,11 @@ int render_image(const double *cam,
             {kappa_s, nf, ns}
         };
         if (nsrc && dust) f.scatsrc = {scat, std::size_t(nsrc), nc};
+        if (zoom[13] != 0) {
+            f.csrc  = md.field[RADMC_FIELD_CELL_SRC].host();
+            f.calp  = md.field[RADMC_FIELD_CELL_ALP].host();
+            f.cinu0 = int(zoom[14]);
+        }
         if ((f.ff = zoom[12] != 0)) {
             f.tgas = md.field[RADMC_FIELD_T_GAS].host();
             f.ne   = md.field[RADMC_FIELD_N_ELECTRON].host();

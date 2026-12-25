@@ -63,6 +63,10 @@ enum {
     RADMC_FIELD_T_GAS          = 5, /* gastemp(icell) */
     RADMC_FIELD_N_ELECTRON     = 6, /* electron_numdens(icell) */
     RADMC_FIELD_N_ION          = 7, /* ion_numdens(icell) */
+    /* sources_get_src_alp's src(inu, 1) and alp(inu), per cell, for some
+       frequencies (stellar sources, userdef_srcalp) */
+    RADMC_FIELD_CELL_SRC       = 8,
+    RADMC_FIELD_CELL_ALP       = 9,
     RADMC_NFIELDS
 };
 
@@ -261,11 +265,12 @@ int radmc_engine_run_mono(int inu,
    _spher_cavity_relres, camera_tracemode (1, -1 tracecolumn, -2 tracetau),
    camera_tausurface (tausurf only), 1 with dust (rt_incl_dust; 0: no
    kappa_a, kappa_s, scat), 1 with free-free (rt_incl_gascont and
-   _freefree). freq, i0 (initial intensity) per frequency;
-   kappa_a, kappa_s (nfreq, nspec) as sources_dustkappa_a, _s; scat (nsrc,
-   ncells): the scattering source, nsrc 1 (monochromatic) or nfreq; nsrc 0:
-   none. Frequencies inu0..inu1 (0-based). image (nx, ny, nfreq) as
-   camera_rect_image_iquv(:, :,
+   _freefree), 1 to take src and alp from the fields CELL_SRC and CELL_ALP
+   instead, the frequency (0-based) of their first component. freq, i0 (initial
+   intensity) per frequency; kappa_a, kappa_s (nfreq, nspec) as
+   sources_dustkappa_a, _s; scat (nsrc, ncells): the scattering source, nsrc 1
+   (monochromatic) or nfreq; nsrc 0: none. Frequencies inu0..inu1 (0-based).
+   image (nx, ny, nfreq) as camera_rect_image_iquv(:, :,
    :, 1); stats: (sub)pixels traced (camera_subpixeling_npixtot), used
    (_npixfine), rays where Fortran would loop forever, 1 if a pixel needed
    more refinement than allowed (camera_warn_resolution), 1 if the optical

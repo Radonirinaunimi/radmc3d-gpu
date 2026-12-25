@@ -10,6 +10,7 @@ module sources_module
   use mathroutines_module
   use montecarlo_module
   use constants_module
+  use export_lines, only: engine_lte_levelpop
   !
   ! Basic variables
   !
@@ -471,6 +472,15 @@ subroutine lines_compute_and_store_local_populations(action)
   ! levels, we reset the ilevmax_15
   !
   ilevmax_15(:) = 1
+  !
+  ! LTE populations on the engine (compute_backend), if it can
+  !
+  if(lines_mode.eq.1) then
+     if(engine_lte_levelpop()) then
+        deallocate(pop,ilevmax_15)
+        return
+     endif
+  endif
   !
   ! Now do the big loop over all cells
   !

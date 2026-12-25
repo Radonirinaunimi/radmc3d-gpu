@@ -6,16 +6,27 @@
 !  after the level subset or the populations change.
 !=======================================================================
 module export_lines
-  use engine_bridge, only: engine_put, engine_put_itable
+  use iso_c_binding
+  use engine_bridge, only: engine_put, engine_put_itable, compute_backend
   use export_fields
   implicit none
   private
-  public :: engine_export_lines
+  public :: engine_export_lines, engine_lte_levelpop
   ! RADMC_TABLE_LINE_*, RADMC_ITABLE_LINE_* of radmc_engine.h
   integer, parameter :: t_umass=58, t_nu0=59, t_aud=60, t_energy=61, &
        t_gdeg=62, t_ll_eup=63, t_ll_edown=64, t_ll_gup=65, t_ll_gdown=66, &
        t_part_temp=67, t_part_func=68, it_species=5, it_levelup=6, &
        it_leveldown=7, it_levsub=8
+  interface
+     integer(c_int) function radmc_engine_lte_levelpop(pop,nsubmax,below, &
+          above,msg,len) bind(c)
+       import :: c_int, c_double, c_char
+       real(c_double) :: pop(*)
+       integer(c_int), value :: nsubmax, len
+       integer(c_int) :: below, above
+       character(kind=c_char) :: msg(*)
+     end function radmc_engine_lte_levelpop
+  end interface
 contains
 
 subroutine engine_export_lines()
@@ -61,6 +72,37 @@ subroutine engine_export_lines()
   if(allocated(lines_microturb)) call engine_export_field(field_microturb)
   if(allocated(lines_levelpop)) call engine_export_field(field_levelpop)
 end subroutine engine_export_lines
+
+!-----------------------------------------------------------------------
+!  The LTE populations (lines_mode 1) of all cells into lines_levelpop,
+!  allocated, on the engine; .false. if Fortran must compute them (the
+!  Fortran backend, or a temperature beyond a partition table: Fortran
+!  then stops with its message)
+!-----------------------------------------------------------------------
+function engine_lte_levelpop() result(done)
+  use constants_module, only: stdo
+  use rtglobal_module, only: lines_levelpop, lines_pfunc_outofrange
+  implicit none
+  logical :: done
+  integer(c_int) :: below, above
+  character(len=256,kind=c_char) :: msg
+  done = .false.
+  if(compute_backend.eq.0) return
+  call engine_export_lines()
+  if(radmc_engine_lte_levelpop(lines_levelpop,size(lines_levelpop,1), &
+       below,above,msg,256).ne.0) then
+     write(stdo,*) 'ERROR: compute_backend: ',msg(1:index(msg,c_null_char)-1)
+     stop
+  endif
+  if(above.ne.0) then
+     write(stdo,*) 'compute_backend: a gas temperature beyond a partition', &
+          ' function; the populations are computed in Fortran'
+     return
+  endif
+  if(below.ne.0) lines_pfunc_outofrange = .true.
+  call engine_export_field(field_levelpop)   ! changed in place
+  done = .true.
+end function engine_lte_levelpop
 
 subroutine iput(id,a)
   implicit none

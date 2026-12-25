@@ -928,3 +928,59 @@ extern "C" int radmc_engine_render_points(const double *cam,
                 w);
         });
 }
+
+extern "C" int radmc_engine_lte_levelpop(double *pop,
+    int                                          nsubmax,
+    int                                         *below,
+    int                                         *above,
+    char                                        *msg,
+    int                                          len) {
+    try {
+        auto             &md = radmc::model();
+        radmc::LineData   L  = md.lines();
+        auto             &ft = md.field[RADMC_FIELD_T_GAS];
+        auto             &fn = md.field[RADMC_FIELD_N_MOLEC];
+        const std::size_t n  = ft.ncells();
+        if (!ft.version() || !fn.version() || fn.ncells() != n || !L.nspec())
+            throw std::runtime_error("line data or fields not exported");
+        double s = 0;
+        if (backend_in_use == RADMC_BACKEND_CUDA) {
+#ifdef RADMC_CUDA
+            const std::size_t np = std::size_t(nsubmax) * L.nspec() * n;
+            DeviceCopies      dc;
+            for (auto *v : {&L.energy, &L.gdeg, &L.ptemp, &L.pfunc})
+                dc.copy(*v);
+            for (auto *v : {&L.species, &L.levsub}) dc.copy(*v);
+            radmc::Buffer<double, radmc::Space::Device> d(np);
+            RADMC_CUDA_CHECK(cudaMemcpy(d.data(),
+                pop,
+                np * sizeof(double),
+                cudaMemcpyHostToDevice));
+            s = radmc::lte_all(radmc::Cuda{},
+                L,
+                ft.device(),
+                fn.device(),
+                d.data(),
+                nsubmax,
+                n);
+            RADMC_CUDA_CHECK(cudaMemcpy(pop,
+                d.data(),
+                np * sizeof(double),
+                cudaMemcpyDeviceToHost));
+#endif
+        } else
+            s = radmc::lte_all(radmc::Host{},
+                L,
+                ft.host(),
+                fn.host(),
+                pop,
+                nsubmax,
+                n);
+        *above = s > double(n);
+        *below = s > 0 && !*above;
+        return 0;
+    } catch (const std::exception &e) {
+        std::snprintf(msg, len, "%s", e.what());
+        return 1;
+    }
+}

@@ -390,6 +390,19 @@ int radmc_engine_render_points(const double *cam,
     char                                    *msg,
     int                                      len);
 
+/* LTE level populations (lines_mode 1) of every cell, into the Fortran
+   array pop = lines_levelpop(nsubmax, nspec, ncells), from the line tables
+   and the fields T_GAS and N_MOLEC: the stored levels of the species with
+   level data, the rest of pop as it was. *below: some temperature is at
+   or below a partition table (lines_pfunc_outofrange); *above: beyond one
+   (Fortran stops; pop is then incomplete). Returns 0, or 1 with msg. */
+int radmc_engine_lte_levelpop(double *pop,
+    int                               nsubmax,
+    int                              *below,
+    int                              *above,
+    char                             *msg,
+    int                               len);
+
 #ifdef __cplusplus
 }
 #endif

@@ -591,3 +591,54 @@ extern "C" int radmc_engine_run_thermal(long long nphot,
         return 1;
     }
 }
+
+extern "C" int radmc_engine_render_rect(const double *cam,
+    const int                                        *pix,
+    const double                                     *zoom,
+    int                                               nfreq,
+    int                                               inu0,
+    int                                               inu1,
+    const double                                     *freq,
+    const double                                     *i0,
+    const double                                     *kappa_a,
+    const double                                     *kappa_s,
+    const double                                     *scat,
+    int                                               nsrc,
+    double                                           *image,
+    double                                           *dxmin,
+    long long                                        *nstuck,
+    char                                             *msg,
+    int                                               len) {
+    try {
+        const radmc::Model &md = radmc::model();
+        const auto          rho = md.field[RADMC_FIELD_RHO_DUST].host();
+        const std::size_t   nf = nfreq, ns = rho.ncomp,
+                          nc   = md.field[RADMC_FIELD_RHO_DUST].ncells();
+        radmc::Formal f{md.grid,
+            md.tree,
+            md.has_tree,
+            freq,
+            rho,
+            md.field[RADMC_FIELD_T_DUST].host(),
+            {kappa_a, nf, ns},
+            {kappa_s, nf, ns}};
+        if (nsrc) f.scatsrc = {scat, std::size_t(nsrc), nc};
+        radmc::Camera c{{cam[0], cam[1], cam[2]},
+            cam[3], cam[4], cam[5], cam[6], cam[7], cam[8], 0};
+        c.shift = radmc::camera_shift(md.grid, c, cam[9]);
+        const radmc::RectImage im{pix[0], pix[1], zoom[0], zoom[1], zoom[2],
+            zoom[3]};
+        const std::size_t      npix = std::size_t(pix[0]) * pix[1];
+        radmc::Buffer<double>  work(npix * nf);
+        radmc::Buffer<int>     stuck(npix);
+        // the host for now, also with the cuda backend
+        radmc::render_rect(radmc::Host{}, f, c, im, nfreq, inu0, inu1, i0,
+            image, dxmin, stuck.data(), work.data());
+        *nstuck = 0;
+        for (std::size_t p = 0; p < npix; ++p) *nstuck += stuck.data()[p];
+        return 0;
+    } catch (const std::exception &e) {
+        std::snprintf(msg, len, "%s", e.what());
+        return 1;
+    }
+}

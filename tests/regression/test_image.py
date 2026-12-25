@@ -1,0 +1,88 @@
+"""Images and spectra on the engine == Fortran's, byte for byte (the tests
+build without FMA): one ray per pixel on the engine, the pixels Fortran
+sub-pixels traced again by Fortran."""
+
+import conftest
+import pytest
+from conftest import prepare, run
+from test_mono import mono_inputs
+from test_xcheck import mc_grid
+
+pytestmark = pytest.mark.fortran
+
+# Pixels coarser than the cells are all sub-pixeled by Fortran, so most
+# cases trace one ray per pixel (nofluxcons) or have pixels finer than the
+# cells (npix 100 over 10 AU)
+IMAGE = "image lambda 1000 incl 60 phi 30 npix 40"
+ONE = " nofluxcons"
+CASES = [
+    ("run_simple_1", IMAGE, {}),
+    ("run_simple_1", IMAGE + ONE, {}),
+    ("run_simple_1", "image lambda 1000 incl 60 npix 100 sizeau 10", {}),
+    ("run_simple_1", "image lambda 10 incl 130 phi 250 posang 35" + ONE, {}),
+    (
+        "run_simple_1",
+        "image lambda 1000 incl 20 zoomau -5 10 -3 7 npixx 30 npixy 20" + ONE,
+        {},
+    ),
+    ("run_simple_1", "image lambda 1000 incl 40 pointau 3 -2 1" + ONE, {}),
+    ("run_simple_1", "image lambdarange 5 2000 nlam 4 incl 70" + ONE, {}),
+    ("run_simple_1", IMAGE + " nostar", {}),
+    ("run_simple_1", "sed incl 45 phi 10", {}),
+    ("run_simple_1", IMAGE + ONE, {"external": True}),
+    ("run_simple_1_twodustspec", "image lambda 100 incl 50" + ONE, {}),
+    ("cart3d", "image lambda 10 incl 50 phi 20 npix 32 sizeau 3", {}),
+    ("cart3d", "image lambda 10 incl 50 phi 20 npix 32 sizeau 3" + ONE, {}),
+    ("cart0", "image lambda 10 incl 35 phi 60 npix 32 sizeau 2" + ONE, {}),
+    # traced in Fortran
+    ("run_simple_1", IMAGE + " stokes", {"fortran": "Stokes vectors"}),
+    (
+        "run_simple_1",
+        IMAGE + " tracetau",
+        {"fortran": "tracetau or tracecolumn"},
+    ),
+]
+
+
+def external(d):
+    """An external_source.inp: a flat 1e-20 on the model's wavelengths."""
+    lam = (d / "wavelength_micron.inp").read_text().split()
+    (d / "external_source.inp").write_text(
+        "\n".join(["2", lam[0], *lam[1:], *["1e-20"] * int(lam[0])]) + "\n"
+    )
+
+
+@pytest.mark.parametrize("model, command, keys", CASES)
+def test_image(model, command, keys, radmc3d, tmp_path):
+    """camera_make_rect_image on the engine (the backend of the run; cpu in
+    a fortran run): image.out (spectrum.out) the same bytes as Fortran's,
+    at sub-pixeled and plain pixels, point stars, posang, zoom, pointing,
+    several wavelengths, two species, oct-trees, an external source; and
+    where the engine hands over, with a note."""
+    engine = "cpu" if conftest.BACKEND == "fortran" else conftest.BACKEND
+    out, text = {}, {}
+    for be in ("fortran", engine):
+        d = tmp_path / be
+        if model in ("cart3d", "cart0"):
+            mc_grid(
+                d,
+                model,
+                "run_simple_2_scatiso",
+                scattering_mode_max=0,
+                compute_backend=be,
+            )
+        else:
+            prepare(model, d, compute_backend=be)
+        mono_inputs(d)
+        if keys.get("external"):
+            external(d)
+        r = run([radmc3d, *command.split(), "setthreads", "4"], d)
+        assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-3000:]
+        f = "spectrum.out" if command.startswith("sed") else "image.out"
+        out[be], text[be] = (d / f).read_bytes(), r.stdout
+    note = "the image is traced in Fortran"
+    if "fortran" in keys:
+        assert f"{keys['fortran']}; {note}" in text[engine]
+    else:
+        assert note not in text[engine], text[engine][-2000:]
+    assert out["fortran"] == out[engine]

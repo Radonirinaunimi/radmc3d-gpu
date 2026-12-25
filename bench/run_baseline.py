@@ -2,6 +2,11 @@
 
     uv run --group test bench/run_baseline.py --threads 48 > baseline.md
 
+With --radmcflow DIR also the case radmcflow: a RADMCFlow model (W-1), its
+inputs copied from DIR (the lines/cube directory of a radmcflow_pipeline
+run); its continuum image until the line cube is on the engine. --backend
+sets compute_backend.
+
 Prints a Markdown table. "MC" is the time of the Monte Carlo photon loop
 as radmc3d prints it ("Elapsed time", OpenMP builds only); "rest" is the
 remainder of the command (reading input, setup, ray tracing).
@@ -44,6 +49,7 @@ MODELS = {
         [MCTHERM, "image lambda 1000 incl 60 npix 64"],
     ),
 }
+RADMCFLOW = [MCTHERM, "image lambda 1360 incl 30 phi 0 npix 100 noline"]
 
 
 def setup(model, grid, d, nphot):
@@ -76,21 +82,37 @@ def main():
     p.add_argument("--radmc3d", default=ROOT / "build" / "radmc3d", type=Path)
     p.add_argument("--threads", default=os.cpu_count(), type=int)
     p.add_argument("--nphot", default=1_000_000, type=int)
+    p.add_argument("--backend", default="fortran")
+    p.add_argument("--radmcflow", type=Path)
+    p.add_argument("--cases", nargs="+", help="default: all")
     a = p.parse_args()
     exe = a.radmc3d.resolve()
+    models = dict(MODELS)
+    if a.radmcflow:
+        models["radmcflow"] = (a.radmcflow.resolve(), {}, RADMCFLOW)
 
     print(
         f"{platform.platform()}, {os.cpu_count()} CPUs, {a.threads} threads,"
-        f" {a.nphot:.0e} photons, {exe}\n"
+        f" {a.nphot:.0e} photons, {exe}, compute_backend {a.backend}\n"
     )
     print("| model | cells | command | total s | MC s | rest s | photons/s |")
     print("|---|---|---|---|---|---|---|")
     with tempfile.TemporaryDirectory() as tmp:
-        for name, (model, grid, commands) in MODELS.items():
+        for name, (model, grid, commands) in models.items():
+            if a.cases and name not in a.cases:
+                continue
             d = Path(tmp) / name
-            setup(model, grid, d, a.nphot)
+            if grid:
+                setup(model, grid, d, a.nphot)
+            else:  # its own inputs and nphot
+                d.mkdir()
+                for f in model.iterdir():
+                    if f.is_file():
+                        shutil.copy(f, d)
+            with open(d / "radmc3d.inp", "a") as f:
+                f.write(f"compute_backend = {a.backend}\n")
             for cmd in commands:
-                out = "dust_temperature.dat" if cmd == MCTHERM else "image.out"
+                out = "dust_temperature" if cmd == MCTHERM else "image"
                 t = time.perf_counter()
                 r = subprocess.run(
                     [exe, *cmd.split(), "setthreads", str(a.threads)],
@@ -100,14 +122,16 @@ def main():
                 )
                 total = time.perf_counter() - t
                 # radmc3d can stop with exit status 0 and without "ERROR"
-                if r.returncode or not (d / out).is_file():
+                if r.returncode or not list(d.glob(out + ".*")):
                     sys.exit(f"{name}: {cmd} failed:\n{r.stdout[-2000:]}")
                 mc = sum(
                     map(float, re.findall(r"Elapsed time:\s*(\S+)", r.stdout))
                 )
-                rate = f"{a.nphot / mc:.3g}" if mc else "-"
+                rate = f"{a.nphot / mc:.3g}" if mc and grid else "-"
+                g = (d / "amr_grid.inp").read_text().splitlines()[5]
+                cells = math.prod(map(int, g.split()))
                 print(
-                    f"| {name} {model} | {math.prod(grid.values()):.3g} |"
+                    f"| {name} {Path(model).name} | {cells:.3g} |"
                     f" `{cmd}` | {total:.1f} | {mc:.1f} | {total - mc:.1f}"
                     f" | {rate} |",
                     flush=True,

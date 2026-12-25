@@ -247,6 +247,35 @@ int radmc_engine_run_mono(int inu,
     char                     *msg,
     int                       len);
 
+/* A rectangular image of an observer at infinity, one ray per pixel
+   (camera_make_rect_image without sub-pixeling, dust only; Cartesian grids).
+   cam: camera_pointing_position (3), cos and sin of posang, theta and phi,
+   star_maxexterndist; pix: nx, ny; zoom: camera_zoomcenter_x, _y, pdx,
+   pdy. freq, i0 (initial intensity) per frequency; kappa_a, kappa_s
+   (nfreq, nspec) as sources_dustkappa_a, _s; scat (nsrc, ncells): the
+   scattering source, nsrc 1 (monochromatic) or nfreq; nsrc 0: none.
+   Frequencies inu0..inu1 (0-based). image (nx, ny, nfreq) as
+   camera_rect_image_iquv(:, :, :, 1); dxmin (nx, ny) celldxmin of each
+   pixel's ray. Needs the grid and the fields RHO_DUST and T_DUST. Returns 0
+   on success; nstuck gets the pixels where Fortran would loop forever. */
+int radmc_engine_render_rect(const double *cam,
+    const int                             *pix,
+    const double                          *zoom,
+    int                                    nfreq,
+    int                                    inu0,
+    int                                    inu1,
+    const double                          *freq,
+    const double                          *i0,
+    const double                          *kappa_a,
+    const double                          *kappa_s,
+    const double                          *scat,
+    int                                    nsrc,
+    double                                *image,
+    double                                *dxmin,
+    long long                             *nstuck,
+    char                                  *msg,
+    int                                    len);
+
 #ifdef __cplusplus
 }
 #endif

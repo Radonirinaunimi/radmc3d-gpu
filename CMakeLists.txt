@@ -131,6 +131,7 @@ set(RADMC_FORTRAN_SOURCES
   src/bridge/export_scat.f90
   src/bridge/export_rays.f90
   src/bridge/engine_mono.f90
+  src/bridge/engine_image.f90
 )
 
 # The modules are compiled once into radmc_fortran, which radmc3d (main.f90)

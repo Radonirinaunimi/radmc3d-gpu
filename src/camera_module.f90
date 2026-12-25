@@ -299,6 +299,16 @@ module camera_module
   !
   double precision :: camera_maxdphi = 0.d0
   !
+  ! The image on the engine (bridge/engine_image.f90)
+  !
+  interface
+     function engine_rect_image(inu0,inu1,pdx,pdy) result(done)
+       integer :: inu0,inu1
+       double precision :: pdx,pdy
+       logical :: done
+     end function engine_rect_image
+  end interface
+  !
 contains
 
 
@@ -4184,6 +4194,7 @@ subroutine camera_make_rect_image(img,tausurf)
        ! *** NEAR FUTURE: PUT OPENMP DIRECTIVES HERE (START) ***
        !
        flag_quv_too_big = .false.
+       if(.not.engine_rect_image(inu00,inu11,pdx,pdy)) then
        do iy=1,camera_image_ny
           do ix=1,camera_image_nx
              !
@@ -4235,6 +4246,7 @@ subroutine camera_make_rect_image(img,tausurf)
              !
           enddo
        enddo
+       endif
        if(flag_quv_too_big) then
           write(stdo,*) 'WARNING: While making an image, I found an instance of Q^2+U^2+V^2>I^2...'
        endif

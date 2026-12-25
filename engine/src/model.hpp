@@ -3,11 +3,11 @@
 #pragma once
 
 #include <radmc/buffer.hpp>
+#include <radmc/camera.hpp>
 #include <radmc/dust.hpp>
 #include <radmc/emission.hpp>
 #include <radmc/emit.hpp>
 #include <radmc/field.hpp>
-#include <radmc/formal.hpp>
 #include <radmc/mono.hpp>
 #include <radmc/octree.hpp>
 #include <radmc/raytrace.hpp>

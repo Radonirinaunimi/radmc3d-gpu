@@ -1,7 +1,7 @@
 !=======================================================================
 !  Images on the engine: the pixel loops of camera_make_rect_image_sub
-!  (with camera_compute_one_pixel's sub-pixeling) and of
-!  camera_make_circ_image_sub. External functions, not in a module: they
+!  (with camera_compute_one_pixel's sub-pixeling, and for its tau surface)
+!  and of camera_make_circ_image_sub. External functions, not in a module: they
 !  use camera_module, which calls them.
 !=======================================================================
 function engine_rect_image(inu0,inu1,pdx,pdy) result(done)
@@ -10,22 +10,32 @@ function engine_rect_image(inu0,inu1,pdx,pdy) result(done)
   double precision :: pdx,pdy
   logical :: done
   logical, external :: engine_image
-  done = engine_image(.false.,inu0,inu1,pdx,pdy)
+  done = engine_image(.false.,.false.,inu0,inu1,pdx,pdy)
 end function engine_rect_image
+
+function engine_tausurf_image(inu0,inu1,pdx,pdy) result(done)
+  implicit none
+  integer :: inu0,inu1
+  double precision :: pdx,pdy
+  logical :: done
+  logical, external :: engine_image
+  done = engine_image(.false.,.true.,inu0,inu1,pdx,pdy)
+end function engine_tausurf_image
 
 function engine_circ_image(inu0,inu1) result(done)
   implicit none
   integer :: inu0,inu1
   logical :: done
   logical, external :: engine_image
-  done = engine_image(.true.,inu0,inu1,0.d0,0.d0)
+  done = engine_image(.true.,.false.,inu0,inu1,0.d0,0.d0)
 end function engine_circ_image
 
 !-----------------------------------------------------------------------
 !  circ: the circular image (camera_circ_image_iquv) without its central
-!  star, else the rectangular one; .false. if Fortran must trace it
+!  star, else the rectangular one; tau: its tau surface (and
+!  camera_tausurface_x, _y, _z); .false. if Fortran must trace it
 !-----------------------------------------------------------------------
-function engine_image(circ,inu0,inu1,pdx,pdy) result(done)
+function engine_image(circ,tau,inu0,inu1,pdx,pdy) result(done)
   use iso_c_binding
   use constants_module
   use rtglobal_module
@@ -39,7 +49,7 @@ function engine_image(circ,inu0,inu1,pdx,pdy) result(done)
   use export_rays, only: engine_export_rays
   use export_fields
   implicit none
-  logical :: circ
+  logical :: circ,tau
   integer :: inu0,inu1
   double precision :: pdx,pdy
   logical :: done
@@ -48,29 +58,40 @@ function engine_image(circ,inu0,inu1,pdx,pdy) result(done)
           inu0,inu1,freq,i0,kappa_a,kappa_s,scat,nsrc,image,stats,msg,len) &
           bind(c)
        import :: c_int, c_long_long, c_double, c_char
-       real(c_double) :: cam(17),zoom(9),freq(*),i0(*),kappa_a(*)
+       real(c_double) :: cam(17),zoom(11),freq(*),i0(*),kappa_a(*)
        real(c_double) :: kappa_s(*),scat(*),image(*)
        integer(c_int) :: pix(3)
        integer(c_int), value :: nfreq,inu0,inu1,nsrc,len
-       integer(c_long_long) :: stats(4)
+       integer(c_long_long) :: stats(6)
        character(kind=c_char) :: msg(*)
      end function radmc_engine_render_rect
+     integer(c_int) function radmc_engine_render_tausurf(cam,pix,zoom,    &
+          nfreq,inu0,inu1,freq,i0,kappa_a,kappa_s,scat,nsrc,image,xyz,    &
+          stats,msg,len) bind(c)
+       import :: c_int, c_long_long, c_double, c_char
+       real(c_double) :: cam(17),zoom(11),freq(*),i0(*),kappa_a(*)
+       real(c_double) :: kappa_s(*),scat(*),image(*),xyz(*)
+       integer(c_int) :: pix(3)
+       integer(c_int), value :: nfreq,inu0,inu1,nsrc,len
+       integer(c_long_long) :: stats(6)
+       character(kind=c_char) :: msg(*)
+     end function radmc_engine_render_tausurf
      integer(c_int) function radmc_engine_render_points(cam,n,pxy,zoom,   &
           nfreq,inu0,inu1,freq,i0,kappa_a,kappa_s,scat,nsrc,image,stats, &
           msg,len) bind(c)
        import :: c_int, c_long_long, c_double, c_char
-       real(c_double) :: cam(17),pxy(*),zoom(9),freq(*),i0(*),kappa_a(*)
+       real(c_double) :: cam(17),pxy(*),zoom(11),freq(*),i0(*),kappa_a(*)
        real(c_double) :: kappa_s(*),scat(*),image(*)
        integer(c_int), value :: n,nfreq,inu0,inu1,nsrc,len
-       integer(c_long_long) :: stats(4)
+       integer(c_long_long) :: stats(6)
        character(kind=c_char) :: msg(*)
      end function radmc_engine_render_points
   end interface
   character(len=256,kind=c_char) :: msg
   character(len=80) :: why
-  double precision :: cam(17),zoom(9),i0(camera_nrfreq),none(1)
-  integer(c_long_long) :: stats(4)
-  double precision, allocatable :: pxy(:,:),img(:,:,:)
+  double precision :: cam(17),zoom(11),i0(camera_nrfreq),none(1)
+  integer(c_long_long) :: stats(6)
+  double precision, allocatable :: pxy(:,:),img(:,:,:),xyz(:,:,:,:)
   integer :: inu,nsrc,ierr,ir,iphi
   double precision :: dum
   !
@@ -80,7 +101,9 @@ function engine_image(circ,inu0,inu1,pdx,pdy) result(done)
   if((igrid_type.ge.100).or.(igrid_coord.ge.200)) why = 'cylindrical or unstructured grids'
   if(circ.and.camera_localobserver) why = 'the local observer'
   if(camera_diagnostics_subpix) why = 'diag_subpix'
-  if(camera_tracemode.ne.1) why = 'tracetau or tracecolumn'
+  ! Fortran stops on other modes, or (-3 outside tausurf) has no taustop
+  if((.not.tau).and.(camera_tracemode.ne.1).and.(camera_tracemode.ne.-1)  &
+       .and.(camera_tracemode.ne.-2)) why = 'stop'
   if(camera_secondorder) why = 'second-order ray tracing'
   if(camera_stokesvector) why = 'Stokes vectors'
   if(camera_catch_doppler_line.or.rt_incl_lines) why = 'lines'
@@ -137,7 +160,8 @@ function engine_image(circ,inu0,inu1,pdx,pdy) result(done)
           sin(camera_localobs_zenith/57.295780d0)/)
   zoom = (/camera_zoomcenter_x,camera_zoomcenter_y,pdx,pdy,               &
           camera_refine_criterion,camera_min_drr,camera_max_dangle,       &
-          camera_min_dangle,camera_spher_cavity_relres/)
+          camera_min_dangle,camera_spher_cavity_relres,                   &
+          dble(merge(-3,camera_tracemode,tau)),camera_tausurface/)
   i0   = 0.d0
   if(incl_extlum.ne.0) then
      do inu=inu0,inu1
@@ -161,6 +185,14 @@ function engine_image(circ,inu0,inu1,pdx,pdy) result(done)
   else
      ierr = render(none)
   endif
+  if(tau.and.(ierr.eq.0)) then
+     camera_tausurface_x(:,:,inu0:inu1) = xyz(:,:,inu0:inu1,1)
+     camera_tausurface_y(:,:,inu0:inu1) = xyz(:,:,inu0:inu1,2)
+     camera_tausurface_z(:,:,inu0:inu1) = xyz(:,:,inu0:inu1,3)
+     if(stats(5).ne.0) write(stdo,*) 'WARNING: The optical depth '//    &
+          'exceeded 1d14*tausurface, so the tau surface determination '//   &
+          'may go wrong.'
+  endif
   if(circ.and.(ierr.eq.0)) then
      camera_circ_image_iquv(1:camera_image_nr,:,inu0:inu1,1) = img(:,:,inu0:inu1)
      stats(1:2) = 0     ! no sub-pixels, no diagnostics
@@ -174,6 +206,11 @@ function engine_image(circ,inu0,inu1,pdx,pdy) result(done)
           'where Fortran would loop forever (a cell corner at a plane x, y, z = 0)'
      stop
   endif
+  if(stats(6).gt.0) then
+     write(stdo,*) 'ERROR: compute_backend: ',stats(6),' rays where the ',  &
+          'tau surface falls outside its step, where Fortran stops'
+     stop 9223
+  endif
   camera_subpixeling_npixtot  = camera_subpixeling_npixtot + stats(1)
   camera_subpixeling_npixfine = camera_subpixeling_npixfine + stats(2)
   if(stats(4).ne.0) camera_warn_resolution = .true.
@@ -185,6 +222,14 @@ contains
             camera_nrfreq,inu0-1,inu1-1,camera_frequencies,i0,           &
             sources_dustkappa_a,sources_dustkappa_s,scat,nsrc,img,stats,  &
             msg,len(msg))
+       return
+    endif
+    if(tau) then
+       allocate(xyz(camera_image_nx,camera_image_ny,camera_nrfreq,3))
+       render = radmc_engine_render_tausurf(cam,(/camera_image_nx,         &
+            camera_image_ny,0/),zoom,camera_nrfreq,inu0-1,inu1-1,          &
+            camera_frequencies,i0,sources_dustkappa_a,sources_dustkappa_s, &
+            scat,nsrc,camera_rect_image_iquv,xyz,stats,msg,len(msg))
        return
     endif
     render = radmc_engine_render_rect(cam,(/camera_image_nx,camera_image_ny, &

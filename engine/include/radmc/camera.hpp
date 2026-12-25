@@ -1,6 +1,7 @@
 // The camera: camera_set_ray (camera module), with the same arithmetic,
 // for an observer at infinity or a local one, and the pixel loop of
-// camera_make_rect_image with camera_compute_one_pixel's sub-pixeling.
+// camera_make_rect_image with camera_compute_one_pixel's sub-pixeling, and
+// its tau surface.
 // Not yet: stars as spheres.
 #pragma once
 #include <cmath>
@@ -112,7 +113,9 @@ struct RectImage {
 // camera_make_rect_image's counters and warning
 struct RectStats {
     long long npixtot = 0, npixfine = 0, nstuck = 0;
-    bool      warn = false; // camera_warn_resolution
+    bool      warn    = false; // camera_warn_resolution
+    bool      tauwarn = false; // tau > 1e14 tausurface (tausurf)
+    long long nbadtau = 0;     // tausurf rays where Fortran stops (9223)
 };
 
 // Threads per ray for a level of n rays and nfr frequencies: a warp (32)
@@ -234,7 +237,7 @@ RectStats render_points(Exec e,
             out.data(),
             dx.data(),
             sk.data(),
-            warp.lanes(n, inu1 - inu0 + 1));
+            f.mode == -1 ? 1 : warp.lanes(n, inu1 - inu0 + 1));
         Buffer<double> hdx(n);
         Buffer<int>    hsk(n), hfirst(n);
         deep_copy(hdx, dx), deep_copy(hsk, sk);
@@ -291,6 +294,133 @@ RectStats render_points(Exec e,
     return st;
 }
 
+// The tau surface's depth at xyz: towards the observer from the plane
+// through the pointing position across the line of sight, or for a local
+// observer the distance from it (camera_dstop)
+RADMC_HD double camera_depth(const Camera &c, const double *xyz) {
+    if (c.local) {
+        const double a = c.obs[0] - xyz[0], b = c.obs[1] - xyz[1],
+                     d = c.obs[2] - xyz[2];
+        return std::sqrt(a * a + b * b + d * d);
+    }
+    const double xbk = xyz[0] - c.pointing[0], ybk = xyz[1] - c.pointing[1];
+    const double spy = c.sph * xbk + c.cph * ybk;
+    return -c.st * spy + c.ct * (xyz[2] - c.pointing[2]);
+}
+
+// The pixel centres of a rectangular image
+inline Buffer<SubPixel> pixel_centres(const RectImage &im) {
+    Buffer<SubPixel> h(std::size_t(im.nx) * im.ny);
+    for (std::size_t p = 0; p < h.size(); ++p) {
+        const int ix = int(p % im.nx), iy = int(p / im.nx);
+        h.data()[p] = {im.zoomx + (ix - (0.5 * (im.nx - 1))) * im.pdx,
+            im.zoomy + (iy - (0.5 * (im.ny - 1))) * im.pdy,
+            im.pdx,
+            im.pdy};
+    }
+    return h;
+}
+
+// camera_make_rect_image_sub's tau surface (f.mode -3): at each pixel
+// centre (no sub-pixels) a ray for the optical depth tau, then one that
+// stops where it reaches tau - tausurface. image (nx, ny, nfreq) the depth
+// of that point (camera_depth), xyz (nx, ny, nfreq, 3) its position; both
+// -1e91 where the ray has no such point. The counters count both rays.
+template <class Exec>
+RectStats render_tausurf(Exec e,
+    const Formal             &f,
+    const Camera             &c,
+    RectImage                 im,
+    double                    tausurface,
+    int                       nfreq,
+    int                       inu0,
+    int                       inu1,
+    const double             *i0,
+    double                   *image,
+    double                   *xyz,
+    WarpRule                  warp = {}) {
+    constexpr Space        S = Exec::space;
+    const Buffer<SubPixel> h = pixel_centres(im);
+    const std::size_t      n = h.size(), nf = nfreq;
+    Buffer<SubPixel, S>    sp(n);
+    Buffer<double, S>      out(n * nf), ts(n * nf), st(3 * n * nf), dx(n);
+    const int              lanes = warp.lanes(n, inu1 - inu0 + 1);
+    Buffer<int, S>         sk(n), tw(n * lanes);
+    deep_copy(sp, h);
+    const SubPixel *q = sp.data();
+    double         *o = out.data(), *t = ts.data(), *x = st.data();
+    double         *dxm = dx.data();
+    int            *skp = sk.data(), *twp = tw.data();
+    launch(
+        e,
+        n * lanes,
+        RADMC_LAMBDA(std::size_t k) {
+            const std::size_t p = k / lanes;
+            const int         l = int(k % lanes);
+            double            pos[3], dir[3];
+            double *in = o + p * nf, *tp = t + p * nf, *xp = x + 3 * p * nf;
+            const double dist = camera_ray(c, q[p].px, q[p].py, pos, dir);
+            for (int i = inu0 + l; i <= inu1; i += lanes)
+                in[i] = i0[i], tp[i] = 1e91;
+            bool s = false, w = false;
+            formal_trace(f,
+                pos,
+                dir,
+                dist,
+                inu0 + l,
+                inu1,
+                in,
+                &s,
+                lanes,
+                tp,
+                xp);
+            for (int i = inu0 + l; i <= inu1; i += lanes) {
+                if (in[i] > 1e14 * tausurface) w = true;
+                tp[i] = in[i] - tausurface, in[i] = i0[i];
+                xp[3 * i] = xp[3 * i + 1] = xp[3 * i + 2] = -1e91;
+            }
+            const double d   = formal_trace(f,
+                pos,
+                dir,
+                dist,
+                inu0 + l,
+                inu1,
+                in,
+                &s,
+                lanes,
+                tp,
+                xp);
+            bool         bad = false;
+            for (int i = inu0 + l; i <= inu1; i += lanes) {
+                in[i] =
+                    xp[3 * i] == -1e91 ? -1e91 : camera_depth(c, xp + 3 * i);
+                bad = bad || tp[i] == bad_taustop;
+            }
+            if (l == 0) dxm[p] = d, skp[p] = s;
+            twp[k] = w + 2 * bad;
+        });
+    Buffer<double> ho(n * nf), hx(3 * n * nf), hdx(n);
+    Buffer<int>    hsk(n), htw(n * lanes);
+    deep_copy(ho, out), deep_copy(hx, st), deep_copy(hdx, dx);
+    deep_copy(hsk, sk), deep_copy(htw, tw);
+    RectStats r;
+    for (std::size_t p = 0; p < n; ++p) {
+        const bool fine =
+            std::fmax(im.pdx, im.pdy) <= hdx.data()[p] * im.criterion;
+        r.npixtot += 2, r.npixfine += fine ? 2 : 0, r.warn = r.warn || !fine;
+        r.nstuck += hsk.data()[p];
+        int any   = 0;
+        for (int l = 0; l < lanes; ++l) any |= htw.data()[p * lanes + l];
+        r.tauwarn = r.tauwarn || any & 1, r.nbadtau += any >> 1;
+        for (int i = inu0; i <= inu1; ++i) {
+            image[p + n * i] = ho.data()[p * nf + i];
+            for (int d = 0; d < 3; ++d)
+                xyz[p + n * (i + nf * d)] = hx.data()[3 * (p * nf + i) + d];
+        }
+    }
+    return r;
+}
+
 // camera_make_rect_image_sub's pixels: image (nx, ny, nfreq) as
 // camera_rect_image_iquv(:, :, :, 1)
 template <class Exec>
@@ -304,18 +434,10 @@ RectStats render_rect(Exec e,
     const double          *i0,
     double                *image,
     WarpRule               warp = {}) {
-    Buffer<SubPixel> h(std::size_t(im.nx) * im.ny);
-    for (std::size_t p = 0; p < h.size(); ++p) {
-        const int ix = int(p % im.nx), iy = int(p / im.nx);
-        h.data()[p] = {im.zoomx + (ix - (0.5 * (im.nx - 1))) * im.pdx,
-            im.zoomy + (iy - (0.5 * (im.ny - 1))) * im.pdy,
-            im.pdx,
-            im.pdy};
-    }
     return render_points(e,
         f,
         c,
-        std::move(h),
+        pixel_centres(im),
         im.nrrefine,
         im.criterion,
         nfreq,

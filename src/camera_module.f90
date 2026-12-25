@@ -307,6 +307,11 @@ module camera_module
        double precision :: pdx,pdy
        logical :: done
      end function engine_rect_image
+     function engine_tausurf_image(inu0,inu1,pdx,pdy) result(done)
+       integer :: inu0,inu1
+       double precision :: pdx,pdy
+       logical :: done
+     end function engine_tausurf_image
      function engine_circ_image(inu0,inu1) result(done)
        integer :: inu0,inu1
        logical :: done
@@ -4263,6 +4268,7 @@ subroutine camera_make_rect_image(img,tausurf)
        !
        ! Set the nrrefine to 0, and set the camera_tracemode to -3
        !
+       if(.not.engine_tausurf_image(inu00,inu11,pdx,pdy)) then
        backup_nrrefine  = camera_nrrefine
        backup_tracemode = camera_tracemode
        camera_nrrefine  = 0
@@ -4341,6 +4347,7 @@ subroutine camera_make_rect_image(img,tausurf)
        !
        camera_nrrefine  = backup_nrrefine
        camera_tracemode = backup_tracemode
+       endif
     endif
     !
     ! Add the discrete star sources. 

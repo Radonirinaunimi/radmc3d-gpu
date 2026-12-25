@@ -660,7 +660,7 @@ int render_image(const double *cam,
         if (nsrc) f.scatsrc = {scat, std::size_t(nsrc), nc};
         if (md.grid.coord >= 100) f.faces = md.spher_faces();
         f.min_drr = zoom[5], f.max_dangle = zoom[6], f.min_dangle = zoom[7];
-        f.cavity_relres = zoom[8];
+        f.cavity_relres = zoom[8], f.mode = int(zoom[9]);
         radmc::Camera c{
             {cam[0], cam[1], cam[2]},
             cam[3],
@@ -699,7 +699,7 @@ int render_image(const double *cam,
 #endif
         } else st = run(radmc::Host{}, f, c, i0, radmc::WarpRule{});
         stats[0] = st.npixtot, stats[1] = st.npixfine, stats[2] = st.nstuck;
-        stats[3] = st.warn;
+        stats[3] = st.warn, stats[4] = st.tauwarn, stats[5] = st.nbadtau;
         return 0;
     } catch (const std::exception &e) {
         std::snprintf(msg, len, "%s", e.what());
@@ -753,6 +753,57 @@ extern "C" int radmc_engine_render_rect(const double *cam,
                 inu1,
                 in,
                 image,
+                w);
+        });
+}
+
+extern "C" int radmc_engine_render_tausurf(const double *cam,
+    const int                                           *pix,
+    const double                                        *zoom,
+    int                                                  nfreq,
+    int                                                  inu0,
+    int                                                  inu1,
+    const double                                        *freq,
+    const double                                        *i0,
+    const double                                        *kappa_a,
+    const double                                        *kappa_s,
+    const double                                        *scat,
+    int                                                  nsrc,
+    double                                              *image,
+    double                                              *xyz,
+    long long                                           *stats,
+    char                                                *msg,
+    int                                                  len) {
+    const radmc::RectImage
+        im{pix[0], pix[1], zoom[0], zoom[1], zoom[2], zoom[3], 0, zoom[4]};
+    return render_image(cam,
+        zoom,
+        nfreq,
+        freq,
+        i0,
+        kappa_a,
+        kappa_s,
+        scat,
+        nsrc,
+        stats,
+        msg,
+        len,
+        [&](auto                 e,
+            const radmc::Formal &f,
+            const radmc::Camera &c,
+            const double        *in,
+            radmc::WarpRule      w) {
+            return radmc::render_tausurf(e,
+                f,
+                c,
+                im,
+                zoom[10],
+                nfreq,
+                inu0,
+                inu1,
+                in,
+                image,
+                xyz,
                 w);
         });
 }

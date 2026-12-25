@@ -82,6 +82,34 @@ CASES = [
     ("spher3dx", "image circ lambda 10 incl 110 phi 70", {}),
     ("run_spher2d_1", "sed circ incl 45", {}),
     ("run_simple_1", "sed incl 45 phi 10 useapert dpc 1", {"aperture": True}),
+    # trace modes: the optical depth and the dust column (Fortran puts it
+    # at the first wavelength only), with sub-pixels; tracenormal undoes
+    ("run_simple_1", "image lambda 10 incl 60 phi 30 npix 20 tracetau", {}),
+    ("run_simple_1", "image lambdarange 5 2000 nlam 40 tracetau" + ONE, {}),
+    ("run_simple_1", "image lambdarange 5 2000 nlam 4 tracecolumn", {}),
+    ("run_simple_1", "image lambda 10 incl 60 tracetau tracenormal", {}),
+    ("run_simple_1_twodustspec", "image lambda 100 tracecolumn" + ONE, {}),
+    ("cart3d", "image lambda 10 incl 50 npix 32 sizeau 3 tracetau", {}),
+    ("run_spher2d_1", "image lambda 100 incl 60 npix 30 tracetau", {}),
+    ("run_spher2d_1", "image circ lambda 100 incl 60 tracecolumn", {}),
+    # with scattering: only the extinction counts, so the same bytes
+    ("run_ppdisk_simple_1", "image lambda 1000 incl 50 npix 30 tracetau", {}),
+    # the tau surface (image.out and tausurface_3d.out): rays that do not
+    # reach it; posang, pointing, wavelengths; spherical, an oct-tree; the
+    # warning for an optical depth beyond 1e14 tausurface
+    ("run_simple_1", "tausurf 1 lambda 10 incl 60 phi 30 npix 30", {}),
+    (
+        "run_simple_1",
+        "tausurf 3 lambdarange 5 2000 nlam 40 incl 70 posang 20 pointau 3 -2 1",
+        {},
+    ),
+    ("run_simple_1", "tausurf 1e-13 lambda 10 npix 10", {}),
+    # where tau - tausurface rounds to tau, Fortran's interpolation leaves
+    # the step and it stops
+    ("run_simple_1", "tausurf 1e-20 lambda 10 npix 10", {"stops": "STOP 9223"}),
+    ("cart3d", "tausurf 0.5 lambda 10 incl 50 phi 20 npix 32 sizeau 3", {}),
+    ("run_spher2d_1", "tausurf 1 lambda 100 incl 60 npix 30", {}),
+    ("spher3dx", "tausurf 1 lambda 10 incl 110 phi 70 npix 24 sizeau 30", {}),
     # camera options; a local observer (angles; Fortran: nofluxcons only)
     ("run_spher2d_1", "image lambda 100 incl 60 npix 30 sloppy", {}),
     (
@@ -91,6 +119,11 @@ CASES = [
     ),
     ("run_simple_1", "image lambda 1000 incl 40 pointpc 2e-5 0 0" + ONE, {}),
     ("run_simple_1", LOCOBS + ONE, {}),
+    (
+        "run_simple_1",
+        LOCOBS.replace("image lambda 1000", "tausurf 1 lambda 10") + ONE,
+        {},
+    ),
     ("run_simple_1", LOCOBS + " projection 2 zenith 20 posang 30" + ONE, {}),
     (
         "run_spher2d_1",
@@ -135,8 +168,8 @@ CASES = [
     ("run_simple_1", IMAGE + " stokes", {"fortran": "Stokes vectors"}),
     (
         "run_simple_1",
-        IMAGE + " tracetau",
-        {"fortran": "tracetau or tracecolumn"},
+        IMAGE + " tracetau secondorder",
+        {"fortran": "second-order ray tracing"},
     ),
 ]
 
@@ -169,7 +202,8 @@ def test_image(model, command, keys, radmc3d, tmp_path):
     a fortran run): image.out (spectrum.out) the same bytes as Fortran's,
     at sub-pixeled and plain pixels, point stars, posang, zoom, pointing,
     several wavelengths, two species, oct-trees, spherical grids, an
-    external source, circular images and spectra, an aperture; and
+    external source, circular images and spectra, an aperture, the trace
+    modes and the tau surface (and tausurface_3d.out); and
     where the engine hands over, with a note."""
     engine = "cpu" if conftest.BACKEND == "fortran" else conftest.BACKEND
     out, text = {}, {}
@@ -194,10 +228,13 @@ def test_image(model, command, keys, radmc3d, tmp_path):
             assert keys["stops"] in r.stderr + r.stdout
             continue
         assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-3000:]
-        f = "spectrum.out" if command.startswith("sed") else "image.out"
+        f = ["spectrum.out" if command.startswith("sed") else "image.out"]
         if command.startswith("image circ"):
-            f = "circimage.out"
-        out[be], text[be] = (d / f).read_bytes(), r.stdout
+            f = ["circimage.out"]
+        if command.startswith("tausurf"):
+            f += ["tausurface_3d.out"]
+        out[be] = b"".join((d / x).read_bytes() for x in f)
+        text[be] = r.stdout
 
     if "stops" in keys:
         return

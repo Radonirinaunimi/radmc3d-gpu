@@ -247,7 +247,7 @@ int radmc_engine_run_mono(int inu,
     char                     *msg,
     int                       len);
 
-/* A rectangular image of an observer at infinity (camera_make_rect_image
+/* A rectangular image (camera_make_rect_image
    with camera_compute_one_pixel's sub-pixeling, dust only; Cartesian and
    spherical grids). cam: camera_pointing_position (3), cos and sin of
    posang, theta and phi, star_maxexterndist, then a local observer: 1 if
@@ -255,13 +255,17 @@ int radmc_engine_run_mono(int inu,
    camera_localobs_projection, cos and sin of camera_localobs_zenith; pix: nx,
    ny, camera_nrrefine; zoom: camera_zoomcenter_x, _y, pdx, pdy,
    camera_refine_criterion, camera_min_drr, _max_dangle, _min_dangle,
-   _spher_cavity_relres. freq, i0 (initial intensity) per frequency; kappa_a,
-   kappa_s (nfreq, nspec) as sources_dustkappa_a, _s; scat (nsrc, ncells): the
-   scattering source, nsrc 1 (monochromatic) or nfreq; nsrc 0: none. Frequencies
-   inu0..inu1 (0-based). image (nx, ny, nfreq) as camera_rect_image_iquv(:, :,
+   _spher_cavity_relres, camera_tracemode (1, -1 tracecolumn, -2 tracetau),
+   camera_tausurface (tausurf only). freq, i0 (initial intensity) per frequency;
+   kappa_a, kappa_s (nfreq, nspec) as sources_dustkappa_a, _s; scat (nsrc,
+   ncells): the scattering source, nsrc 1 (monochromatic) or nfreq; nsrc 0:
+   none. Frequencies inu0..inu1 (0-based). image (nx, ny, nfreq) as
+   camera_rect_image_iquv(:, :,
    :, 1); stats: (sub)pixels traced (camera_subpixeling_npixtot), used
    (_npixfine), rays where Fortran would loop forever, 1 if a pixel needed
-   more refinement than allowed (camera_warn_resolution). Needs the grid,
+   more refinement than allowed (camera_warn_resolution), 1 if the optical
+   depth exceeded 1e14 camera_tausurface (tausurf), rays where Fortran
+   stops finding the tau surface (STOP 9223). Needs the grid,
    the fields RHO_DUST and T_DUST, and for spherical grids the
    RADMC_TABLE_RAY_* tables. Returns 0 on success. */
 int radmc_engine_render_rect(const double *cam,
@@ -281,10 +285,34 @@ int radmc_engine_render_rect(const double *cam,
     char                                  *msg,
     int                                    len);
 
+/* The tau surface (camera_make_rect_image with tausurf): pixel centres only
+   (pix[2] unused), traced twice; zoom[9] -3, zoom[10] camera_tausurface.
+   image (nx, ny, nfreq) as camera_rect_image_iquv(:, :, :, 1), the depth
+   of the surface (camera_dstop), xyz (nx, ny, nfreq, 3) as
+   camera_tausurface_x, _y, _z; -1e91 where a ray has none. Otherwise as
+   radmc_engine_render_rect. */
+int radmc_engine_render_tausurf(const double *cam,
+    const int                                *pix,
+    const double                             *zoom,
+    int                                       nfreq,
+    int                                       inu0,
+    int                                       inu1,
+    const double                             *freq,
+    const double                             *i0,
+    const double                             *kappa_a,
+    const double                             *kappa_s,
+    const double                             *scat,
+    int                                       nsrc,
+    double                                   *image,
+    double                                   *xyz,
+    long long                                *stats,
+    char                                     *msg,
+    int                                       len);
+
 /* Rays from image points pxy (n pairs px, py), as
    camera_make_circ_image_sub traces them: no sub-pixeling; otherwise as
    radmc_engine_render_rect (zoom: only the four spherical limits, zoom[5..8],
-   are used). image (n, nfreq). */
+   and the trace mode, zoom[9], are used). image (n, nfreq). */
 int radmc_engine_render_points(const double *cam,
     int                                      n,
     const double                            *pxy,

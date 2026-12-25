@@ -1,6 +1,7 @@
 // The camera's formal solution, first order: camera_serial_raytrace (camera
-// module) with camera_secondorder off and camera_tracemode 1, and the dust
-// part of sources_get_src_alp (sources module), with the same arithmetic.
+// module) with camera_secondorder off, in each camera_tracemode, and the
+// dust part of sources_get_src_alp (sources module), with the same
+// arithmetic.
 // Cartesian and spherical grids, regular or oct-tree. Not yet: stars as
 // spheres, thermal boundaries, gas continuum, lines, stellar sources,
 // userdef_srcalp, aligned grains, the 2-D scattering mode, Stokes vectors.
@@ -40,6 +41,9 @@ struct Formal {
     // _min_dangle, _spher_cavity_relres
     double            min_drr = 0.003, max_dangle = 0.3, min_dangle = 0.05;
     double            cavity_relres = 0.05;
+    // camera_tracemode: 1 the intensity, -1 the dust column (tracecolumn),
+    // -2 the optical depth (tracetau), -3 the tau surface (tausurf)
+    int               mode          = 1;
     RADMC_HD int      nspec() const { return rho.ncomp; }
 };
 
@@ -116,15 +120,48 @@ RADMC_HD double spher_celldx(const Formal &f, const RayState &r, double dx) {
     return dx;
 }
 
+constexpr double bad_taustop = -2e91; // tau - tausurface is never that
+
+// Mode -3 over ds from p to q in cell c: the optical depth tau (in
+// intensity) reaches taustop, then xyz becomes the point where it does,
+// by linear interpolation, and taustop 1e91; -1e91 if taustop <= 0.
+// Where the interpolation falls outside the step (Fortran: STOP 9223)
+// taustop becomes bad_taustop.
+RADMC_HD void    tau_step(const Formal &f,
+    int                              c,
+    int                              inu,
+    double                           ds,
+    const double                     p[3],
+    const double                     q[3],
+    double                          &tau,
+    double                          &taustop,
+    double                          *xyz) {
+    double src, alp;
+    src_alp(f, c, inu, src, alp);
+    const double dtau = alp * ds, next = tau + dtau;
+    if (next >= taustop) {
+        if (taustop <= 0) xyz[0] = xyz[1] = xyz[2] = -1e91;
+        else {
+            const double eps = (taustop - tau) / dtau;
+            for (int d = 0; d < 3; ++d) xyz[d] = p[d] + eps * (q[d] - p[d]);
+            taustop = eps > 1 || eps < 0 ? bad_taustop : 1e91;
+        }
+    }
+    tau = next;
+}
+
 // The ray from pos along the unit vector dir towards an observer at
-// distance (1e99: at infinity): adds the emission of every cell it
-// crosses to intensity[inu0..inu1] (which holds what enters the ray), at
-// Fortran's positions and path lengths. Returns celldxmin, the size of
-// the smallest cell crossed (in spherical grids Fortran's estimate from
-// the cells' extent across the ray); stuck (if given) is set if a corner
-// took more than max_corner_nudges moves, where Fortran loops forever.
-// With step > 1 only every step-th frequency from inu0 (one lane of a
-// warp-per-ray).
+// distance (1e99: at infinity): adds what f.mode integrates in every cell
+// it crosses to intensity[inu0..inu1] (which holds what enters the ray),
+// at Fortran's positions and path lengths: the emission, the dust column
+// (at inu0 only, as Fortran; so step 1), the optical depth, or in mode -3
+// the tau surface with taustop and xyz (3 per frequency), see tau_step
+// (without them, the optical depth). Returns
+// celldxmin, the size of the smallest cell crossed (in spherical grids
+// Fortran's estimate from the cells' extent across the ray); stuck (if given)
+// is set if a corner took more than max_corner_nudges moves, where Fortran
+// loops forever. With step > 1 only every step-th frequency from inu0 (one lane
+// of a warp-per-ray).
 RADMC_HD double formal_trace(const Formal &f,
     const double                           pos[3],
     const double                           dir[3],
@@ -132,8 +169,10 @@ RADMC_HD double formal_trace(const Formal &f,
     int                                    inu0,
     int                                    inu1,
     double                                *intensity,
-    bool                                  *stuck = nullptr,
-    int                                    step  = 1) {
+    bool                                  *stuck   = nullptr,
+    int                                    step    = 1,
+    double                                *taustop = nullptr,
+    double                                *xyz     = nullptr) {
     const bool spher = f.grid.coord >= 100;
     RayState   r{
         {pos[0], pos[1], pos[2]},
@@ -160,8 +199,7 @@ RADMC_HD double formal_trace(const Formal &f,
         if (stuck && s.nudges > max_corner_nudges) *stuck = true;
         // spherical: arrived once a ray outside does not (re-)enter (it may
         // cross the inner cavity); or it stops inside a cell (at distance:
-        // a local observer in the grid; Cartesian grids: where Fortran's
-        // loop goes on and stops, STOP 1031, so the bridge leaves it to it)
+        // a local observer in the grid)
         arrived = (c >= 0 && s.icross == 0 && s.sphere == 0) ||
                   (spher ? c < 0 && r.cell < 0 && s.sphere == 0 : r.cell < 0);
         if (spher) celldxmin = spher_celldx(f, r, celldxmin);
@@ -173,9 +211,29 @@ RADMC_HD double formal_trace(const Formal &f,
         const double ds = std::sqrt((r.pos[0] - p[0]) * (r.pos[0] - p[0]) +
                                     (r.pos[1] - p[1]) * (r.pos[1] - p[1]) +
                                     (r.pos[2] - p[2]) * (r.pos[2] - p[2]));
-        if (c >= 0) // outside, Fortran's src = alp = 0 leave it as it is
-            for (int inu = inu0; inu <= inu1; inu += step)
-                formal_step(f, c, inu, ds, intensity[inu]);
+        // outside, Fortran's src = alp = dustdens = 0 leave it as it is
+        if (c >= 0 && f.mode == -1)
+            for (int k = 0; k < f.nspec(); ++k)
+                intensity[inu0] = intensity[inu0] + f.rho(c, k) * ds;
+        else if (c >= 0)
+            for (int inu = inu0; inu <= inu1; inu += step) {
+                if (f.mode == 1) formal_step(f, c, inu, ds, intensity[inu]);
+                else if (f.mode == -3 && taustop && xyz)
+                    tau_step(f,
+                        c,
+                        inu,
+                        ds,
+                        p,
+                        r.pos,
+                        intensity[inu],
+                        taustop[inu],
+                        xyz + 3 * inu);
+                else {
+                    double src, alp;
+                    src_alp(f, c, inu, src, alp);
+                    intensity[inu] = intensity[inu] + alp * ds;
+                }
+            }
         dsend = dsend - ds;
     }
     if (spher) return celldxmin;

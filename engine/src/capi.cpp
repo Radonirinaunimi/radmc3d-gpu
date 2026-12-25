@@ -307,8 +307,15 @@ radmc::Formal on_device(radmc::Formal f,
              &f.faces.cosp2,
              &f.faces.edges})
         dc.copy(*t);
-    f.rho  = md.field[RADMC_FIELD_RHO_DUST].device();
-    f.temp = md.field[RADMC_FIELD_T_DUST].device();
+    if (f.nspec()) {
+        f.rho  = md.field[RADMC_FIELD_RHO_DUST].device();
+        f.temp = md.field[RADMC_FIELD_T_DUST].device();
+    }
+    if (f.ff) {
+        f.tgas = md.field[RADMC_FIELD_T_GAS].device();
+        f.ne   = md.field[RADMC_FIELD_N_ELECTRON].device();
+        f.ni   = md.field[RADMC_FIELD_N_ION].device();
+    }
     return f;
 }
 
@@ -643,8 +650,10 @@ int render_image(const double *cam,
     int                        len,
     Run                        run) {
     try {
-        radmc::Model     &md  = radmc::model();
-        const auto        rho = md.field[RADMC_FIELD_RHO_DUST].host();
+        radmc::Model &md   = radmc::model();
+        const bool    dust = zoom[11] != 0; // else no dust is read
+        const auto    none = radmc::CellView<double>{nullptr, 0};
+        const auto    rho = dust ? md.field[RADMC_FIELD_RHO_DUST].host() : none;
         const std::size_t nf = nfreq, ns = rho.ncomp,
                           nc = md.field[RADMC_FIELD_RHO_DUST].ncells();
         radmc::Formal     f{
@@ -653,11 +662,16 @@ int render_image(const double *cam,
             md.has_tree,
             freq,
             rho,
-            md.field[RADMC_FIELD_T_DUST].host(),
+            dust ? md.field[RADMC_FIELD_T_DUST].host() : none,
             {kappa_a, nf, ns},
             {kappa_s, nf, ns}
         };
-        if (nsrc) f.scatsrc = {scat, std::size_t(nsrc), nc};
+        if (nsrc && dust) f.scatsrc = {scat, std::size_t(nsrc), nc};
+        if ((f.ff = zoom[12] != 0)) {
+            f.tgas = md.field[RADMC_FIELD_T_GAS].host();
+            f.ne   = md.field[RADMC_FIELD_N_ELECTRON].host();
+            f.ni   = md.field[RADMC_FIELD_N_ION].host();
+        }
         if (md.grid.coord >= 100) f.faces = md.spher_faces();
         f.min_drr = zoom[5], f.max_dangle = zoom[6], f.min_dangle = zoom[7];
         f.cavity_relres = zoom[8], f.mode = int(zoom[9]);

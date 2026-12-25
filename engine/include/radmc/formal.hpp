@@ -1,9 +1,9 @@
 // The camera's formal solution, first order: camera_serial_raytrace (camera
 // module) with camera_secondorder off, in each camera_tracemode, and the
-// dust part of sources_get_src_alp (sources module), with the same
-// arithmetic.
+// dust and gas continuum (free-free, gascont_addto_jnu_alpnu) parts of
+// sources_get_src_alp (sources module), with the same arithmetic.
 // Cartesian and spherical grids, regular or oct-tree. Not yet: stars as
-// spheres, thermal boundaries, gas continuum, lines, stellar sources,
+// spheres, thermal boundaries, lines, stellar sources,
 // userdef_srcalp, aligned grains, the 2-D scattering mode, Stokes vectors.
 #pragma once
 
@@ -44,6 +44,12 @@ struct Formal {
     // camera_tracemode: 1 the intensity, -1 the dust column (tracecolumn),
     // -2 the optical depth (tracetau), -3 the tau surface (tausurf)
     int               mode          = 1;
+    // without dust (rt_incl_dust off): rho and temp empty (ncomp 0), no
+    // scattering source
+    // free-free (rt_incl_gascont and _freefree): gastemp, electron_numdens,
+    // ion_numdens
+    bool              ff            = false;
+    CellView<double>  tgas{}, ne{}, ni{};
     RADMC_HD int      nspec() const { return rho.ncomp; }
 };
 
@@ -59,6 +65,13 @@ src_alp(const Formal &f, int c, int inu, double &src, double &alp) {
         j = j + f.rho(c, k) * f.kappa_a(inu, k) *
                     bplanck(f.temp(c, k), f.freq[inu]);
     if (f.scatsrc.a) j = j + f.scatsrc(f.scatsrc.n0 == 1 ? 0 : inu, c);
+    if (f.ff) { // Gordon & Sorochenko (2002) Eq. 2.96, as Fortran writes it
+        const double t = f.tgas(c), nu = f.freq[inu];
+        const double al = 0.2120 * f.ne(c) * f.ni(c) * std::pow(nu, -2.1) *
+                          std::pow(t, -1.35);
+        a               = a + al;
+        j               = j + al * bplanck(t, nu);
+    }
     src = j / (a + 1e-199);
     alp = a;
 }

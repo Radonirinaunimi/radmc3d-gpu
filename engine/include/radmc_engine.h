@@ -60,6 +60,9 @@ enum {
     RADMC_FIELD_VOLUME         = 2, /* cellvolume(icell) */
     RADMC_FIELD_GRAINALIGN_DIR = 3, /* grainalign_dir(3, icell) */
     RADMC_FIELD_GRAINALIGN_EFF = 4, /* grainalign_eff(icell) */
+    RADMC_FIELD_T_GAS          = 5, /* gastemp(icell) */
+    RADMC_FIELD_N_ELECTRON     = 6, /* electron_numdens(icell) */
+    RADMC_FIELD_N_ION          = 7, /* ion_numdens(icell) */
     RADMC_NFIELDS
 };
 
@@ -256,7 +259,9 @@ int radmc_engine_run_mono(int inu,
    ny, camera_nrrefine; zoom: camera_zoomcenter_x, _y, pdx, pdy,
    camera_refine_criterion, camera_min_drr, _max_dangle, _min_dangle,
    _spher_cavity_relres, camera_tracemode (1, -1 tracecolumn, -2 tracetau),
-   camera_tausurface (tausurf only). freq, i0 (initial intensity) per frequency;
+   camera_tausurface (tausurf only), 1 with dust (rt_incl_dust; 0: no
+   kappa_a, kappa_s, scat), 1 with free-free (rt_incl_gascont and
+   _freefree). freq, i0 (initial intensity) per frequency;
    kappa_a, kappa_s (nfreq, nspec) as sources_dustkappa_a, _s; scat (nsrc,
    ncells): the scattering source, nsrc 1 (monochromatic) or nfreq; nsrc 0:
    none. Frequencies inu0..inu1 (0-based). image (nx, ny, nfreq) as
@@ -266,7 +271,8 @@ int radmc_engine_run_mono(int inu,
    more refinement than allowed (camera_warn_resolution), 1 if the optical
    depth exceeded 1e14 camera_tausurface (tausurf), rays where Fortran
    stops finding the tau surface (STOP 9223). Needs the grid,
-   the fields RHO_DUST and T_DUST, and for spherical grids the
+   the fields RHO_DUST and T_DUST (with dust), T_GAS, N_ELECTRON and N_ION
+   (with free-free), and for spherical grids the
    RADMC_TABLE_RAY_* tables. Returns 0 on success. */
 int radmc_engine_render_rect(const double *cam,
     const int                             *pix,

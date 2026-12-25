@@ -40,7 +40,7 @@ function engine_image(circ,tau,inu0,inu1,pdx,pdy) result(done)
   use constants_module
   use rtglobal_module
   use amr_module
-  use dust_module, only: alignment_mode
+  use dust_module, only: alignment_mode, dust_nr_species
   use stars_module
   use sources_module
   use montecarlo_module
@@ -58,7 +58,7 @@ function engine_image(circ,tau,inu0,inu1,pdx,pdy) result(done)
           inu0,inu1,freq,i0,kappa_a,kappa_s,scat,nsrc,image,stats,msg,len) &
           bind(c)
        import :: c_int, c_long_long, c_double, c_char
-       real(c_double) :: cam(17),zoom(11),freq(*),i0(*),kappa_a(*)
+       real(c_double) :: cam(17),zoom(13),freq(*),i0(*),kappa_a(*)
        real(c_double) :: kappa_s(*),scat(*),image(*)
        integer(c_int) :: pix(3)
        integer(c_int), value :: nfreq,inu0,inu1,nsrc,len
@@ -69,7 +69,7 @@ function engine_image(circ,tau,inu0,inu1,pdx,pdy) result(done)
           nfreq,inu0,inu1,freq,i0,kappa_a,kappa_s,scat,nsrc,image,xyz,    &
           stats,msg,len) bind(c)
        import :: c_int, c_long_long, c_double, c_char
-       real(c_double) :: cam(17),zoom(11),freq(*),i0(*),kappa_a(*)
+       real(c_double) :: cam(17),zoom(13),freq(*),i0(*),kappa_a(*)
        real(c_double) :: kappa_s(*),scat(*),image(*),xyz(*)
        integer(c_int) :: pix(3)
        integer(c_int), value :: nfreq,inu0,inu1,nsrc,len
@@ -80,7 +80,7 @@ function engine_image(circ,tau,inu0,inu1,pdx,pdy) result(done)
           nfreq,inu0,inu1,freq,i0,kappa_a,kappa_s,scat,nsrc,image,stats, &
           msg,len) bind(c)
        import :: c_int, c_long_long, c_double, c_char
-       real(c_double) :: cam(17),pxy(*),zoom(11),freq(*),i0(*),kappa_a(*)
+       real(c_double) :: cam(17),pxy(*),zoom(13),freq(*),i0(*),kappa_a(*)
        real(c_double) :: kappa_s(*),scat(*),image(*)
        integer(c_int), value :: n,nfreq,inu0,inu1,nsrc,len
        integer(c_long_long) :: stats(6)
@@ -89,7 +89,7 @@ function engine_image(circ,tau,inu0,inu1,pdx,pdy) result(done)
   end interface
   character(len=256,kind=c_char) :: msg
   character(len=80) :: why
-  double precision :: cam(17),zoom(11),i0(camera_nrfreq),none(1)
+  double precision :: cam(17),zoom(13),i0(camera_nrfreq),none(1)
   integer(c_long_long) :: stats(6)
   double precision, allocatable :: pxy(:,:),img(:,:,:),xyz(:,:,:,:)
   integer :: inu,nsrc,ierr,ir,iphi
@@ -107,11 +107,12 @@ function engine_image(circ,tau,inu0,inu1,pdx,pdy) result(done)
   if(camera_secondorder) why = 'second-order ray tracing'
   if(camera_stokesvector) why = 'Stokes vectors'
   if(camera_catch_doppler_line.or.rt_incl_lines) why = 'lines'
-  if(rt_incl_gascont) why = 'gas continuum'
   if(rt_incl_userdef_srcalp) why = 'userdef_srcalp'
   if(incl_stellarsrc.ne.0) why = 'stellar sources'
   if(incl_thermbc.ne.0) why = 'thermal boundaries'
-  if(.not.rt_incl_dust) why = 'no dust'
+  ! Fortran reads sources_dustdens, unallocated without dust
+  if((.not.rt_incl_dust).and.(dust_nr_species.gt.0).and.(.not.tau).and. &
+       (camera_tracemode.eq.-1)) why = 'stop'
   if(alignment_mode.ne.0) why = 'aligned grains'
   if(dust_2daniso) why = 'the 2-D scattering mode'
   if(star_sphere.and.(camera_incl_stars.ne.0)) why = 'stars as spheres'
@@ -146,8 +147,15 @@ function engine_image(circ,tau,inu0,inu1,pdx,pdy) result(done)
   endif
   done = .true.
   call engine_export_grid()
-  call engine_export_field(field_rho_dust)
-  call engine_export_field(field_t_dust)
+  if(rt_incl_dust) then
+     call engine_export_field(field_rho_dust)
+     call engine_export_field(field_t_dust)
+  endif
+  if(rt_incl_gascont.and.rt_incl_gascont_freefree) then
+     call engine_export_field(field_t_gas)
+     call engine_export_field(field_n_electron)
+     call engine_export_field(field_n_ion)
+  endif
   if(igrid_coord.ge.100) call engine_export_rays()
   cam = (/camera_pointing_position(1),camera_pointing_position(2),     &
           camera_pointing_position(3),camera_pointing_cos_posang,      &
@@ -161,7 +169,9 @@ function engine_image(circ,tau,inu0,inu1,pdx,pdy) result(done)
   zoom = (/camera_zoomcenter_x,camera_zoomcenter_y,pdx,pdy,               &
           camera_refine_criterion,camera_min_drr,camera_max_dangle,       &
           camera_min_dangle,camera_spher_cavity_relres,                   &
-          dble(merge(-3,camera_tracemode,tau)),camera_tausurface/)
+          dble(merge(-3,camera_tracemode,tau)),camera_tausurface,         &
+          merge(1.d0,0.d0,rt_incl_dust),                                  &
+          merge(1.d0,0.d0,rt_incl_gascont.and.rt_incl_gascont_freefree)/)
   i0   = 0.d0
   if(incl_extlum.ne.0) then
      do inu=inu0,inu1
@@ -169,7 +179,7 @@ function engine_image(circ,tau,inu0,inu1,pdx,pdy) result(done)
      enddo
   endif
   nsrc = 0
-  if(scattering_mode.ge.1) nsrc = mc_nrfreq
+  if((scattering_mode.ge.1).and.rt_incl_dust) nsrc = mc_nrfreq
   if(circ) then
      allocate(pxy(2,camera_image_nr*camera_image_nphi))
      allocate(img(camera_image_nr,camera_image_nphi,camera_nrfreq))
@@ -181,9 +191,12 @@ function engine_image(circ,tau,inu0,inu1,pdx,pdy) result(done)
      enddo
   endif
   if(nsrc.gt.0) then
-     ierr = render(mcscat_scatsrc_iquv(:,:,1,mcscat_current_dir))
+     ierr = render(mcscat_scatsrc_iquv(:,:,1,mcscat_current_dir),        &
+          sources_dustkappa_a,sources_dustkappa_s)
+  elseif(rt_incl_dust) then
+     ierr = render(none,sources_dustkappa_a,sources_dustkappa_s)
   else
-     ierr = render(none)
+     ierr = render(none,none,none)     ! no dust tables without dust
   endif
   if(tau.and.(ierr.eq.0)) then
      camera_tausurface_x(:,:,inu0:inu1) = xyz(:,:,inu0:inu1,1)
@@ -215,26 +228,25 @@ function engine_image(circ,tau,inu0,inu1,pdx,pdy) result(done)
   camera_subpixeling_npixfine = camera_subpixeling_npixfine + stats(2)
   if(stats(4).ne.0) camera_warn_resolution = .true.
 contains
-  integer function render(scat)
-    double precision :: scat(*)
+  integer function render(scat,ka,ks)
+    double precision :: scat(*),ka(*),ks(*)
     if(circ) then
        render = radmc_engine_render_points(cam,size(pxy,2),pxy,zoom,      &
-            camera_nrfreq,inu0-1,inu1-1,camera_frequencies,i0,           &
-            sources_dustkappa_a,sources_dustkappa_s,scat,nsrc,img,stats,  &
-            msg,len(msg))
+            camera_nrfreq,inu0-1,inu1-1,camera_frequencies,i0,ka,ks,scat, &
+            nsrc,img,stats,msg,len(msg))
        return
     endif
     if(tau) then
        allocate(xyz(camera_image_nx,camera_image_ny,camera_nrfreq,3))
        render = radmc_engine_render_tausurf(cam,(/camera_image_nx,         &
             camera_image_ny,0/),zoom,camera_nrfreq,inu0-1,inu1-1,          &
-            camera_frequencies,i0,sources_dustkappa_a,sources_dustkappa_s, &
-            scat,nsrc,camera_rect_image_iquv,xyz,stats,msg,len(msg))
+            camera_frequencies,i0,ka,ks,scat,nsrc,camera_rect_image_iquv,  &
+            xyz,stats,msg,len(msg))
        return
     endif
     render = radmc_engine_render_rect(cam,(/camera_image_nx,camera_image_ny, &
          camera_nrrefine/),zoom,camera_nrfreq,inu0-1,inu1-1,               &
-         camera_frequencies,i0,sources_dustkappa_a,sources_dustkappa_s,    &
-         scat,nsrc,camera_rect_image_iquv,stats,msg,len(msg))
+         camera_frequencies,i0,ka,ks,scat,nsrc,camera_rect_image_iquv,     &
+         stats,msg,len(msg))
   end function render
 end function engine_image

@@ -159,6 +159,21 @@ CASES = [
         {"au_walls": True},
     ),
     ("cart2d", "image lambda 10 incl 150 phi 20 npix 32 sizeau 3" + ONE, {}),
+    # free-free (gas inputs from the dust density): with dust, alone, at
+    # several wavelengths, the optical depth, spherical; the switches
+    ("run_simple_1", "image lambda 1e4 incl 60 npix 20", {"ff": 1}),
+    ("run_simple_1", "image lambda 1e4 incl 60 npix 20 nodust", {"ff": 1}),
+    ("run_simple_1", "image lambdarange 10 1e5 nlam 40" + ONE, {"ff": 1}),
+    ("run_simple_1", "image lambda 3e4 npix 20 tracetau", {"ff": 1}),
+    ("run_spher2d_1", "image lambda 1e4 incl 60 npix 30", {"ff": 1}),
+    ("run_spher2d_1", "image circ lambda 1e4 incl 60 nodust", {"ff": 1}),
+    ("run_simple_1", "image lambda 1e4 npix 20 inclgascont", {"ff": 0}),
+    ("run_simple_1", "image lambda 1e4 npix 20 inclfreefree", {"ff": 0}),
+    ("run_simple_1", "image lambda 1e4 npix 20 nogascont", {"ff": 1}),
+    ("run_simple_1", "image lambda 1e4 npix 20 nofreefree", {"ff": 1}),
+    ("run_simple_1", "image lambda 1e4 npix 20 nodust", {}),
+    # noscat: no scattering Monte Carlo, so the same bytes
+    ("run_ppdisk_simple_1", "image lambda 1000 incl 50 npix 30 noscat", {}),
     # traced in Fortran
     (
         "run_simple_1",
@@ -188,6 +203,25 @@ def au_walls(d):
     (d / "amr_grid.inp").write_text("\n".join(t[:6] + walls) + "\n")
 
 
+def ff(d, on):
+    """Free-free inputs: electron and ion densities 1e24 rho + 1e3 per
+    cm^3, the gas between 6000 and 12000 K with rho; incl_freefree if on
+    (else the command line switches it on)."""
+    t = (d / "dust_density.inp").read_text().split()
+    n = int(t[1])
+    rho = np.array(t[3 : 3 + n], float)
+    ne = 1e24 * rho + 1e3
+    tg = 6000 + 6000 * rho / rho.max()
+    for f, v in (("electron", ne), ("ion", ne), ("gas_temperature", tg)):
+        name = f + ("_numdens.inp" if f != "gas_temperature" else ".inp")
+        (d / name).write_text(
+            "1\n%d\n" % n + "\n".join("%.17e" % x for x in v) + "\n"
+        )
+    if on:
+        with open(d / "radmc3d.inp", "a") as fh:
+            fh.write("incl_freefree = 1\n")
+
+
 def external(d):
     """An external_source.inp: a flat 1e-20 on the model's wavelengths."""
     lam = (d / "wavelength_micron.inp").read_text().split()
@@ -203,7 +237,8 @@ def test_image(model, command, keys, radmc3d, tmp_path):
     at sub-pixeled and plain pixels, point stars, posang, zoom, pointing,
     several wavelengths, two species, oct-trees, spherical grids, an
     external source, circular images and spectra, an aperture, the trace
-    modes and the tau surface (and tausurface_3d.out); and
+    modes and the tau surface (and tausurface_3d.out), free-free and the
+    dust, scattering and gas switches; and
     where the engine hands over, with a note."""
     engine = "cpu" if conftest.BACKEND == "fortran" else conftest.BACKEND
     out, text = {}, {}
@@ -223,6 +258,8 @@ def test_image(model, command, keys, radmc3d, tmp_path):
         for k in ("external", "aperture", "au_walls"):
             if keys.get(k):
                 globals()[k](d)
+        if "ff" in keys:
+            ff(d, keys["ff"])
         r = run([radmc3d, *command.split(), "setthreads", "4"], d)
         if "stops" in keys:
             assert keys["stops"] in r.stderr + r.stdout

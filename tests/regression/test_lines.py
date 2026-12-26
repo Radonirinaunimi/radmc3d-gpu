@@ -205,9 +205,7 @@ def escprob(d):
 
 
 def two_molecules(d):
-    """A second molecule (CO's data as "xco") with one partner, o-h2: in
-    Fortran a species' partner i gets the density of the i-th partner
-    name of the whole run, here p-h2's"""
+    """A second molecule (CO's data as "xco") with one partner, o-h2"""
     (d / "molecule_xco.inp").write_bytes((d / "molecule_co.inp").read_bytes())
     t = (d / "numberdens_co.inp").read_text().split("\n")
     (d / "numberdens_xco.inp").write_text("\n".join(t))
@@ -320,10 +318,11 @@ def test_nltepop(case, radmc3d, tmp_path):
             continue
         assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-3000:]
         assert "populations are computed in Fortran" not in r.stdout
-        out[be] = b"".join(
-            p.read_bytes() for p in sorted(d.glob("levelpop_*.bdat"))
-        )
-        assert len(out[be]) > 8 * n, r.stdout[-3000:]
+        files = [p.read_bytes() for p in sorted(d.glob("levelpop_*.bdat"))]
+        # every species' file whole (a second one stopped once after its
+        # header)
+        assert files and all(len(f) > 8 * n for f in files), r.stdout[-3000:]
+        out[be] = b"".join(files)
     if stops:
         return
     if engine != "cuda":
@@ -339,6 +338,32 @@ def test_nltepop(case, radmc3d, tmp_path):
     assert rel.max() < 0.1, rel.max()
     strip = [x for x in text["fortran"] if "iterations" not in x]
     assert [x for x in text[engine] if "iterations" not in x] == strip
+
+
+@pytest.mark.parametrize("mode", [3, 4])
+def test_partner_names(mode, radmc3d, tmp_path):
+    """A species' collision partners are found by their names: a second
+    molecule with o-h2 only gets o-h2's densities (Fortran gave it
+    p-h2's, the run's first partner name), so its populations are those
+    of a run with that molecule alone. Fortran and the engine."""
+    engine = "cpu" if BACKEND == "fortran" else BACKEND
+    for be in ("fortran", engine):
+        pop = {}
+        for case in ("both", "alone"):
+            d, _ = nlte_model(
+                tmp_path / f"{be}_{case}",
+                "cart",
+                compute_backend=be,
+                lines_mode=mode,
+                rto_style=3,
+            )
+            two_molecules(d)
+            if case == "alone":
+                (d / "lines.inp").write_text("2\n1\nxco leiden 0 0 1\no-h2\n")
+            r = run([radmc3d, "calcpop", "writepop", "setthreads", "4"], d)
+            assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-3000:]
+            pop[case] = (d / "levelpop_xco.bdat").read_bytes()
+        assert pop["both"] == pop["alone"], be
 
 
 def autosubset_off(d):

@@ -587,7 +587,7 @@ subroutine lines_compute_and_store_local_populations(action)
                       lines_nrlines(ispec),lines_collisions_npartners_used(ispec), &
                       lines_collisions_npartmax,gastemp(index),                    &
                       gas_chemspec_numberdens(ispec,index),                        &
-                      collpartner_numberdens(:,index),velgrad,                     &
+                      lines_partner_numberdens(ispec,index),velgrad,               &
                       pop(:,ispec),lengthscale=lines_escprob_lengthscale(index),   &
                       turb=turb)
                  else
@@ -595,7 +595,7 @@ subroutine lines_compute_and_store_local_populations(action)
                       lines_nrlines(ispec),lines_collisions_npartners_used(ispec), &
                       lines_collisions_npartmax,gastemp(index),                    &
                       gas_chemspec_numberdens(ispec,index),                        &
-                      collpartner_numberdens(:,index),velgrad,                     &
+                      lines_partner_numberdens(ispec,index),velgrad,               &
                       pop(:,ispec))
                  endif
               endif
@@ -624,7 +624,7 @@ subroutine lines_compute_and_store_local_populations(action)
                       lines_nrlines(ispec),lines_collisions_npartners_used(ispec), &
                       lines_collisions_npartmax,gastemp(index),                    &
                       gas_chemspec_numberdens(ispec,index),                        &
-                      collpartner_numberdens(:,index),                             &
+                      lines_partner_numberdens(ispec,index),                       &
                       pop(:,ispec))
               endif
            enddo
@@ -862,7 +862,7 @@ subroutine sources_get_src_alp(inu0,inu1,nf,src,alp,inclstokes)
                       lines_nrlines(ispec),lines_collisions_npartners_used(ispec), &
                       lines_collisions_npartmax,gastemp(ray_index),                &
                       gas_chemspec_numberdens(ispec,ray_index),                    &
-                      collpartner_numberdens(:,ray_index),                         &
+                      lines_partner_numberdens(ispec,ray_index),                   &
                       velgrad,lines_ray_levpop(:,ispec,1),                         &
                       lengthscale=lines_escprob_lengthscale(ray_index),            &
                       turb=turb)
@@ -871,7 +871,7 @@ subroutine sources_get_src_alp(inu0,inu1,nf,src,alp,inclstokes)
                       lines_nrlines(ispec),lines_collisions_npartners_used(ispec), &
                       lines_collisions_npartmax,gastemp(ray_index),                &
                       gas_chemspec_numberdens(ispec,ray_index),                    &
-                      collpartner_numberdens(:,ray_index),                         &
+                      lines_partner_numberdens(ispec,ray_index),                   &
                       velgrad,lines_ray_levpop(:,ispec,1))
                  endif
               endif
@@ -900,7 +900,7 @@ subroutine sources_get_src_alp(inu0,inu1,nf,src,alp,inclstokes)
                       lines_nrlines(ispec),lines_collisions_npartners_used(ispec), &
                       lines_collisions_npartmax,gastemp(ray_index),                &
                       gas_chemspec_numberdens(ispec,ray_index),                    &
-                      collpartner_numberdens(:,ray_index),                         &
+                      lines_partner_numberdens(ispec,ray_index),                   &
                       lines_ray_levpop(:,ispec,1))
               endif
            enddo

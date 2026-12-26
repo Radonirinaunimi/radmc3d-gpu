@@ -3423,6 +3423,27 @@ end subroutine lines_solve_statequil
 
 
 !--------------------------------------------------------------------------------
+!         THE NUMBER DENSITIES OF THE COLLISION PARTNERS OF ONE SPECIES
+!
+! collpartner_numberdens(:,icell) is stored by partner name, the names of
+! all species together (lines_collisions_partner_names). The collision
+! rates of species ispec are by its own partners (the order of their
+! names in lines.inp): lines_collisions_partners(ipart,ispec) is the
+! name of its partner ipart. This function returns the densities in the
+! species' own order, for lines_compute_collrates.
+!--------------------------------------------------------------------------------
+function lines_partner_numberdens(ispec,icell) result(dens)
+  implicit none
+  integer :: ispec,icell,ipart
+  double precision :: dens(1:max(lines_collisions_npartmax,1))
+  dens(:) = 0.d0
+  do ipart=1,lines_collisions_npartners_used(ispec)
+     dens(ipart) = collpartner_numberdens(lines_collisions_partners(ipart,ispec),icell)
+  enddo
+end function lines_partner_numberdens
+
+
+!--------------------------------------------------------------------------------
 !                COMPUTE THE COLLISION RATES FROM THE BASE RATE ARRAY
 !
 ! We have the basic collision rates stored in the lines_collisions_rates() 
@@ -4361,6 +4382,7 @@ subroutine write_levelpop()
            ! Close file
            !
            close(1)
+           if(allocated(subset)) deallocate(subset)
         else
            write(stdo,*) 'ERROR: For the moment no other grid type supported as AMR for writing out level populations'
            stop

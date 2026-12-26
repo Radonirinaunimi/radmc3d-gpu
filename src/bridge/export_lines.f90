@@ -94,20 +94,24 @@ subroutine export_collisions()
   use lines_module
   implicit none
   integer, allocatable :: coll(:,:,:)
-  integer :: ispec,np,ns
+  integer :: ispec,np,ns,m
   ns = lines_nr_species
   np = max(lines_collisions_npartmax,1)
   call engine_put(t_coll_temp,lines_collisions_temperatures)
   call engine_put(t_coll_rate,lines_collisions_rates)
-  allocate(coll(3,np,max(ns,1)))
+  allocate(coll(4,np,max(ns,1)))
   coll = 0
   if(allocated(lines_collisions_ntemp)) coll(1,:,1:ns) = lines_collisions_ntemp
   if(allocated(lines_collisions_ntrans)) coll(2,:,1:ns) = lines_collisions_ntrans
   do ispec=1,ns
      if(allocated(lines_collisions_npartners_used)) &
           coll(3,1,ispec) = lines_collisions_npartners_used(ispec)
+     if(allocated(lines_collisions_partners)) then
+        m = min(np,size(lines_collisions_partners,1))
+        coll(4,1:m,ispec) = lines_collisions_partners(1:m,ispec)
+     endif
   enddo
-  call engine_put_itable(it_coll,coll,3,np*ns)
+  call engine_put_itable(it_coll,coll,4,np*ns)
   call iput3(it_coll_up,lines_collisions_levelup)
   call iput3(it_coll_down,lines_collisions_leveldown)
   if(allocated(collpartner_numberdens)) call engine_export_field(field_collpartner)

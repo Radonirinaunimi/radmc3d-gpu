@@ -225,9 +225,11 @@ enum {
     RADMC_ITABLE_LINE_ACTIVE,    /* the image's active lines (4, nact):
                                     ispec, iline (0-based), the populations
                                     of the upper and lower level (Formal) */
-    RADMC_ITABLE_LINE_COLL,      /* (3, npartmax * nspec): ntemp, ntrans of
+    RADMC_ITABLE_LINE_COLL,      /* (4, npartmax * nspec): ntemp, ntrans of
                                     each partner; npartners_used (first
-                                    partner of each species) */
+                                    partner of each species); its partner
+                                    name (lines_collisions_partners: the
+                                    COLLPARTNER component, 1-based) */
     RADMC_ITABLE_LINE_COLL_UP,   /* lines_collisions_levelup(ntransmax,
                                     npartmax, nspec) */
     RADMC_ITABLE_LINE_COLL_DOWN, /* lines_collisions_leveldown, same */

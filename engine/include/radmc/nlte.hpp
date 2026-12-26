@@ -19,27 +19,29 @@ namespace radmc {
 // What a cell's populations need beyond LineData
 struct NlteData {
     LineData          ld;
-    TableView<double> nu0, aud, umass;         // (iline | -, ispec)
-    TableView<double> ctemp, crate;            // RADMC_TABLE_LINE_COLL_*
-    TableView<int>    levelup, leveldown;      // (iline, ispec)
-    TableView<int>    coll, cup, cdown;        // RADMC_ITABLE_LINE_COLL*
+    TableView<double> nu0, aud, umass;    // (iline | -, ispec)
+    TableView<double> ctemp, crate;       // RADMC_TABLE_LINE_COLL_*
+    TableView<int>    levelup, leveldown; // (iline, ispec)
+    TableView<int>    coll, cup, cdown;   // RADMC_ITABLE_LINE_COLL*
     CellView<double>  tgas, ndens, partner, vel, turb, lscale;
     RegularGrid       grid;
     Octree            tree;
     bool              has_tree = false;
     int               dims[3]  = {0, 0, 0}; // amr_xdim, amr_ydim, amr_zdim
-    int               mode     = 3;          // lines_mode 3 or 4
-    int               maxiter  = 100;        // lines_nonlte_maxiter
+    int               mode     = 3;         // lines_mode 3 or 4
+    int               maxiter  = 100;       // lines_nonlte_maxiter
     double            convcrit = 1e-2, speed = 0.5, tbg = 2.73;
     int               npartmax = 0, ntransmax = 0;
-    bool              full = false; // levelpop: all levels, not the subset
+    bool              full    = false; // levelpop: all levels, not the subset
     int               nlevmax = 0, nlinmax = 0, nsubmax = 0;
 
-    RADMC_HD int nlev(int s) const { return ld.species(1, s); }
-    RADMC_HD int nlin(int s) const { return ld.species(2, s); }
-    RADMC_HD int npart(int s) const { return coll(2, npartmax * s); }
+    RADMC_HD int      nlev(int s) const { return ld.species(1, s); }
+    RADMC_HD int      nlin(int s) const { return ld.species(2, s); }
+    RADMC_HD int      npart(int s) const { return coll(2, npartmax * s); }
     RADMC_HD int ntemp(int p, int s) const { return coll(0, p + npartmax * s); }
-    RADMC_HD int ntrans(int p, int s) const { return coll(1, p + npartmax * s); }
+    RADMC_HD int ntrans(int p, int s) const {
+        return coll(1, p + npartmax * s);
+    }
     // doubles and ints of one cell's scratch
     RADMC_HD std::size_t ndouble() const {
         return std::size_t(nlevmax) * (nlevmax + 4) + 2 * nlinmax +
@@ -51,10 +53,12 @@ struct NlteData {
 // A cell's scratch: element k at p[k * stride] (host: one cell after the
 // other, stride 1; device: the cells of a batch interleaved)
 template <class T> struct Strided {
-    T          *p;
-    std::size_t stride;
-    RADMC_HD T &operator[](std::size_t k) const { return p[k * stride]; }
-    RADMC_HD Strided at(std::size_t k) const { return {p + k * stride, stride}; }
+    T               *p;
+    std::size_t      stride;
+    RADMC_HD T      &operator[](std::size_t k) const { return p[k * stride]; }
+    RADMC_HD Strided at(std::size_t k) const {
+        return {p + k * stride, stride};
+    }
 };
 
 enum : int { NLTE_REDO = 1, NLTE_MASER = 2, NLTE_STOP = 4 };
@@ -67,8 +71,9 @@ RADMC_HD double tree_velocity(const NlteData &f, int k, int d) {
         double sum;
     } st[64];
     int       top = 0;
-    const int nch = 1 << (int(f.tree.active[0]) + f.tree.active[1] + f.tree.active[2]);
-    st[0]         = {k, 0, 0.0};
+    const int nch =
+        1 << (int(f.tree.active[0]) + f.tree.active[1] + f.tree.active[2]);
+    st[0] = {k, 0, 0.0};
     for (;;) {
         Frame &fr = st[top];
         if (fr.c == nch) {
@@ -103,10 +108,11 @@ RADMC_HD bool velgradient(const NlteData &f, int c, double &vg) {
         for (int d = 0; d < 3; ++d)
             pos0[d] = 0.5 * (f.grid.xi[d][ix[d]] + f.grid.xi[d][ix[d] + 1]);
     }
-    if (f.grid.coord >= 100) fac[1] = pos0[0], fac[2] = pos0[0] * std::sin(pos0[1]);
-    const double *v0  = &f.vel(c, 0);
-    double        sum = 0;
-    int           num = 0;
+    if (f.grid.coord >= 100)
+        fac[1] = pos0[0], fac[2] = pos0[0] * std::sin(pos0[1]);
+    const double *v0        = &f.vel(c, 0);
+    double        sum       = 0;
+    int           num       = 0;
     const int     stride[3] = {1, f.grid.n[0], f.grid.n[0] * f.grid.n[1]};
     for (int d = 0; d < 3; ++d) {
         if (!f.dims[d]) continue;
@@ -125,7 +131,8 @@ RADMC_HD bool velgradient(const NlteData &f, int c, double &vg) {
                 pos1 = 0.5 * (f.grid.xi[d][i] + f.grid.xi[d][i + 1]);
                 v1   = f.vel(c + (up ? stride[d] : -stride[d]), d);
             }
-            const double ds = up ? (pos1 - pos0[d]) * fac[d] : (pos0[d] - pos1) * fac[d];
+            const double ds =
+                up ? (pos1 - pos0[d]) * fac[d] : (pos0[d] - pos1) * fac[d];
             sum = sum + std::fabs(up ? (v1 - v0[d]) / ds : (v0[d] - v1) / ds);
             ++num;
         }
@@ -134,17 +141,18 @@ RADMC_HD bool velgradient(const NlteData &f, int c, double &vg) {
     return num > 0;
 }
 
-// lines_compute_collrates of species s at temperature t with the partner
-// densities pd (species-local index, as Fortran passes them): rud, rdu
+// lines_compute_collrates of species s at temperature t in cell c, its
+// partners' densities by their names (lines_partner_numberdens): rud, rdu
 // (itrans + ntransmax * ipartner); false beyond a table (Fortran stops)
 RADMC_HD bool collrates(const NlteData &f,
     int                                 s,
+    int                                 c,
     double                              t,
-    const double                       *pd,
     Strided<double>                     rud,
     Strided<double>                     rdu) {
     for (int p = 0; p < f.npart(s); ++p) {
-        const int     j  = p + f.npartmax * s, n = f.ntemp(p, s);
+        const int     j = p + f.npartmax * s, n = f.ntemp(p, s);
+        const double  pd = f.partner(c, f.coll(3, j) - 1);
         const double *tt = &f.ctemp(0, j);
         int           it = hunt(tt, n, t);
         double        eps;
@@ -153,10 +161,10 @@ RADMC_HD bool collrates(const NlteData &f,
         else it = 1, eps = 0;
         if (eps < 0 || eps > 1) return false; // stop 7729
         for (int k = 0; k < f.ntrans(p, s); ++k) {
-            const int    u = f.cup(k, j) - 1, w = f.cdown(k, j) - 1;
-            const double *r = &f.crate(0, k + std::size_t(f.ntransmax) * j);
+            const int         u = f.cup(k, j) - 1, w = f.cdown(k, j) - 1;
+            const double     *r = &f.crate(0, k + std::size_t(f.ntransmax) * j);
             const std::size_t o = k + std::size_t(f.ntransmax) * p;
-            rud[o] = pd[p] * ((1.0 - eps) * r[it - 1] + eps * r[it]);
+            rud[o]              = pd * ((1.0 - eps) * r[it - 1] + eps * r[it]);
             const double gratio = f.ld.gdeg(u, s) / f.ld.gdeg(w, s);
             const double dendivk =
                 double(1.4387519f) * (f.ld.energy(u, s) - f.ld.energy(w, s));
@@ -168,9 +176,12 @@ RADMC_HD bool collrates(const NlteData &f,
 
 // Numerical Recipes' ludcmp (mathroutines_module) on a(i + n j): false if
 // singular
-RADMC_HD bool ludcmp(Strided<double> a, int n, Strided<int> indx, Strided<double> vv) {
+RADMC_HD bool
+ludcmp(Strided<double> a, int n, Strided<int> indx, Strided<double> vv) {
     constexpr double tiny = double(1.0e-20f);
-    auto A = [&](int i, int j) -> double & { return a[i + std::size_t(n) * j]; };
+    auto             A    = [&](int i, int j) -> double                &{
+        return a[i + std::size_t(n) * j];
+    };
     for (int i = 0; i < n; ++i) {
         double aamax = 0;
         for (int j = 0; j < n; ++j)
@@ -212,7 +223,8 @@ RADMC_HD bool ludcmp(Strided<double> a, int n, Strided<int> indx, Strided<double
 }
 
 // lubksb (mathroutines_module)
-RADMC_HD void lubksb(Strided<double> a, int n, Strided<int> indx, Strided<double> b) {
+RADMC_HD void
+lubksb(Strided<double> a, int n, Strided<int> indx, Strided<double> b) {
     auto A  = [&](int i, int j) { return a[i + std::size_t(n) * j]; };
     int  ii = -1;
     for (int i = 0; i < n; ++i) {
@@ -234,19 +246,21 @@ RADMC_HD void lubksb(Strided<double> a, int n, Strided<int> indx, Strided<double
 // lines_solve_statequil: the normalized populations pop; 0, or Fortran's
 // error (1 negative, 2 singular, 3 normalization: it prints for each)
 RADMC_HD int statequil(const NlteData &f,
-    int                                 s,
-    Strided<double>                     jbar,
-    Strided<double>                     beta,
-    Strided<double>                     rud,
-    Strided<double>                     rdu,
-    Strided<double>                     m,
-    Strided<double>                     vv,
-    Strided<int>                        indx,
-    Strided<double>                     pop) {
+    int                                s,
+    Strided<double>                    jbar,
+    Strided<double>                    beta,
+    Strided<double>                    rud,
+    Strided<double>                    rdu,
+    Strided<double>                    m,
+    Strided<double>                    vv,
+    Strided<int>                       indx,
+    Strided<double>                    pop) {
     constexpr double hh = 6.6262000e-27, cc = 2.9979245800000e10;
     constexpr double const2 = cc * cc / (2 * hh);
-    const int        n = f.nlev(s);
-    auto M = [&](int k, int i) -> double & { return m[k + std::size_t(n) * i]; };
+    const int        n      = f.nlev(s);
+    auto             M      = [&](int k, int i) -> double                  &{
+        return m[k + std::size_t(n) * i];
+    };
     for (int i = 0; i < n; ++i)
         for (int k = 0; k < n; ++k) M(k, i) = 0;
     for (int l = 0; l < f.nlin(s); ++l) {
@@ -255,20 +269,20 @@ RADMC_HD int statequil(const NlteData &f,
         const double gratio = f.ld.gdeg(u, s) / f.ld.gdeg(w, s);
         const double bud    = f.aud(l, s) * const2 / (n0 * n0 * n0);
         const double bdu    = bud * gratio;
-        M(u, w) = M(u, w) + bdu * jbar[l];
-        M(u, u) = M(u, u) - bud * jbar[l] - f.aud(l, s) * beta[l];
-        M(w, u) = M(w, u) + bud * jbar[l] + f.aud(l, s) * beta[l];
-        M(w, w) = M(w, w) - bdu * jbar[l];
+        M(u, w)             = M(u, w) + bdu * jbar[l];
+        M(u, u)             = M(u, u) - bud * jbar[l] - f.aud(l, s) * beta[l];
+        M(w, u)             = M(w, u) + bud * jbar[l] + f.aud(l, s) * beta[l];
+        M(w, w)             = M(w, w) - bdu * jbar[l];
     }
     for (int p = 0; p < f.npart(s); ++p) {
         const int j = p + f.npartmax * s;
         for (int k = 0; k < f.ntrans(p, s); ++k) {
             const int         u = f.cup(k, j) - 1, w = f.cdown(k, j) - 1;
             const std::size_t o = k + std::size_t(f.ntransmax) * p;
-            M(u, w) = M(u, w) + rdu[o];
-            M(u, u) = M(u, u) - rud[o];
-            M(w, u) = M(w, u) + rud[o];
-            M(w, w) = M(w, w) - rdu[o];
+            M(u, w)             = M(u, w) + rdu[o];
+            M(u, u)             = M(u, u) - rud[o];
+            M(w, u)             = M(w, u) + rud[o];
+            M(w, w)             = M(w, w) - rdu[o];
         }
     }
     for (int i = 0; i < n; ++i) M(0, i) = 1;
@@ -290,29 +304,34 @@ RADMC_HD int statequil(const NlteData &f,
 // density), lines_compute_lvgpop or _optthinpop; flags NLTE_*; iter: the
 // LVG iterations
 RADMC_HD int nlte_species(const NlteData &f,
-    int                                    s,
-    int                                    c,
-    double                                 vg,
-    Strided<double>                        w,
-    Strided<int>                           wi,
-    int                                   &iter) {
-    constexpr double hh = 6.6262000e-27, cc = 2.9979245800000e10;
-    constexpr double kk = 1.3807e-16, pi = 3.14159265358979323846264338328;
-    constexpr double sqrtpi = 1.772453850905515881919;
-    constexpr double const2 = cc * cc / (2 * hh);
-    constexpr double fgaus  = cc * cc * cc / (8.0 * pi * double(1.0645f));
-    constexpr double floor  = double(1.0e-30f);
-    const int        n = f.nlev(s), nl = f.nlin(s);
-    const std::size_t nm = std::size_t(f.nlevmax) * f.nlevmax, nt = std::size_t(f.ntransmax) * f.npartmax;
-    Strided<double> m = w, vv = w.at(nm), pop = w.at(nm + f.nlevmax);
-    Strided<double> old = w.at(nm + 2 * f.nlevmax), old2 = w.at(nm + 3 * f.nlevmax);
-    Strided<double> jbar = w.at(nm + 4 * f.nlevmax), beta = w.at(nm + 4 * f.nlevmax + f.nlinmax);
-    Strided<double> rud = w.at(nm + 4 * f.nlevmax + 2 * f.nlinmax), rdu = rud.at(nt);
-    const double    t = f.tgas(c), nrdens = f.ndens(c, s);
-    if (!collrates(f, s, t, &f.partner(c, 0), rud, rdu)) return NLTE_STOP;
+    int                                   s,
+    int                                   c,
+    double                                vg,
+    Strided<double>                       w,
+    Strided<int>                          wi,
+    int                                  &iter) {
+    constexpr double  hh = 6.6262000e-27, cc = 2.9979245800000e10;
+    constexpr double  kk = 1.3807e-16, pi = 3.14159265358979323846264338328;
+    constexpr double  sqrtpi = 1.772453850905515881919;
+    constexpr double  const2 = cc * cc / (2 * hh);
+    constexpr double  fgaus  = cc * cc * cc / (8.0 * pi * double(1.0645f));
+    constexpr double  floor  = double(1.0e-30f);
+    const int         n = f.nlev(s), nl = f.nlin(s);
+    const std::size_t nm = std::size_t(f.nlevmax) * f.nlevmax,
+                      nt = std::size_t(f.ntransmax) * f.npartmax;
+    Strided<double>   m = w, vv = w.at(nm), pop = w.at(nm + f.nlevmax);
+    Strided<double>   old  = w.at(nm + 2 * f.nlevmax),
+                      old2 = w.at(nm + 3 * f.nlevmax);
+    Strided<double>   jbar = w.at(nm + 4 * f.nlevmax),
+                      beta = w.at(nm + 4 * f.nlevmax + f.nlinmax);
+    Strided<double>   rud  = w.at(nm + 4 * f.nlevmax + 2 * f.nlinmax),
+                      rdu  = rud.at(nt);
+    const double      t = f.tgas(c), nrdens = f.ndens(c, s);
+    if (!collrates(f, s, c, t, rud, rdu)) return NLTE_STOP;
     if (f.mode == 4) {
         for (int l = 0; l < nl; ++l) jbar[l] = 0, beta[l] = 1;
-        if (statequil(f, s, jbar, beta, rud, rdu, m, vv, wi, pop)) return NLTE_REDO;
+        if (statequil(f, s, jbar, beta, rud, rdu, m, vv, wi, pop))
+            return NLTE_REDO;
         for (int i = 0; i < n; ++i) pop[i] = nrdens * pop[i];
         return 0;
     }
@@ -329,17 +348,21 @@ RADMC_HD int nlte_species(const NlteData &f,
             else {
                 double tau = 1e90;
                 if (vg > 0)
-                    tau = fgaus / (n0 * n0 * n0) * f.aud(l, s) * nrdens / (vg + 1e-90) *
-                          (pop[w0] * f.ld.gdeg(u, s) / f.ld.gdeg(w0, s) - pop[u]);
+                    tau =
+                        fgaus / (n0 * n0 * n0) * f.aud(l, s) * nrdens /
+                        (vg + 1e-90) *
+                        (pop[w0] * f.ld.gdeg(u, s) / f.ld.gdeg(w0, s) - pop[u]);
                 if (esc) {
                     const double tb = f.turb.data ? f.turb(c) : 0.0;
-                    const double a  = std::sqrt(tb * tb + 2 * kk * t / f.umass(s));
+                    const double a =
+                        std::sqrt(tb * tb + 2 * kk * t / f.umass(s));
                     const double phi0   = cc / (a * n0 * sqrtpi);
                     const double gratio = f.ld.gdeg(u, s) / f.ld.gdeg(w0, s);
                     const double bud    = f.aud(l, s) * const2 / (n0 * n0 * n0);
                     const double bdu    = bud * gratio;
                     const double tau0   = (hh * n0 / (4 * pi)) * phi0 *
-                                        (pop[w0] * bdu - pop[u] * bud) * nrdens * f.lscale(c);
+                                          (pop[w0] * bdu - pop[u] * bud) *
+                                          nrdens * f.lscale(c);
                     if (tau > tau0) tau = tau0;
                 }
                 if (tau < 0) tau = 0, maser = true;
@@ -350,7 +373,8 @@ RADMC_HD int nlte_species(const NlteData &f,
             }
             jbar[l] = beta[l] * bplanck(f.tbg, n0);
         }
-        if (statequil(f, s, jbar, beta, rud, rdu, m, vv, wi, pop)) return NLTE_REDO;
+        if (statequil(f, s, jbar, beta, rud, rdu, m, vv, wi, pop))
+            return NLTE_REDO;
         for (int l = 0; l < nl; ++l) {
             const int u = f.levelup(l, s) - 1, w0 = f.leveldown(l, s) - 1;
             if (pop[u] < floor) pop[u] = floor;
@@ -381,17 +405,17 @@ RADMC_HD int nlte_species(const NlteData &f,
 // the LVG iterations and solves, and per species the highest level with a
 // population above 1e-15 of the number density (ilev, 0 if none)
 RADMC_HD int nlte_cell(const NlteData &f,
-    int                                 c,
-    double                             *levelpop,
-    Strided<double>                     w,
-    Strided<int>                        wi,
-    int                                &iter,
-    int                                &solves,
-    int                                *ilev) {
+    int                                c,
+    double                            *levelpop,
+    Strided<double>                    w,
+    Strided<int>                       wi,
+    int                               &iter,
+    int                               &solves,
+    int                               *ilev) {
     double vg = 0;
     if (f.mode == 3 && !velgradient(f, c, vg)) return NLTE_REDO;
-    const std::size_t nm  = std::size_t(f.nlevmax) * f.nlevmax;
-    Strided<double>   pop = w.at(nm + f.nlevmax);
+    const std::size_t nm    = std::size_t(f.nlevmax) * f.nlevmax;
+    Strided<double>   pop   = w.at(nm + f.nlevmax);
     int               flags = 0;
     for (int s = 0; s < f.ld.nspec(); ++s) {
         ilev[s] = 0;
@@ -403,7 +427,8 @@ RADMC_HD int nlte_cell(const NlteData &f,
         if (f.full)
             for (int k = 0; k < f.nlev(s); ++k) lp[k] = pop[k];
         else
-            for (int k = 0; k < f.ld.nsub(s); ++k) lp[k] = pop[f.ld.levsub(k, s) - 1];
+            for (int k = 0; k < f.ld.nsub(s); ++k)
+                lp[k] = pop[f.ld.levsub(k, s) - 1];
         int l = f.nlev(s);
         for (; l >= 1; --l)
             if (pop[l - 1] > 1e-15 * f.ndens(c, s)) break;
@@ -416,30 +441,40 @@ RADMC_HD int nlte_cell(const NlteData &f,
 // wi (nb nint()): interleaved (cell fastest) if inter, else cell by cell.
 // Per cell: flags, iter, solves, ilev (nspec).
 template <class Exec>
-void nlte_batch(Exec   exec,
-    const NlteData     f,
-    double            *levelpop,
-    std::size_t        c0,
-    std::size_t        nb,
-    double            *w,
-    int               *wi,
-    bool               inter,
-    int               *flags,
-    int               *iter,
-    int               *solves,
-    int               *ilev) {
+void nlte_batch(Exec exec,
+    const NlteData   f,
+    double          *levelpop,
+    std::size_t      c0,
+    std::size_t      nb,
+    double          *w,
+    int             *wi,
+    bool             inter,
+    int             *flags,
+    int             *iter,
+    int             *solves,
+    int             *ilev) {
     const std::size_t nd = f.ndouble(), ni = f.nint();
     const std::size_t ld = std::size_t(f.nsubmax) * f.ld.nspec();
     const int         ns = f.ld.nspec();
-    launch(exec, nb, RADMC_LAMBDA(std::size_t i) {
-        const std::size_t c = c0 + i;
-        Strided<double>   wd{inter ? w + i : w + i * nd, inter ? nb : 1};
-        Strided<int>      wn{inter ? wi + i : wi + i * ni, inter ? nb : 1};
-        int               it = 0, so = 0;
-        flags[c]  = nlte_cell(f, int(c), levelpop + ld * c, wd, wn, it, so, ilev + ns * c);
-        iter[c]   = it;
-        solves[c] = so;
-    });
+    launch(
+        exec,
+        nb,
+        RADMC_LAMBDA(std::size_t i) {
+            const std::size_t c = c0 + i;
+            Strided<double>   wd{inter ? w + i : w + i * nd, inter ? nb : 1};
+            Strided<int>      wn{inter ? wi + i : wi + i * ni, inter ? nb : 1};
+            int               it = 0, so = 0;
+            flags[c]  = nlte_cell(f,
+                int(c),
+                levelpop + ld * c,
+                wd,
+                wn,
+                it,
+                so,
+                ilev + ns * c);
+            iter[c]   = it;
+            solves[c] = so;
+        });
 }
 
 } // namespace radmc

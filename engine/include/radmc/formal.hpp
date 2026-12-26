@@ -21,14 +21,6 @@
 
 namespace radmc {
 
-// bplanck of rtglobal_module
-RADMC_HD double bplanck(double temp, double nu) {
-    if (temp == 0) return 0;
-    const double xx = 4.7989e-11 * nu / temp;
-    if (xx > 709.78271) return 0;
-    return 1.47455e-47 * nu * nu * nu / (std::exp(xx) - 1) + 1e-290;
-}
-
 struct Formal {
     RegularGrid       grid;
     Octree            tree{}; // if has_tree (tree.base == grid)
@@ -100,6 +92,7 @@ struct Formal {
     TableView<double> llgdown{};
     TableView<int>    active{}, levelup{}, leveldown{};
     CellView<double>  levelpop{}, vel{}, turb{}, ndens{};
+    CellView<double>  maser{};     // lines_mode -3, -4: masers in the cell
     int               nsubmax = 0; // levelpop: (nsubmax, nspec) per cell
     int              *flags   = nullptr;
     RADMC_HD int      nspec() const { return rho.ncomp; }
@@ -175,6 +168,7 @@ RADMC_HD void add_lines(const Formal &f,
     constexpr double sqrtpi = 1.772453850905515881919;
     constexpr double const1 = hh / (4 * pi), const2 = cc * cc / (2 * hh);
     constexpr double hck = double(1.4387519f); // lines_compute_ltepop's
+    if (f.maser.data && f.maser(c) != 0) f.flags[0] = 1; // its populations
     for (std::size_t k = 0; k < f.active.n1; ++k) {
         const int    s = f.active(0, k), l = f.active(1, k);
         const double n0 = f.nu0(l, s), av = g.av[s];

@@ -10,7 +10,7 @@ module sources_module
   use mathroutines_module
   use montecarlo_module
   use constants_module
-  use export_lines, only: engine_lte_levelpop
+  use export_lines, only: engine_lte_levelpop, engine_nlte_levelpop
   !
   ! Basic variables
   !
@@ -374,6 +374,7 @@ subroutine lines_compute_and_store_local_populations(action)
   implicit none
   integer :: action,index,ierr,ilevsub,ilevel,ispec
   integer, allocatable :: ilevmax_15(:)
+  logical, allocatable :: redo(:)
   type(amr_branch), pointer :: a
   double precision, allocatable :: pop(:,:)
   double precision :: velgrad,xav,yav,zav,turb
@@ -482,12 +483,19 @@ subroutine lines_compute_and_store_local_populations(action)
      endif
   endif
   !
+  ! Non-LTE populations on the engine: Fortran redoes the cells it flags
+  !
+  allocate(redo(0:nrcells))
+  redo(:) = .true.
+  redo(0) = .false.
+  if((lines_mode.eq.3).or.(lines_mode.eq.4)) call engine_nlte_levelpop(redo,ilevmax_15)
+  !
   ! Now do the big loop over all cells
   !
   call amr_resetcount()
   call amr_nextcell(index)
   do while(index.ge.0)
-     if(index.gt.0) then
+     if((index.gt.0).and.redo(index)) then
         !
         ! Compute the local level populations
         !
@@ -703,6 +711,7 @@ subroutine lines_compute_and_store_local_populations(action)
   !
   deallocate(pop)
   deallocate(ilevmax_15)
+  deallocate(redo)
   !
 end subroutine lines_compute_and_store_local_populations
 

@@ -50,7 +50,7 @@ function engine_image(circ,tau,inu0,inu1,pdx,pdy) result(done)
   use export_rays, only: engine_export_rays, engine_export_spheres
   use amrray_module, only: amrray_spheres_nr
   use export_fields
-  use export_lines, only: engine_export_lines, it_active
+  use export_lines, only: engine_export_lines, engine_nlte_fly, it_active
   use lines_module
   implicit none
   logical :: circ,tau
@@ -62,7 +62,7 @@ function engine_image(circ,tau,inu0,inu1,pdx,pdy) result(done)
           inu0,inu1,freq,i0,kappa_a,kappa_s,scat,nsrc,image,stats,msg,len) &
           bind(c)
        import :: c_int, c_long_long, c_double, c_char
-       real(c_double) :: cam(17),zoom(38),freq(*),i0(*),kappa_a(*)
+       real(c_double) :: cam(17),zoom(39),freq(*),i0(*),kappa_a(*)
        real(c_double) :: kappa_s(*),scat(*),image(*)
        integer(c_int) :: pix(3)
        integer(c_int), value :: nfreq,inu0,inu1,nsrc,len
@@ -73,7 +73,7 @@ function engine_image(circ,tau,inu0,inu1,pdx,pdy) result(done)
           nfreq,inu0,inu1,freq,i0,kappa_a,kappa_s,scat,nsrc,image,xyz,    &
           stats,msg,len) bind(c)
        import :: c_int, c_long_long, c_double, c_char
-       real(c_double) :: cam(17),zoom(38),freq(*),i0(*),kappa_a(*)
+       real(c_double) :: cam(17),zoom(39),freq(*),i0(*),kappa_a(*)
        real(c_double) :: kappa_s(*),scat(*),image(*),xyz(*)
        integer(c_int) :: pix(3)
        integer(c_int), value :: nfreq,inu0,inu1,nsrc,len
@@ -84,7 +84,7 @@ function engine_image(circ,tau,inu0,inu1,pdx,pdy) result(done)
           nfreq,inu0,inu1,freq,i0,kappa_a,kappa_s,scat,nsrc,image,stats, &
           msg,len) bind(c)
        import :: c_int, c_long_long, c_double, c_char
-       real(c_double) :: cam(17),pxy(*),zoom(38),freq(*),i0(*),kappa_a(*)
+       real(c_double) :: cam(17),pxy(*),zoom(39),freq(*),i0(*),kappa_a(*)
        real(c_double) :: kappa_s(*),scat(*),image(*)
        integer(c_int), value :: n,nfreq,inu0,inu1,nsrc,len
        integer(c_long_long) :: stats(8)
@@ -93,7 +93,7 @@ function engine_image(circ,tau,inu0,inu1,pdx,pdy) result(done)
   end interface
   character(len=256,kind=c_char) :: msg
   character(len=80) :: why
-  double precision :: cam(17),zoom(38),i0(camera_nrfreq,4),none(1)
+  double precision :: cam(17),zoom(39),i0(camera_nrfreq,4),none(1)
   integer(c_long_long) :: stats(8)
   double precision, allocatable :: pxy(:,:),img(:,:,:,:),xyz(:,:,:,:)
   double precision, allocatable :: csrc(:,:,:),calp(:,:)
@@ -128,8 +128,10 @@ function engine_image(circ,tau,inu0,inu1,pdx,pdy) result(done)
      if(camera_secondorder) why = 'second-order images with lines'
      if(rt_incl_userdef_srcalp.or.(incl_stellarsrc.ne.0)) &
           why = 'lines with stellar sources or userdef_srcalp'
-     ! stored populations (none for linelist species), or LTE on the fly
-     if((lines_mode.ne.-1).and.(lines_mode.lt.1)) why = 'this lines_mode'
+     ! stored populations (none for linelist species), or LTE or non-LTE
+     ! on the fly
+     if((lines_mode.ne.-1).and.(lines_mode.ne.-3).and.(lines_mode.ne.-4)  &
+          .and.(lines_mode.lt.1)) why = 'this lines_mode'
      if((lines_mode.ge.1).and.(.not.allocated(lines_levelpop)).and.      &
           any(lines_species_fullmolec(1:lines_nr_species)))               &
           why = 'this lines_mode'
@@ -178,6 +180,9 @@ function engine_image(circ,tau,inu0,inu1,pdx,pdy) result(done)
         why = 'stop'
      endif
   endif
+  ! last: the populations, if the image is the engine's
+  if(rt_incl_lines.and.(why.eq.'').and.((lines_mode.eq.-3).or.            &
+       (lines_mode.eq.-4))) call engine_nlte_fly(why)
   if(why.ne.'') then
      if(why.ne.'stop') write(stdo,*) 'compute_backend: ',trim(why), &
           '; the image is traced in Fortran'
@@ -247,9 +252,12 @@ function engine_image(circ,tau,inu0,inu1,pdx,pdy) result(done)
           camera_starsphere_nrpix,merge(1.d0,0.d0,rt_incl_lines),         &
           merge(1.d0,0.d0,lines_mode.eq.-1),                             &
           merge(1.d0,0.d0,allocated(lines_microturb)),0.d0,              &
-          merge(1.d0,0.d0,allocated(gas_chemspec_numberdens))/)
+          merge(1.d0,0.d0,allocated(gas_chemspec_numberdens)),            &
+          merge(1.d0,0.d0,(lines_mode.eq.-3).or.(lines_mode.eq.-4))/)
   if(rt_incl_lines.and.(lines_mode.ne.-1).and.allocated(lines_levelpop)) &
        zoom(37) = lines_nrlevels_subset_max
+  if(rt_incl_lines.and.((lines_mode.eq.-3).or.(lines_mode.eq.-4)))         &
+       zoom(37) = lines_maxnrlevels
   if(amrray_spheres_nr.gt.0) then
      ! Stars as spheres, and their light at the camera's frequencies
      call engine_export_spheres()
@@ -364,7 +372,7 @@ contains
   integer function level(ilev)
     integer :: ilev,j
     level = ilev-1
-    if(lines_mode.eq.-1) return
+    if(lines_mode.lt.0) return
     level = -1
     do j=1,lines_nrlevels_subset(ispec)
        if(lines_levels_subset(j,ispec).eq.ilev) level = j-1

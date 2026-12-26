@@ -354,6 +354,7 @@ radmc::Formal on_device(radmc::Formal f,
         if (f.levelpop.data)
             f.levelpop = md.field[RADMC_FIELD_LEVELPOP].device();
         if (f.ndens.data) f.ndens = md.field[RADMC_FIELD_N_MOLEC].device();
+        if (f.maser.data) f.maser = md.field[RADMC_FIELD_NLTE_MASER].device();
     }
     return f;
 }
@@ -761,6 +762,7 @@ int render_image(const double *cam,
             if ((f.nsubmax = int(zoom[36])) > 0)
                 f.levelpop = fl(RADMC_FIELD_LEVELPOP);
             if (zoom[37] != 0) f.ndens = fl(RADMC_FIELD_N_MOLEC);
+            if (zoom[38] != 0) f.maser = fl(RADMC_FIELD_NLTE_MASER);
             if (f.ld.nspec() > radmc::max_line_species)
                 throw std::runtime_error("too many line species");
             f.flags = lflags;
@@ -983,6 +985,172 @@ extern "C" int radmc_engine_render_points(const double *cam,
                 image,
                 w);
         });
+}
+
+// The model's non-LTE data (ip, dp: radmc_engine_nlte_levelpop's)
+radmc::NlteData
+nlte_data(const radmc::Model &md, const int *ip, const double *dp) {
+    auto t  = [&](int id) { return md.table[id].view(); };
+    auto it = [&](int id) { return md.itable[id].view(); };
+    auto fl = [&](int id) {
+        return md.field[id].version() ? md.field[id].host()
+                                      : radmc::CellView<double>{};
+    };
+    radmc::NlteData f;
+    f.ld  = md.lines();
+    f.nu0 = t(RADMC_TABLE_LINE_NU0), f.aud = t(RADMC_TABLE_LINE_AUD);
+    f.umass     = t(RADMC_TABLE_LINE_UMASS);
+    f.ctemp     = t(RADMC_TABLE_LINE_COLL_TEMP),
+    f.crate     = t(RADMC_TABLE_LINE_COLL_RATE);
+    f.levelup   = it(RADMC_ITABLE_LINE_LEVELUP),
+    f.leveldown = it(RADMC_ITABLE_LINE_LEVELDOWN);
+    f.coll = it(RADMC_ITABLE_LINE_COLL), f.cup = it(RADMC_ITABLE_LINE_COLL_UP);
+    f.cdown = it(RADMC_ITABLE_LINE_COLL_DOWN);
+    f.tgas = fl(RADMC_FIELD_T_GAS), f.ndens = fl(RADMC_FIELD_N_MOLEC);
+    f.partner = fl(RADMC_FIELD_COLLPARTNER),
+    f.vel     = fl(RADMC_FIELD_GAS_VELOCITY);
+    f.turb    = fl(RADMC_FIELD_MICROTURB),
+    f.lscale  = fl(RADMC_FIELD_ESCPROB_LENGTH);
+    f.grid = md.grid, f.tree = md.tree, f.has_tree = md.has_tree;
+    f.mode = ip[0], f.maxiter = ip[1];
+    for (int d = 0; d < 3; ++d) f.dims[d] = ip[2 + d];
+    f.nlevmax = ip[5], f.nlinmax = ip[6], f.npartmax = ip[7],
+    f.ntransmax = ip[8];
+    f.nsubmax = ip[9], f.full = ip[10] != 0;
+    f.convcrit = dp[0], f.speed = dp[1], f.tbg = dp[2];
+    return f;
+}
+
+extern "C" int radmc_engine_nlte_levelpop(const int *ip,
+    const double                                    *dp,
+    double                                          *pop,
+    int                                             *flags,
+    double                                          *stats,
+    int                                             *ilevmax,
+    char                                            *msg,
+    int                                              len) {
+    try {
+        auto             &md = radmc::model();
+        radmc::NlteData   f  = nlte_data(md, ip, dp);
+        const std::size_t n  = md.field[RADMC_FIELD_T_GAS].ncells();
+        const int         ns = f.ld.nspec();
+        if (!n || !ns || !f.ndens.data || !f.partner.data ||
+            (f.mode == 3 && !f.vel.data))
+            throw std::runtime_error("non-LTE data or fields not exported");
+        const std::size_t nd = f.ndouble(), ni = f.nint();
+        const std::size_t per = nd * sizeof(double) + ni * sizeof(int);
+        std::vector<int>  it(n), so(n), il(n * ns);
+        if (backend_in_use == RADMC_BACKEND_CUDA) {
+#ifdef RADMC_CUDA
+            const std::size_t np = std::size_t(f.nsubmax) * ns * n;
+            DeviceCopies      dc;
+            for (auto *v : {&f.ld.energy,
+                     &f.ld.gdeg,
+                     &f.nu0,
+                     &f.aud,
+                     &f.umass,
+                     &f.ctemp,
+                     &f.crate})
+                dc.copy(*v);
+            for (auto *v : {&f.ld.species,
+                     &f.ld.levsub,
+                     &f.levelup,
+                     &f.leveldown,
+                     &f.coll,
+                     &f.cup,
+                     &f.cdown})
+                dc.copy(*v);
+            on_device(f.grid, f.tree, f.has_tree, md, dc);
+            auto dv = [&](int id) {
+                return md.field[id].version() ? md.field[id].device()
+                                              : radmc::CellView<double>{};
+            };
+            f.tgas = dv(RADMC_FIELD_T_GAS), f.ndens = dv(RADMC_FIELD_N_MOLEC);
+            f.partner = dv(RADMC_FIELD_COLLPARTNER),
+            f.vel     = dv(RADMC_FIELD_GAS_VELOCITY);
+            f.turb    = dv(RADMC_FIELD_MICROTURB),
+            f.lscale  = dv(RADMC_FIELD_ESCPROB_LENGTH);
+            radmc::Buffer<double, radmc::Space::Device> dpop(np);
+            radmc::Buffer<int, radmc::Space::Device>    dfl(n), dit(n), dso(n),
+                dil(n * ns);
+            RADMC_CUDA_CHECK(cudaMemcpy(dpop.data(),
+                pop,
+                np * sizeof(double),
+                cudaMemcpyHostToDevice));
+            std::size_t fr = 0, tot = 0;
+            RADMC_CUDA_CHECK(cudaMemGetInfo(&fr, &tot));
+            const std::size_t nb =
+                std::max<std::size_t>(1, std::min(n, fr / 2 / per));
+            radmc::Buffer<double, radmc::Space::Device> w(nb * nd);
+            radmc::Buffer<int, radmc::Space::Device>    wi(nb * ni);
+            for (std::size_t c0 = 0; c0 < n; c0 += nb)
+                radmc::nlte_batch(radmc::Cuda{},
+                    f,
+                    dpop.data(),
+                    c0,
+                    std::min(nb, n - c0),
+                    w.data(),
+                    wi.data(),
+                    true,
+                    dfl.data(),
+                    dit.data(),
+                    dso.data(),
+                    dil.data());
+            RADMC_CUDA_CHECK(cudaDeviceSynchronize());
+            RADMC_CUDA_CHECK(cudaMemcpy(pop,
+                dpop.data(),
+                np * sizeof(double),
+                cudaMemcpyDeviceToHost));
+            RADMC_CUDA_CHECK(cudaMemcpy(flags,
+                dfl.data(),
+                n * sizeof(int),
+                cudaMemcpyDeviceToHost));
+            RADMC_CUDA_CHECK(cudaMemcpy(it.data(),
+                dit.data(),
+                n * sizeof(int),
+                cudaMemcpyDeviceToHost));
+            RADMC_CUDA_CHECK(cudaMemcpy(so.data(),
+                dso.data(),
+                n * sizeof(int),
+                cudaMemcpyDeviceToHost));
+            RADMC_CUDA_CHECK(cudaMemcpy(il.data(),
+                dil.data(),
+                n * ns * sizeof(int),
+                cudaMemcpyDeviceToHost));
+#endif
+        } else {
+            // a batch's scratch within 256 MiB
+            const std::size_t   nb = std::max<std::size_t>(1,
+                std::min(n, (std::size_t(256) << 20) / per));
+            std::vector<double> w(nb * nd);
+            std::vector<int>    wi(nb * ni);
+            for (std::size_t c0 = 0; c0 < n; c0 += nb)
+                radmc::nlte_batch(radmc::Host{},
+                    f,
+                    pop,
+                    c0,
+                    std::min(nb, n - c0),
+                    w.data(),
+                    wi.data(),
+                    false,
+                    flags,
+                    it.data(),
+                    so.data(),
+                    il.data());
+        }
+        // the cells Fortran need not redo: their iterations, solves, levels
+        stats[0] = stats[1] = 0;
+        for (std::size_t c = 0; c < n; ++c) {
+            if (flags[c] & (radmc::NLTE_REDO | radmc::NLTE_STOP)) continue;
+            stats[0] += it[c], stats[1] += so[c];
+            for (int s = 0; s < ns; ++s)
+                ilevmax[s] = std::max(ilevmax[s], il[ns * c + s]);
+        }
+        return 0;
+    } catch (const std::exception &e) {
+        std::snprintf(msg, len, "%s", e.what());
+        return 1;
+    }
 }
 
 extern "C" int radmc_engine_lte_levelpop(double *pop,

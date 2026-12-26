@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 from conftest import BACKEND, prepare, run
 from test_image import compare
-from test_xcheck import linelist
+from test_xcheck import OCTREES, SPHER, linelist, write_grid, write_octree
 
 
 def gas_temperature(d, f):
@@ -107,6 +107,240 @@ def test_ltepop(case, radmc3d, tmp_path):
         np.testing.assert_allclose(b, a, rtol=1e-12, atol=0)
 
 
+AU = 1.496e13
+CX = [-5 + i for i in range(11)]  # cubic cells, in AU
+# A grid: coordinate system, interfaces, oct-tree
+NLTE_GRIDS = {
+    "cart": (0, [CX, CX, CX], False),
+    "cart2d": (0, [CX, CX, CX[:2]], False),
+    "cell": (0, [CX[:2]] * 3, False),  # x used, no neighbours: Fortran warns
+    "sphere": (100, SPHER["sphere"], False),
+    "disc2d": (100, SPHER["disc2d"], False),
+    **{k: (*v, True) for k, v in OCTREES.items()},
+}
+
+
+def cellfile(d, name, rows, ncomp=None):
+    """A cell file with iformat 1 and the cells' rows"""
+    head = ["1", str(len(rows))] + ([str(ncomp)] if ncomp else [])
+    (d / name).write_text("\n".join(head + list(rows)) + "\n")
+
+
+def nlte_model(
+    d, grid, co=1.0, temp=None, partners=("p-h2", "o-h2"), calm=None, **inp
+):
+    """CO with collision partners on grid (NLTE_GRIDS), lengths in AU:
+    densities, temperatures (10-300 K, or temp(i, t)), a velocity of
+    +-1 km/s per component varying from cell to cell (the LVG gradient
+    takes only dv_x/dx, dv_y/dy, dv_z/dz: a rotation has none), 0.1 km/s
+    microturbulence; cells i with calm(i) (a velocity) expand, with partners
+    1e4 times denser (close to LTE: no masers); radmc3d.inp keys inp."""
+    coord, xi, tree = NLTE_GRIDS[grid]
+    xi = [
+        [v * AU for v in x] if coord < 100 or k == 0 else x
+        for k, x in enumerate(xi)
+    ]
+    if tree:
+        write_octree(d, coord, xi)
+        n = int((d / "amr_grid.inp").read_text().split("\n")[6].split()[1])
+    else:
+        write_grid(d, xi, coord)
+        n = int(np.prod([len(x) - 1 for x in xi]))
+        if grid == "cell":
+            t = (d / "amr_grid.inp").read_text().split("\n")
+            t[4] = "1 0 0"
+            (d / "amr_grid.inp").write_text("\n".join(t))
+    src = prepare("run_lines_lte_3d_1", d.parent / f"{d.name}_src", **inp)
+    for f in (
+        "molecule_co.inp",
+        "dustkappa_silicate.inp",
+        "dustopac.inp",
+        "wavelength_micron.inp",
+        "radmc3d.inp",
+    ):
+        (d / f).write_bytes((src / f).read_bytes())
+    u = [(i * 7919 % n) / n for i in range(n)]
+    cellfile(d, "dust_density.inp", [f"{1e-20 * (1 + x):.6e}" for x in u], 1)
+    cellfile(d, "dust_temperature.dat", ["30."] * n, 1)  # calcpop reads it
+    cellfile(d, "numberdens_co.inp", [f"{26 * co * (1 + x):.6e}" for x in u])
+    for p, f in (("p-h2", 160), ("o-h2", 490)):
+        cellfile(
+            d,
+            f"numberdens_{p}.inp",
+            [
+                f"{f * (2 - x) * (1e4 if calm and calm(i) else 1):.6e}"
+                for i, x in enumerate(u)
+            ],
+        )
+    t = [10 + 290 * x for x in u]
+    cellfile(
+        d,
+        "gas_temperature.inp",
+        [f"{temp(i, v) if temp else v:.6e}" for i, v in enumerate(t)],
+    )
+    v = [
+        " ".join(
+            f"{1e5 * ((i * m) % q - q // 2) / (q // 2):.6e}"
+            for m, q in ((7919, 101), (104729, 97), (1299709, 89))
+        )
+        if not (calm and calm(i))
+        else " ".join(f"{x:.6e}" for x in calm(i))
+        for i in range(n)
+    ]
+    cellfile(d, "gas_velocity.inp", v)
+    cellfile(d, "microturbulence.inp", ["1.0e4"] * n)
+    (d / "lines.inp").write_text(
+        f"2\n1\nco leiden 0 0 {len(partners)}\n" + "\n".join(partners) + "\n"
+    )
+    return d, n
+
+
+def escprob(d):
+    n = int((d / "gas_temperature.inp").read_text().split()[1])
+    cellfile(
+        d,
+        "escprob_lengthscale.inp",
+        [f"{AU * (0.3 + (i * 31 % 17) / 17):.6e}" for i in range(n)],
+    )
+
+
+def two_molecules(d):
+    """A second molecule (CO's data as "xco") with one partner, o-h2: in
+    Fortran a species' partner i gets the density of the i-th partner
+    name of the whole run, here p-h2's"""
+    (d / "molecule_xco.inp").write_bytes((d / "molecule_co.inp").read_bytes())
+    t = (d / "numberdens_co.inp").read_text().split("\n")
+    (d / "numberdens_xco.inp").write_text("\n".join(t))
+    (d / "lines.inp").write_text(
+        "2\n2\nco leiden 0 0 2\np-h2\no-h2\nxco leiden 0 0 1\no-h2\n"
+    )
+
+
+# grid, lines_mode, radmc3d.inp keys, setup, what Fortran does
+NLTE = {
+    "lvg": ("cart", 3, {}, None, None),
+    "thin": ("cart", 4, {}, None, None),
+    "escprob": ("cart", 3, {}, escprob, None),
+    "thick": ("cart", 3, {"co": 30.0}, None, None),
+    "cell": ("cell", 3, {}, None, None),
+    "keys": (
+        "cart",
+        3,
+        {"lines_tbg": 10.0, "lines_nonlte_convcrit": 3e-3},
+        None,
+        None,
+    ),
+    "cart2d": ("cart2d", 3, {}, None, None),
+    "sphere": ("sphere", 3, {}, None, None),
+    "disc2d": ("disc2d", 3, {}, None, None),
+    "tree": ("cart3d", 3, {}, None, None),
+    "tree2d": ("cart2d", 3, {}, None, None),
+    "treespher": ("spher3dx", 3, {}, None, None),
+    "tree1d": ("spher1d", 3, {}, None, None),
+    "molecules": ("cart", 3, {}, two_molecules, None),
+    "cold": (
+        "cart",
+        3,
+        {"temp": lambda i, t: 2.0 if i % 9 == 0 else t},
+        None,
+        None,
+    ),
+    # few iterations: cells that do not converge, redone in Fortran with
+    # its slow solver, or where Fortran stops
+    "slow": (
+        "cart",
+        3,
+        {
+            "co": 30.0,
+            "lines_nonlte_maxiter": 8,
+            "lines_slowlvg_as_alternative": 1,
+        },
+        None,
+        None,
+    ),
+    "fails": (
+        "cart",
+        3,
+        {"co": 30.0, "lines_nonlte_maxiter": 8},
+        None,
+        "LVG FAILURE",
+    ),
+    "hot": (
+        "cart",
+        3,
+        {"temp": lambda i, t: 3e3 if i == 500 else t},
+        None,
+        "Temperature out of range in collisional",
+    ),
+}
+
+
+@pytest.mark.parametrize("case", NLTE)
+def test_nltepop(case, radmc3d, tmp_path):
+    """Non-LTE populations (lines_mode 3: LVG, 4: optically thin) == Fortran's,
+    on regular Cartesian and spherical grids and oct-trees (1-D to 3-D:
+    the velocity gradient from the neighbours, coarser or refined), with an
+    escape length, optically thick, with two molecules, below a collision
+    table; cells that do not converge (Fortran's slow solver, or its
+    stop), beyond a table (Fortran stops). Bitwise on cpu; on cuda 1e-12
+    but in cells whose iteration count differs (counted, few)."""
+    engine = "cpu" if BACKEND == "fortran" else BACKEND
+    grid, mode, keys, setup, stops = NLTE[case]
+    keys = dict(keys)
+    model = {k: keys.pop(k) for k in ("co", "temp") if k in keys}
+    out, text = {}, {}
+    for be in ("fortran", engine):
+        d, n = nlte_model(
+            tmp_path / be,
+            grid,
+            compute_backend=be,
+            lines_mode=mode,
+            rto_style=3,
+            **model,
+            **keys,
+        )
+        if setup:
+            setup(d)
+        r = run([radmc3d, "calcpop", "writepop", "setthreads", "4"], d)
+        keep = (
+            "WARNING",
+            "Warning",
+            "ERROR",
+            "iterations",
+            "populated",
+            "FAILURE",
+        )
+        text[be] = [
+            x for x in r.stdout.splitlines() if any(k in x for k in keep)
+        ]
+        if stops:
+            assert stops in r.stdout, r.stdout[-2000:]
+            if case == "hot":
+                assert ("collision table" in r.stdout) == (be != "fortran")
+            continue
+        assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-3000:]
+        assert "populations are computed in Fortran" not in r.stdout
+        out[be] = b"".join(
+            p.read_bytes() for p in sorted(d.glob("levelpop_*.bdat"))
+        )
+        assert len(out[be]) > 8 * n, r.stdout[-3000:]
+    if stops:
+        return
+    if engine != "cuda":
+        assert text[engine] == text["fortran"]
+        assert out[engine] == out["fortran"]
+        return
+    # cuda: the populations of the cells whose iteration count differs
+    # from Fortran's differ up to the convergence criterion
+    a, b = (np.frombuffer(out[k], float) for k in ("fortran", engine))
+    rel = np.abs(b - a) / np.maximum(np.abs(a), 1e-300)
+    bad = rel > 1e-12
+    assert bad.sum() <= max(41, 0.01 * a.size), bad.sum()
+    assert rel.max() < 0.1, rel.max()
+    strip = [x for x in text["fortran"] if "iterations" not in x]
+    assert [x for x in text[engine] if "iterations" not in x] == strip
+
+
 def autosubset_off(d):
     with open(d / "radmc3d.inp", "a") as f:
         f.write("lines_autosubset = 0\n")
@@ -193,6 +427,52 @@ LINE_IMAGES = [
     (R3, C, {"inp": {"lines_profile": 1}, "fortran": "the Voigt profile"}),
     (R3, C + " doppcatch", {"fortran": "doppler catching"}),
     (R3, C + " secondorder", {"fortran": "second-order images with lines"}),
+]
+
+
+def hubble(i):
+    """At x > 0 of "cart" (cell i) an expansion, 1 km/s per 5 AU"""
+    ix, iy, iz = i % 10, i // 10 % 10, i // 100
+    if ix >= 5:
+        return [2e4 * (k - 4.5) for k in (ix, iy, iz)]
+
+
+def fly(grid, mode, **kw):
+    """nlte_model(grid) with lines_mode mode (-3, -4: on the fly)"""
+
+    def model(d, **inp):
+        nlte_model(d, grid, lines_mode=mode, **kw, **inp)
+
+    model.__name__ = f"{grid}{mode}"
+    return model
+
+
+CN = "image iline 2 widthkms 2 linenlam 8 incl 50 phi 20 npix 12"
+LINE_IMAGES += [
+    (fly("cart", -3), CN, {"warns": "asering"}),
+    # rays only through cells without masers (others have): no warning
+    (
+        fly("cart", -3, calm=hubble),
+        "image iline 2 widthkms 2 linenlam 4 incl 0 npix 2 nostar "
+        "zoomau 3.4 3.6 0.4 0.6",
+        {},
+    ),
+    (fly("cart", -4), CN, {}),
+    (fly("cart", -3), CN, {"setup": escprob}),
+    (fly("cart3d", -3), CN, {}),
+    (fly("spher3dx", -4), CN, {}),
+    # cells that do not converge: Fortran's slow solver
+    (
+        fly("cart", -3, co=30.0),
+        CN,
+        {
+            "inp": {
+                "lines_nonlte_maxiter": 8,
+                "lines_slowlvg_as_alternative": 1,
+            },
+            "fortran": "non-LTE populations Fortran computes itself",
+        },
+    ),
 ]
 
 

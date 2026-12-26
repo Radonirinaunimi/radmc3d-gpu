@@ -12,14 +12,18 @@ module export_fields
             field_cell_src, field_cell_alp, field_rho_dust, field_t_dust, &
             field_volume, field_grainalign_dir, field_grainalign_eff, &
             field_t_gas, field_n_electron, field_n_ion, field_n_molec, &
-            field_gas_velocity, field_microturb, field_levelpop
+            field_gas_velocity, field_microturb, field_levelpop, &
+            field_collpartner, field_escprob_length, field_nlte_maser
   integer, parameter :: field_rho_dust = 0, field_t_dust = 1, &
                         field_volume = 2, field_grainalign_dir = 3, &
                         field_grainalign_eff = 4, field_t_gas = 5, &
                         field_n_electron = 6, field_n_ion = 7, &
                         field_cell_src = 8, field_cell_alp = 9, &
                         field_n_molec = 10, field_gas_velocity = 11, &
-                        field_microturb = 12, field_levelpop = 13 ! RADMC_FIELD_*
+                        field_microturb = 12, field_levelpop = 13, &
+                        field_collpartner = 14, &
+                        field_escprob_length = 15, &
+                        field_nlte_maser = 16 ! RADMC_FIELD_*
   interface
      integer(c_int) function radmc_engine_set_field(field,a,ncells,ncomp) &
           bind(c)
@@ -35,7 +39,7 @@ subroutine engine_export_field(ifield)
   use rtglobal_module, only: dustdens, dusttemp, cellvolume, nrcells, &
        grainalign_dir, grainalign_eff, gastemp, electron_numdens, &
        ion_numdens, gas_chemspec_numberdens, gasvelocity, lines_microturb, &
-       lines_levelpop
+       lines_levelpop, collpartner_numberdens, lines_escprob_lengthscale
   use dust_module, only: dust_nr_species
   implicit none
   integer :: ifield, ierr
@@ -68,6 +72,11 @@ subroutine engine_export_field(ifield)
   if(ifield.eq.field_levelpop.and.allocated(lines_levelpop)) &
        ierr = radmc_engine_set_field(ifield,lines_levelpop,n, &
        size(lines_levelpop,1)*size(lines_levelpop,2))
+  if(ifield.eq.field_collpartner.and.allocated(collpartner_numberdens)) &
+       ierr = radmc_engine_set_field(ifield,collpartner_numberdens,n, &
+       size(collpartner_numberdens,1))
+  if(ifield.eq.field_escprob_length.and.allocated(lines_escprob_lengthscale)) &
+       ierr = radmc_engine_set_field(ifield,lines_escprob_lengthscale,n,1)
   if(ierr.ne.0) then
      write(stdo,*) 'ERROR: compute_backend: could not export cell field ', &
           ifield

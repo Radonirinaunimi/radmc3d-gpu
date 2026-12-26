@@ -10,6 +10,14 @@
 
 namespace radmc {
 
+// bplanck of rtglobal_module
+RADMC_HD double bplanck(double temp, double nu) {
+    if (temp == 0) return 0;
+    const double xx = 4.7989e-11 * nu / temp;
+    if (xx > 709.78271) return 0;
+    return 1.47455e-47 * nu * nu * nu / (std::exp(xx) - 1) + 1e-290;
+}
+
 // The line tables of the Fortran code (RADMC_TABLE_LINE_*, _ITABLE_LINE_*)
 struct LineData {
     TableView<double> energy, gdeg, ptemp, pfunc; // (level | itemp, ispec)

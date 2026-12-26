@@ -477,7 +477,9 @@ def compare(radmc3d, model, command, keys, tmp_path):
     out, text = {}, {}
     for be in ("fortran", engine):
         d = tmp_path / be
-        if not model.startswith("run_"):
+        if callable(model):  # it writes the model
+            model(d, compute_backend=be, **keys.get("inp", {}))
+        elif not model.startswith("run_"):
             mc_grid(
                 d,
                 model,

@@ -10,6 +10,7 @@
 #include <radmc/field.hpp>
 #include <radmc/lines.hpp>
 #include <radmc/mono.hpp>
+#include <radmc/nlte.hpp>
 #include <radmc/octree.hpp>
 #include <radmc/raytrace.hpp>
 #include <radmc/sample.hpp>

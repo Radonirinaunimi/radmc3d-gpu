@@ -3,7 +3,8 @@
 !  grid of x and y through every region of the approximation (y = 0, the
 !  region boundaries s = 5.5, 15, y = 0.75, 5.5, 15 and the line
 !  y = 0.195 |x| - 0.176), and on random points. Prints the number of
-!  mismatches; stops with status 1 if there are any.
+!  mismatches; stops with status 1 if there are any, or if Fortran's
+!  profile does not resolve arguments finer than single precision.
 !=======================================================================
 program xcheck_voigt
   use iso_c_binding
@@ -45,6 +46,7 @@ program xcheck_voigt
      call check()
   enddo
   write(*,*) 'checked ',n,' voigt mismatches: ',nbad
+  if(voigt_humlicek(1.d0/3,1.d0).eq.voigt_humlicek(1.d0/3+1d-12,1.d0)) stop 1
   if(nbad.gt.0) stop 1
 contains
   subroutine check()

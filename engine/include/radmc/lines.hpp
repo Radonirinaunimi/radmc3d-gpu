@@ -42,12 +42,11 @@ RADMC_HD Cplx cexp(Cplx a) { // libm's cexp: exp(re) (cos im, sin im)
 }
 
 // voigt_humlicek of lines_module (Humlicek 1982). Its constants are
-// single precision (REAL literals), and so is its argument: cmplx(y,-x)
-// has no KIND.
+// single precision (REAL literals).
 RADMC_HD double voigt_humlicek(double x, double y) {
     if (y == 0) return std::exp(-(x * x));
     auto       f  = [](float v) { return double(v); };
-    const Cplx t  = {f(float(y)), f(float(-x))};
+    const Cplx t  = {y, -x};
     auto       a1 = [&](Cplx t) { return t * f(.5641896f) / (.5 + t * t); };
     auto       a2 = [&](Cplx t, Cplx u) {
         return t * (f(1.410474f) + u * f(.5641896f)) / (.75 + u * (3. + u));

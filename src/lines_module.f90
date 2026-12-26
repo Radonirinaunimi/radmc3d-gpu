@@ -6905,14 +6905,14 @@ function voigt_humlicek(x,y)
      !
      ! All points are in region I
      !
-     t = cmplx(y,-x)
+     t = cmplx(y,-x,kind=8)
      z = APPROX1(t)
      !
   elseif(y.ge.5.5d0) then
      !
      ! Points are in region I or region II
      !
-     t  = cmplx(y,-x)
+     t  = cmplx(y,-x,kind=8)
      s  = abs(x) + y
      if(s.ge.15.d0) then
         z = APPROX1(t)
@@ -6922,7 +6922,7 @@ function voigt_humlicek(x,y)
      endif
      !
   elseif(y.gt.0.75d0) then
-     t  = cmplx(y,-x)
+     t  = cmplx(y,-x,kind=8)
      s  = abs(x) + y
      if(s.ge.15.d0) then
         z = APPROX1(t)
@@ -6933,7 +6933,7 @@ function voigt_humlicek(x,y)
         z = APPROX2(t,u)
      endif
   else
-     t  = cmplx(y,-x)
+     t  = cmplx(y,-x,kind=8)
      ax = abs(x)
      s  = ax + y
      if(s.ge.15.d0) then

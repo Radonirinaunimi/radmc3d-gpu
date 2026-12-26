@@ -212,6 +212,9 @@ enum {
     RADMC_ITABLE_LINE_LEVELUP,   /* lines_levelup(maxnrlines, nspec) */
     RADMC_ITABLE_LINE_LEVELDOWN, /* lines_leveldown, same */
     RADMC_ITABLE_LINE_LEVSUB,    /* lines_levels_subset(maxnrlevels, nspec) */
+    RADMC_ITABLE_LINE_ACTIVE,    /* the image's active lines (4, nact):
+                                    ispec, iline (0-based), the populations
+                                    of the upper and lower level (Formal) */
     RADMC_NITABLES
 };
 
@@ -313,7 +316,10 @@ int radmc_engine_run_mono(int inu,
    CELL_CORNERS), sources_interpol_jnu (0/1), amr_xdim, _ydim, _zdim,
    camera_maxdphi (spherical second order; 0: none), stars as spheres (0/1;
    then RAY_SPHERES, CAM_STARLIGHT), camera_incl_stars,
-   camera_starsphere_nrpix. freq;
+   camera_starsphere_nrpix, 1 with lines (rt_incl_lines; then the LINE
+   tables and fields, T_GAS, GAS_VELOCITY), 1 for lines_mode -1 (LTE on the
+   fly), 1 with MICROTURB, the subset size of LEVELPOP (0: none), 1 with
+   N_MOLEC. freq;
    i0 (nfreq, ns) the initial
    intensity; kappa_a, kappa_s (nfreq, nspec) as
    sources_dustkappa_a, _s; scat (nsrc, nrcellsmax, ns): the scattering
@@ -324,7 +330,10 @@ int radmc_engine_run_mono(int inu,
    (_npixfine), rays where Fortran would loop forever, 1 if a pixel needed
    more refinement than allowed (camera_warn_resolution), 1 if the optical
    depth exceeded 1e14 camera_tausurface (tausurf), rays where Fortran
-   stops finding the tau surface (STOP 9223). Needs the grid,
+   stops finding the tau surface (STOP 9223), 1 where Fortran sets
+   lines_maser_warning, 1 if a temperature is below a partition table
+   (lines_pfunc_outofrange) plus 2 if one is beyond it (Fortran stops).
+   Needs the grid,
    the fields RHO_DUST and T_DUST (with dust), T_GAS, N_ELECTRON and N_ION
    (with free-free), and for spherical grids the
    RADMC_TABLE_RAY_* tables. Returns 0 on success. */

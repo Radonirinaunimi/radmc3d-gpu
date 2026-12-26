@@ -14,6 +14,7 @@
 #include <cmath>
 #include <radmc/field.hpp>
 #include <radmc/hunt.hpp>
+#include <radmc/lines.hpp>
 #include <radmc/octree.hpp>
 #include <radmc/raytrace.hpp>
 #include <radmc/table.hpp>
@@ -85,14 +86,144 @@ struct Formal {
     // frequencies from cinu0), computed by Fortran, in place of the above
     CellView<double>  csrc{}, calp{};
     int               cinu0 = 0;
+    // lines (rt_incl_lines, lines_serial_addto_jnu_alpnu, Gaussian profile):
+    // the active lines (4, nact): ispec, iline, and for species with level
+    // data the populations of the upper and lower level, as the index in
+    // levelpop's subset (stored populations; -1: not stored, Fortran's
+    // 1e90) or, ltefly (lines_mode -1), the level; turb (microturbulence)
+    // absent: 1e-30. tgas also for the lines. flags[0..2]: set to 1 where
+    // Fortran sets lines_maser_warning, lines_pfunc_outofrange, or stops
+    // (a temperature beyond a partition table).
+    bool              lines = false, ltefly = false;
+    LineData          ld{};
+    TableView<double> nu0{}, aud{}, umass{}, lleup{}, lledown{}, llgup{};
+    TableView<double> llgdown{};
+    TableView<int>    active{}, levelup{}, leveldown{};
+    CellView<double>  levelpop{}, vel{}, turb{}, ndens{};
+    int               nsubmax = 0; // levelpop: (nsubmax, nspec) per cell
+    int              *flags   = nullptr;
     RADMC_HD int      nspec() const { return rho.ncomp; }
 };
+
+constexpr int max_line_species = 16;
+
+// The line state of a ray segment from p0 to p1 in cell c, along dir:
+// sources_get_src_alp's lines_ray_temp, _turb, _doppler, and the
+// partition function of each species where Fortran interpolates it per
+// segment (linelist species; with ltefly the others too); per species the
+// line width a and the |nu - nu0 (1 + dopp)| / nu0 beyond which a line's
+// profile is exactly 0
+struct LineSeg {
+    double temp, turb, dopp, pf[max_line_species], av[max_line_species],
+        far[max_line_species];
+};
+
+RADMC_HD LineSeg line_seg(const Formal &f,
+    int                                 c,
+    const double                        p0[3],
+    const double                        p1[3],
+    const double                        dir[3]) {
+    constexpr double cc = 2.9979245800000e10;
+    LineSeg          g;
+    g.temp          = f.tgas(c);
+    g.turb          = f.turb.data ? f.turb(c) : 1e-30;
+    const double *v = &f.vel(c, 0);
+    double        d;
+    if (f.grid.coord < 100) d = v[0] * dir[0] + v[1] * dir[1] + v[2] * dir[2];
+    else { // v_r, v_theta, v_phi at the segment's midpoint
+        const double x = 0.5 * (p1[0] + p0[0]), y = 0.5 * (p1[1] + p0[1]);
+        const double z  = 0.5 * (p1[2] + p0[2]);
+        d               = x * x + y * y;
+        const double rl = std::sqrt(d + z * z) + 1e-90;
+        d               = std::sqrt(d) + 1e-90;
+        const double cp = x / d, sp = y / d, ct = z / rl, st = d / rl;
+        d               = st * v[0] + ct * v[1];
+        const double vx = cp * d - sp * v[2], vy = sp * d + cp * v[2];
+        const double vz = ct * v[0] - st * v[1];
+        d               = vx * dir[0] + vy * dir[1] + vz * dir[2];
+    }
+    g.dopp              = d / cc;
+    constexpr double kk = 1.3807e-16;
+    for (int s = 0; s < f.ld.nspec(); ++s) {
+        g.av[s]   = std::sqrt(g.turb * g.turb + 2 * kk * g.temp / f.umass(s));
+        g.far[s]  = 27.32 * g.av[s] / cc * (1 + 1e-6); // > sqrt(746) a / cc
+        // linelist species always; with ltefly those with level data that
+        // have active lines (lines_compute_ltepop_subset returns before)
+        bool need = !f.ld.fullmolec(s);
+        for (std::size_t k = 0; f.ltefly && !need && k < f.active.n1; ++k)
+            need = f.active(0, k) == s;
+        g.pf[s] = 1;
+        if (!need) continue;
+        const int k = partition(f.ld, s, g.temp, g.pf[s]);
+        if (k == PFUNC_ABOVE) f.flags[2] = 1;
+        else if (k == PFUNC_BELOW) f.flags[1] = 1;
+    }
+    return g;
+}
+
+// lines_serial_addto_jnu_alpnu at frequency nu: adds the active lines to
+// the emissivity j and the extinction a. A line whose profile exp(-x^2)
+// is exactly 0 (x^2 > 746) adds exactly 0 and is skipped.
+RADMC_HD void add_lines(const Formal &f,
+    const LineSeg                    &g,
+    int                               c,
+    double                            nu,
+    double                           &j,
+    double                           &a) {
+    constexpr double hh = 6.6262000e-27, cc = 2.9979245800000e10;
+    constexpr double pi     = 3.14159265358979323846264338328;
+    constexpr double sqrtpi = 1.772453850905515881919;
+    constexpr double const1 = hh / (4 * pi), const2 = cc * cc / (2 * hh);
+    constexpr double hck = double(1.4387519f); // lines_compute_ltepop's
+    for (std::size_t k = 0; k < f.active.n1; ++k) {
+        const int    s = f.active(0, k), l = f.active(1, k);
+        const double n0 = f.nu0(l, s), av = g.av[s];
+        const double dnu = nu - n0 - g.dopp * n0;
+        if (std::fabs(dnu) > g.far[s] * n0) continue;
+        const double x = cc * dnu / (n0 * av);
+        if (x * x > 746) continue;
+        double nup, ndown, gratio;
+        if (f.ld.fullmolec(s)) {
+            const int u = f.levelup(l, s) - 1, w = f.leveldown(l, s) - 1;
+            auto      pop = [&](int i, int lev) {
+                if (f.ltefly) {
+                    const double dek =
+                        hck * (f.ld.energy(lev, s) - f.ld.energy(0, s));
+                    return f.ndens(c, s) / g.pf[s] * std::exp(-dek / g.temp) *
+                           f.ld.gdeg(lev, s);
+                }
+                return i < 0 ? 1e90 : f.levelpop(c, i + f.nsubmax * s);
+            };
+            nup    = pop(f.active(2, k), u);
+            ndown  = pop(f.active(3, k), w);
+            gratio = f.ld.gdeg(u, s) / f.ld.gdeg(w, s);
+        } else { // lines_linelist_compute_ltepop
+            const double dm = f.ndens(c, s) / g.pf[s];
+            nup    = dm * std::exp(-(1.4387519 * f.lleup(l, s)) / g.temp) *
+                     f.llgup(l, s);
+            ndown  = dm * std::exp(-(1.4387519 * f.lledown(l, s)) / g.temp) *
+                     f.llgdown(l, s);
+            gratio = f.llgup(l, s) / f.llgdown(l, s);
+        }
+        const double phi = std::exp(-(x * x)) * cc / (av * n0 * sqrtpi);
+        j                = j + const1 * n0 * phi * f.aud(l, s) * nup;
+        const double bud = f.aud(l, s) * const2 / (n0 * n0 * n0);
+        const double bdu = bud * gratio;
+        double       dum = const1 * n0 * phi * (bdu * ndown - bud * nup);
+        if (dum < 0) dum = 1e-60, f.flags[0] = 1;
+        a = a + dum;
+    }
+}
 
 // sources_get_src_alp at frequency inu in cell c (>= 0): the extinction
 // alp and the source function src[0..ns-1] (with aligned grains without
 // the dust's absorption and thermal emission, as Fortran)
-RADMC_HD void
-src_alp(const Formal &f, int c, int inu, double *src, double &alp) {
+RADMC_HD void src_alp(const Formal &f,
+    int                             c,
+    int                             inu,
+    double                         *src,
+    double                         &alp,
+    const LineSeg                  *g = nullptr) {
     if (f.calp.data) {
         const int i = inu - f.cinu0;
         for (int k = 0; k < f.ns; ++k) src[k] = f.csrc(c, i * f.ns + k);
@@ -123,16 +254,21 @@ src_alp(const Formal &f, int c, int inu, double *src, double &alp) {
         a               = a + al;
         j[0]            = j[0] + al * bplanck(t, nu);
     }
+    if (g) add_lines(f, *g, c, f.freq[inu], j[0], a);
     for (int k = 0; k < f.ns; ++k) src[k] = j[k] / (a + 1e-199);
     alp = a;
 }
 
 // One first-order step over ds at frequency inu in cell c of the
 // intensity I (Stokes component k at I[k * f.nfr])
-RADMC_HD void
-formal_step(const Formal &f, int c, int inu, double ds, double *I) {
+RADMC_HD void formal_step(const Formal &f,
+    int                                 c,
+    int                                 inu,
+    double                              ds,
+    double                             *I,
+    const LineSeg                      *g = nullptr) {
     double src[4], alp;
-    src_alp(f, c, inu, src, alp);
+    src_alp(f, c, inu, src, alp, g);
     double xp = alp * ds, xp1;
     if (xp > 1e-4) {
         xp  = std::exp(-xp);
@@ -149,8 +285,12 @@ formal_step(const Formal &f, int c, int inu, double ds, double *I) {
 // absorption and thermal emission per polarization, along camera_dir with
 // camera_svec), as Fortran writes it. The bridge sees to the inputs where
 // Fortran stops (unit vectors, a mu grid from 1 to 0).
-RADMC_HD void
-aligned_step(const Formal &f, int c, int inu, double ds, double *I) {
+RADMC_HD void aligned_step(const Formal &f,
+    int                                  c,
+    int                                  inu,
+    double                               ds,
+    double                              *I,
+    const LineSeg                       *g = nullptr) {
     const double *ad = &f.adir(c, 0), *dir = f.odir, *sv = f.osvec;
     double        cosb = ad[0] * dir[0] + ad[1] * dir[1] + ad[2] * dir[2];
     double        sa[3];
@@ -171,7 +311,7 @@ aligned_step(const Formal &f, int c, int inu, double ds, double *I) {
     const double      c2 = cosa * cosa - sina * sina, s2 = 2 * sina * cosa;
     const std::size_t n = f.nfr;
     double            src[4], alp;
-    src_alp(f, c, inu, src, alp);
+    src_alp(f, c, inu, src, alp, g);
     double iq[4] = {I[0],
         I[n] * c2 + I[2 * n] * s2,
         -I[n] * s2 + I[2 * n] * c2,
@@ -490,15 +630,18 @@ RADMC_HD double formal_trace(const Formal &f,
         else if (c >= 0 && f.mode == -1)
             for (int k = 0; k < f.nspec(); ++k)
                 intensity[inu0] = intensity[inu0] + f.rho(c, k) * ds;
-        else if (c >= 0)
+        else if (c >= 0) {
+            LineSeg        lg;
+            const LineSeg *g = nullptr;
+            if (f.lines) lg = line_seg(f, c, p, r.pos, r.dir), g = &lg;
             for (int inu = inu0; inu <= inu1; inu += step) {
                 if (f.mode == 1 && f.aligned)
-                    aligned_step(f, c, inu, ds, intensity + inu);
+                    aligned_step(f, c, inu, ds, intensity + inu, g);
                 else if (f.mode == 1)
-                    formal_step(f, c, inu, ds, intensity + inu);
+                    formal_step(f, c, inu, ds, intensity + inu, g);
                 else {
                     double src[4], alp;
-                    src_alp(f, c, inu, src, alp);
+                    src_alp(f, c, inu, src, alp, g);
                     if (f.mode == -3 && taustop && xyz)
                         tau_step(alp * ds,
                             p,
@@ -509,6 +652,7 @@ RADMC_HD double formal_trace(const Formal &f,
                     else intensity[inu] = intensity[inu] + alp * ds;
                 }
             }
+        }
         dsend = dsend - ds;
     }
     if (spher) return celldxmin;

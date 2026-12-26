@@ -329,9 +329,31 @@ radmc::Formal on_device(radmc::Formal f,
         f.calp = md.field[RADMC_FIELD_CELL_ALP].device();
     }
     if (f.ff) {
-        f.tgas = md.field[RADMC_FIELD_T_GAS].device();
-        f.ne   = md.field[RADMC_FIELD_N_ELECTRON].device();
-        f.ni   = md.field[RADMC_FIELD_N_ION].device();
+        f.ne = md.field[RADMC_FIELD_N_ELECTRON].device();
+        f.ni = md.field[RADMC_FIELD_N_ION].device();
+    }
+    if (f.ff || f.lines) f.tgas = md.field[RADMC_FIELD_T_GAS].device();
+    if (f.lines) {
+        for (auto *t : {&f.ld.energy,
+                 &f.ld.gdeg,
+                 &f.ld.ptemp,
+                 &f.ld.pfunc,
+                 &f.nu0,
+                 &f.aud,
+                 &f.umass,
+                 &f.lleup,
+                 &f.lledown,
+                 &f.llgup,
+                 &f.llgdown})
+            dc.copy(*t);
+        for (auto *t :
+            {&f.ld.species, &f.ld.levsub, &f.active, &f.levelup, &f.leveldown})
+            dc.copy(*t);
+        f.vel = md.field[RADMC_FIELD_GAS_VELOCITY].device();
+        if (f.turb.data) f.turb = md.field[RADMC_FIELD_MICROTURB].device();
+        if (f.levelpop.data)
+            f.levelpop = md.field[RADMC_FIELD_LEVELPOP].device();
+        if (f.ndens.data) f.ndens = md.field[RADMC_FIELD_N_MOLEC].device();
     }
     return f;
 }
@@ -718,6 +740,31 @@ int render_image(const double *cam,
             f.ne   = md.field[RADMC_FIELD_N_ELECTRON].host();
             f.ni   = md.field[RADMC_FIELD_N_ION].host();
         }
+        int lflags[3] = {0, 0, 0}; // Formal::flags
+        if ((f.lines = zoom[33] != 0)) {
+            auto t  = [&](int id) { return md.table[id].view(); };
+            auto it = [&](int id) { return md.itable[id].view(); };
+            auto fl = [&](int id) { return md.field[id].host(); };
+            f.ld = md.lines(), f.ltefly = zoom[34] != 0;
+            f.nu0 = t(RADMC_TABLE_LINE_NU0), f.aud = t(RADMC_TABLE_LINE_AUD);
+            f.umass     = t(RADMC_TABLE_LINE_UMASS);
+            f.lleup     = t(RADMC_TABLE_LINE_LL_EUP);
+            f.lledown   = t(RADMC_TABLE_LINE_LL_EDOWN);
+            f.llgup     = t(RADMC_TABLE_LINE_LL_GUP);
+            f.llgdown   = t(RADMC_TABLE_LINE_LL_GDOWN);
+            f.active    = it(RADMC_ITABLE_LINE_ACTIVE);
+            f.levelup   = it(RADMC_ITABLE_LINE_LEVELUP);
+            f.leveldown = it(RADMC_ITABLE_LINE_LEVELDOWN);
+            f.tgas      = fl(RADMC_FIELD_T_GAS);
+            f.vel       = fl(RADMC_FIELD_GAS_VELOCITY);
+            if (zoom[35] != 0) f.turb = fl(RADMC_FIELD_MICROTURB);
+            if ((f.nsubmax = int(zoom[36])) > 0)
+                f.levelpop = fl(RADMC_FIELD_LEVELPOP);
+            if (zoom[37] != 0) f.ndens = fl(RADMC_FIELD_N_MOLEC);
+            if (f.ld.nspec() > radmc::max_line_species)
+                throw std::runtime_error("too many line species");
+            f.flags = lflags;
+        }
         if (md.grid.coord >= 100) f.faces = md.spher_faces();
         f.min_drr = zoom[5], f.max_dangle = zoom[6], f.min_dangle = zoom[7];
         f.cavity_relres = zoom[8], f.mode = int(zoom[9]);
@@ -754,17 +801,26 @@ int render_image(const double *cam,
             RADMC_CUDA_CHECK(cudaDeviceGetAttribute(&tpsm,
                 cudaDevAttrMaxThreadsPerMultiProcessor,
                 dev));
-            DeviceCopies dc;
+            DeviceCopies                             dc;
+            radmc::Buffer<int, radmc::Space::Device> dfl(3);
+            RADMC_CUDA_CHECK(cudaMemset(dfl.data(), 0, 3 * sizeof(int)));
+            radmc::Formal d = on_device(f, md, dc, nf);
+            if (f.lines) d.flags = dfl.data();
             st = run(radmc::Cuda{},
-                on_device(f, md, dc, nf),
+                d,
                 c,
                 dc.copy(i0, nf * f.ns),
                 radmc::WarpRule{std::size_t(sms) * tpsm, 16, 128},
                 ps);
+            RADMC_CUDA_CHECK(cudaMemcpy(lflags,
+                dfl.data(),
+                3 * sizeof(int),
+                cudaMemcpyDeviceToHost));
 #endif
         } else st = run(radmc::Host{}, f, c, i0, radmc::WarpRule{}, ps);
         stats[0] = st.npixtot, stats[1] = st.npixfine, stats[2] = st.nstuck;
         stats[3] = st.warn, stats[4] = st.tauwarn, stats[5] = st.nbadtau;
+        stats[6] = lflags[0], stats[7] = lflags[1] + 2 * lflags[2];
         return 0;
     } catch (const std::exception &e) {
         std::snprintf(msg, len, "%s", e.what());

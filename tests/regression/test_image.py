@@ -495,6 +495,8 @@ def compare(radmc3d, model, command, keys, tmp_path):
             stars(d, keys["stars"])
         if "ff" in keys:
             ff(d, keys["ff"])
+        if "setup" in keys:
+            keys["setup"](d)
         r = run([radmc3d, *command.split(), "setthreads", "4"], d)
         if "stops" in keys:
             assert keys["stops"] in r.stderr + r.stdout
@@ -517,6 +519,8 @@ def compare(radmc3d, model, command, keys, tmp_path):
         return [x for x in t.splitlines() if any(k in x for k in keep)]
 
     assert diag(text[engine]) == diag(text["fortran"])
+    if "warns" in keys:
+        assert keys["warns"] in text["fortran"]
     note = "the image is traced in Fortran"
     if "fortran" in keys:
         assert f"{keys['fortran']}; {note}" in text[engine]

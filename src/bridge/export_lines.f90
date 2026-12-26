@@ -11,12 +11,12 @@ module export_lines
   use export_fields
   implicit none
   private
-  public :: engine_export_lines, engine_lte_levelpop
+  public :: engine_export_lines, engine_lte_levelpop, it_active
   ! RADMC_TABLE_LINE_*, RADMC_ITABLE_LINE_* of radmc_engine.h
   integer, parameter :: t_umass=58, t_nu0=59, t_aud=60, t_energy=61, &
        t_gdeg=62, t_ll_eup=63, t_ll_edown=64, t_ll_gup=65, t_ll_gdown=66, &
        t_part_temp=67, t_part_func=68, it_species=5, it_levelup=6, &
-       it_leveldown=7, it_levsub=8
+       it_leveldown=7, it_levsub=8, it_active=9
   interface
      integer(c_int) function radmc_engine_lte_levelpop(pop,nsubmax,below, &
           above,msg,len) bind(c)

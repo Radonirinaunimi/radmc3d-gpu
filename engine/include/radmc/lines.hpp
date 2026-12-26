@@ -45,18 +45,18 @@ RADMC_HD int lte_populations(const LineData &L,
     const double                            *ndens, // (ispec)
     double                                  *pop,
     int                                      ldpop) {
-    constexpr double hck = double(1.4387519f);
+    constexpr double hck  = double(1.4387519f);
     int              code = PFUNC_OK;
     for (int s = 0; s < L.nspec(); ++s) {
         if (!L.fullmolec(s)) continue;
-        double pf;
+        double    pf;
         const int c = partition(L, s, t, pf);
         if (c == PFUNC_ABOVE) return c;
-        code |= c;
-        const double d = ndens[s] / pf;
+        code           |= c;
+        const double d  = ndens[s] / pf;
         for (int k = 0; k < L.nsub(s); ++k) {
-            const int    l   = L.levsub(k, s) - 1;
-            const double dek = hck * (L.energy(l, s) - L.energy(0, s));
+            const int    l     = L.levsub(k, s) - 1;
+            const double dek   = hck * (L.energy(l, s) - L.energy(0, s));
             pop[k + ldpop * s] = d * std::exp(-dek / t) * L.gdeg(l, s);
         }
     }
@@ -66,19 +66,22 @@ RADMC_HD int lte_populations(const LineData &L,
 // lte_populations of the n cells, pop(ld, nspec, n); the sum of 1 per cell
 // below a partition table and n + 1 per cell beyond one
 template <class Exec>
-double lte_all(Exec      exec,
-    const LineData       L,
-    CellView<double>     temp,
-    CellView<double>     ndens,
-    double              *pop,
-    int                  ld,
-    std::size_t          n) {
+double lte_all(Exec  exec,
+    const LineData   L,
+    CellView<double> temp,
+    CellView<double> ndens,
+    double          *pop,
+    int              ld,
+    std::size_t      n) {
     const std::size_t stride = std::size_t(ld) * L.nspec();
-    return reduce_sum(exec, n, RADMC_LAMBDA(std::size_t c) {
-        const int k =
-            lte_populations(L, temp(c), &ndens(c), pop + stride * c, ld);
-        return k == PFUNC_ABOVE ? double(n) + 1 : double(k != 0);
-    });
+    return reduce_sum(
+        exec,
+        n,
+        RADMC_LAMBDA(std::size_t c) {
+            const int k =
+                lte_populations(L, temp(c), &ndens(c), pop + stride * c, ld);
+            return k == PFUNC_ABOVE ? double(n) + 1 : double(k != 0);
+        });
 }
 
 } // namespace radmc

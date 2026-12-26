@@ -50,6 +50,8 @@ function engine_image(circ,tau,inu0,inu1,pdx,pdy) result(done)
   use export_rays, only: engine_export_rays, engine_export_spheres
   use amrray_module, only: amrray_spheres_nr
   use export_fields
+  use export_lines, only: engine_export_lines, it_active
+  use lines_module
   implicit none
   logical :: circ,tau
   integer :: inu0,inu1
@@ -60,42 +62,42 @@ function engine_image(circ,tau,inu0,inu1,pdx,pdy) result(done)
           inu0,inu1,freq,i0,kappa_a,kappa_s,scat,nsrc,image,stats,msg,len) &
           bind(c)
        import :: c_int, c_long_long, c_double, c_char
-       real(c_double) :: cam(17),zoom(33),freq(*),i0(*),kappa_a(*)
+       real(c_double) :: cam(17),zoom(38),freq(*),i0(*),kappa_a(*)
        real(c_double) :: kappa_s(*),scat(*),image(*)
        integer(c_int) :: pix(3)
        integer(c_int), value :: nfreq,inu0,inu1,nsrc,len
-       integer(c_long_long) :: stats(6)
+       integer(c_long_long) :: stats(8)
        character(kind=c_char) :: msg(*)
      end function radmc_engine_render_rect
      integer(c_int) function radmc_engine_render_tausurf(cam,pix,zoom,    &
           nfreq,inu0,inu1,freq,i0,kappa_a,kappa_s,scat,nsrc,image,xyz,    &
           stats,msg,len) bind(c)
        import :: c_int, c_long_long, c_double, c_char
-       real(c_double) :: cam(17),zoom(33),freq(*),i0(*),kappa_a(*)
+       real(c_double) :: cam(17),zoom(38),freq(*),i0(*),kappa_a(*)
        real(c_double) :: kappa_s(*),scat(*),image(*),xyz(*)
        integer(c_int) :: pix(3)
        integer(c_int), value :: nfreq,inu0,inu1,nsrc,len
-       integer(c_long_long) :: stats(6)
+       integer(c_long_long) :: stats(8)
        character(kind=c_char) :: msg(*)
      end function radmc_engine_render_tausurf
      integer(c_int) function radmc_engine_render_points(cam,n,pxy,zoom,   &
           nfreq,inu0,inu1,freq,i0,kappa_a,kappa_s,scat,nsrc,image,stats, &
           msg,len) bind(c)
        import :: c_int, c_long_long, c_double, c_char
-       real(c_double) :: cam(17),pxy(*),zoom(33),freq(*),i0(*),kappa_a(*)
+       real(c_double) :: cam(17),pxy(*),zoom(38),freq(*),i0(*),kappa_a(*)
        real(c_double) :: kappa_s(*),scat(*),image(*)
        integer(c_int), value :: n,nfreq,inu0,inu1,nsrc,len
-       integer(c_long_long) :: stats(6)
+       integer(c_long_long) :: stats(8)
        character(kind=c_char) :: msg(*)
      end function radmc_engine_render_points
   end interface
   character(len=256,kind=c_char) :: msg
   character(len=80) :: why
-  double precision :: cam(17),zoom(33),i0(camera_nrfreq,4),none(1)
-  integer(c_long_long) :: stats(6)
+  double precision :: cam(17),zoom(38),i0(camera_nrfreq,4),none(1)
+  integer(c_long_long) :: stats(8)
   double precision, allocatable :: pxy(:,:),img(:,:,:,:),xyz(:,:,:,:)
   double precision, allocatable :: csrc(:,:,:),calp(:,:)
-  integer(c_long_long) :: st(6)
+  integer(c_long_long) :: st(8)
   integer :: inu,nsrc,ierr,ir,iphi,nfc,c0,c1,ns,ic
   logical :: cells
   ! RADMC_TABLE_VERTEX_*, RADMC_ITABLE_CELL_CORNERS of radmc_engine.h
@@ -104,6 +106,8 @@ function engine_image(circ,tau,inu0,inu1,pdx,pdy) result(done)
   integer, parameter :: t_cam_starlight=57
   double precision, allocatable :: starlight(:,:)
   integer :: istar
+  integer, allocatable :: act(:,:)
+  integer :: ispec,il,iline,k,nact
   double precision :: dum
   !
   done = .false.
@@ -119,7 +123,19 @@ function engine_image(circ,tau,inu0,inu1,pdx,pdy) result(done)
      ! Fortran adds a stale sources_dustdens there, at the first frequency
      if((.not.tau).and.(camera_tracemode.eq.-1)) why = 'second-order tracecolumn'
   endif
-  if(camera_catch_doppler_line.or.rt_incl_lines) why = 'lines'
+  if(rt_incl_lines) then
+     if(lines_profile.ne.0) why = 'the Voigt profile'
+     if(camera_secondorder) why = 'second-order images with lines'
+     if(rt_incl_userdef_srcalp.or.(incl_stellarsrc.ne.0)) &
+          why = 'lines with stellar sources or userdef_srcalp'
+     ! stored populations (none for linelist species), or LTE on the fly
+     if((lines_mode.ne.-1).and.(lines_mode.lt.1)) why = 'this lines_mode'
+     if((lines_mode.ge.1).and.(.not.allocated(lines_levelpop)).and.      &
+          any(lines_species_fullmolec(1:lines_nr_species)))               &
+          why = 'this lines_mode'
+     if(lines_nr_species.gt.16) why = 'more than 16 line species'
+  endif
+  if(camera_catch_doppler_line) why = 'doppler catching'   ! (second order)
   if(incl_thermbc.ne.0) why = 'thermal boundaries'
   ! Fortran reads sources_dustdens, unallocated without dust
   if((.not.rt_incl_dust).and.(dust_nr_species.gt.0).and.(.not.tau).and. &
@@ -179,6 +195,27 @@ function engine_image(circ,tau,inu0,inu1,pdx,pdy) result(done)
      call engine_export_field(field_n_ion)
   endif
   if(igrid_coord.ge.100) call engine_export_rays()
+  if(rt_incl_lines) then
+     ! The line data and fields, and the active lines with where their
+     ! levels' populations are: the stored subset's index, or the level
+     call engine_export_lines()
+     nact = sum(active_nrlines(1:lines_nr_species))
+     allocate(act(4,max(nact,1)))
+     act = -1
+     k   = 0
+     do ispec=1,lines_nr_species
+        do il=1,active_nrlines(ispec)
+           iline = active_lines(il,ispec)
+           k = k + 1
+           act(1:2,k) = (/ispec-1,iline-1/)
+           if(lines_species_fullmolec(ispec)) then
+              act(3,k) = level(lines_levelup(iline,ispec))
+              act(4,k) = level(lines_leveldown(iline,ispec))
+           endif
+        enddo
+     enddo
+     call engine_put_itable(it_active,act,4,nact)
+  endif
   if(alignment_mode.ne.0) then
      call engine_export_field(field_grainalign_dir)
      call engine_export_field(field_grainalign_eff)
@@ -207,7 +244,12 @@ function engine_image(circ,tau,inu0,inu1,pdx,pdy) result(done)
           dble(amr_ydim),dble(amr_zdim),                                 &
           merge(max(camera_maxdphi,0.d0),0.d0,camera_secondorder),        &
           merge(1.d0,0.d0,amrray_spheres_nr.gt.0),dble(camera_incl_stars),&
-          camera_starsphere_nrpix/)
+          camera_starsphere_nrpix,merge(1.d0,0.d0,rt_incl_lines),         &
+          merge(1.d0,0.d0,lines_mode.eq.-1),                             &
+          merge(1.d0,0.d0,allocated(lines_microturb)),0.d0,              &
+          merge(1.d0,0.d0,allocated(gas_chemspec_numberdens))/)
+  if(rt_incl_lines.and.(lines_mode.ne.-1).and.allocated(lines_levelpop)) &
+       zoom(37) = lines_nrlevels_subset_max
   if(amrray_spheres_nr.gt.0) then
      ! Stars as spheres, and their light at the camera's frequencies
      call engine_export_spheres()
@@ -272,6 +314,8 @@ function engine_image(circ,tau,inu0,inu1,pdx,pdy) result(done)
      if(ierr.ne.0) exit
      if(c0.eq.inu0) st = stats
      st(5) = max(st(5),stats(5))
+     st(7) = max(st(7),stats(7))
+     st(8) = ior(st(8),stats(8))
      if(c0.ne.inu0) st(6) = st(6)+stats(6)
   enddo
   stats = st
@@ -301,10 +345,32 @@ function engine_image(circ,tau,inu0,inu1,pdx,pdy) result(done)
           'tau surface falls outside its step, where Fortran stops'
      stop 9223
   endif
+  if(stats(8).ge.2) then
+     ! A temperature beyond a partition table: Fortran stops, with its
+     ! message
+     write(stdo,*) 'compute_backend: a gas temperature beyond a partition', &
+          ' function; the image is traced in Fortran'
+     done = .false.
+     return
+  endif
+  if(stats(7).ne.0) lines_maser_warning = .true.
+  if(mod(stats(8),2_c_long_long).ne.0) lines_pfunc_outofrange = .true.
   camera_subpixeling_npixtot  = camera_subpixeling_npixtot + stats(1)
   camera_subpixeling_npixfine = camera_subpixeling_npixfine + stats(2)
   if(stats(4).ne.0) camera_warn_resolution = .true.
 contains
+  ! Where the population of level ilev is: its index in the stored subset
+  ! (0-based; -1: not stored), or with lines_mode -1 the level
+  integer function level(ilev)
+    integer :: ilev,j
+    level = ilev-1
+    if(lines_mode.eq.-1) return
+    level = -1
+    do j=1,lines_nrlevels_subset(ispec)
+       if(lines_levels_subset(j,ispec).eq.ilev) level = j-1
+    enddo
+  end function level
+
   ! sources_get_src_alp in every cell at frequencies j0..j1, for the engine
   subroutine cell_srcalp(j0,j1)
     integer :: j0,j1,ic,keep

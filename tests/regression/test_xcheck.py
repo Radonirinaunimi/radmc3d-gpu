@@ -1039,3 +1039,12 @@ def test_lines(model, case, radmc3d, tmp_path):
     out = xcheck(radmc3d, d, "lines", "line mismatches:            0", *a)
     nspec = 2 if case == "linelist" else 1
     assert f"species:            {nspec}" in out, out
+
+
+@pytest.mark.fortran
+def test_voigt(radmc3d, tmp_path):
+    """The engine's voigt_humlicek == Fortran's, bitwise, in all four of
+    its regions and on their boundaries."""
+    out = xcheck(radmc3d, tmp_path, "voigt", "voigt mismatches:")
+    m = re.search(r"checked +(\d+) +voigt mismatches: +(\d+)", out)
+    assert m and int(m[1]) > 20000 and int(m[2]) == 0, out

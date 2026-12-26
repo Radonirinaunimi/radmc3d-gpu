@@ -109,13 +109,16 @@ def prepare(model, d, **inp):
     return d
 
 
-def userdef_build(src, build):
+def userdef_build(src, build, device=None):
     """radmc3d with the model's own userdef_module.f90 compiled in, without
-    FMA (as the test builds, so its images are Fortran's bytes)."""
+    FMA (as the test builds, so its images are Fortran's bytes), and with
+    the C++ device hooks of the header device"""
     cuda = f"-DRADMC_CUDA={'ON' if BACKEND == 'cuda' else 'OFF'}"
-    u = f"-DRADMC_USERDEF_FILE={src}"
+    u = [f"-DRADMC_USERDEF_FILE={src}"]
+    if device:
+        u.append(f"-DRADMC_USERDEF_DEVICE={device}")
     run(
-        ["cmake", "-S", ROOT, "-B", build, u, cuda, "-DRADMC_FMA=OFF"],
+        ["cmake", "-S", ROOT, "-B", build, *u, cuda, "-DRADMC_FMA=OFF"],
         ROOT,
         check=True,
     )

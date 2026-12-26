@@ -474,3 +474,7 @@ extern "C" double xcheck_formal_trace(const double pos[3],
     *stuck          = s;
     return dx;
 }
+
+extern "C" double xcheck_voigt_value(double x, double y) {
+    return radmc::voigt_humlicek(x, y);
+}

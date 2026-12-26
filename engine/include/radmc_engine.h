@@ -79,6 +79,8 @@ enum {
     RADMC_FIELD_ESCPROB_LENGTH = 15, /* lines_escprob_lengthscale(icell) */
     RADMC_FIELD_NLTE_MASER     = 16, /* 1 in cells with masers (lines_mode
                                         -3, -4), else 0 */
+    RADMC_FIELD_LORENTZ_DELTA  = 17, /* the Lorentz width of each cell
+                                        (userdef_compute_lorentz_delta) */
     RADMC_NFIELDS
 };
 
@@ -338,7 +340,10 @@ int radmc_engine_run_mono(int inu,
    tables and fields, T_GAS, GAS_VELOCITY), 1 for lines_mode -1 (LTE on the
    fly), 1 with MICROTURB, the subset size of LEVELPOP (0: none), 1 with
    N_MOLEC, 1 with NLTE_MASER (lines_mode -3, -4: lines_maser_warning where
-   a ray crosses a cell with masers). freq;
+   a ray crosses a cell with masers), 1 for the Voigt profile (then
+   LORENTZ_DELTA), 1 for populations from the device hook
+   radmc_userdef_levelpop (lines_mode -2; see
+   radmc_engine_has_userdef_levelpop). freq;
    i0 (nfreq, ns) the initial
    intensity; kappa_a, kappa_s (nfreq, nspec) as
    sources_dustkappa_a, _s; scat (nsrc, nrcellsmax, ns): the scattering
@@ -430,6 +435,14 @@ int radmc_engine_lte_levelpop(double *pop,
     int                              *above,
     char                             *msg,
     int                               len);
+
+/* 1 if the engine was built with a device hook radmc_userdef_levelpop
+   (CMake RADMC_USERDEF_DEVICE: a header defining
+   RADMC_HD double radmc_userdef_levelpop(int ispec, int ilevel, int index,
+   double x, double y, double z, double numberdens), the population of
+   level ilevel of species ispec in cell index (all 1-based, as
+   userdef_compute_levelpop's) at the point x, y, z), else 0 */
+int radmc_engine_has_userdef_levelpop(void);
 
 /* lines_mode 3 (LVG) or 4 (optically thin) populations of every cell, as
    lines_compute_and_store_local_populations computes them, into pop

@@ -13,7 +13,8 @@ module export_fields
             field_volume, field_grainalign_dir, field_grainalign_eff, &
             field_t_gas, field_n_electron, field_n_ion, field_n_molec, &
             field_gas_velocity, field_microturb, field_levelpop, &
-            field_collpartner, field_escprob_length, field_nlte_maser
+            field_collpartner, field_escprob_length, field_nlte_maser, &
+            field_lorentz_delta
   integer, parameter :: field_rho_dust = 0, field_t_dust = 1, &
                         field_volume = 2, field_grainalign_dir = 3, &
                         field_grainalign_eff = 4, field_t_gas = 5, &
@@ -23,7 +24,8 @@ module export_fields
                         field_microturb = 12, field_levelpop = 13, &
                         field_collpartner = 14, &
                         field_escprob_length = 15, &
-                        field_nlte_maser = 16 ! RADMC_FIELD_*
+                        field_nlte_maser = 16, &
+                        field_lorentz_delta = 17 ! RADMC_FIELD_*
   interface
      integer(c_int) function radmc_engine_set_field(field,a,ncells,ncomp) &
           bind(c)

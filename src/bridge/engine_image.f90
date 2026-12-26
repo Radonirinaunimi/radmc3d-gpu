@@ -52,7 +52,14 @@ function engine_image(circ,tau,inu0,inu1,pdx,pdy) result(done)
   use export_fields
   use export_lines, only: engine_export_lines, engine_nlte_fly, it_active
   use lines_module
+  use userdef_module, only: userdef_compute_levelpop,                     &
+       userdef_general_compute_levelpop, userdef_compute_lorentz_delta
   implicit none
+  interface
+     integer(c_int) function radmc_engine_has_userdef_levelpop() bind(c)
+       import :: c_int
+     end function radmc_engine_has_userdef_levelpop
+  end interface
   logical :: circ,tau
   integer :: inu0,inu1
   double precision :: pdx,pdy
@@ -62,7 +69,7 @@ function engine_image(circ,tau,inu0,inu1,pdx,pdy) result(done)
           inu0,inu1,freq,i0,kappa_a,kappa_s,scat,nsrc,image,stats,msg,len) &
           bind(c)
        import :: c_int, c_long_long, c_double, c_char
-       real(c_double) :: cam(17),zoom(39),freq(*),i0(*),kappa_a(*)
+       real(c_double) :: cam(17),zoom(41),freq(*),i0(*),kappa_a(*)
        real(c_double) :: kappa_s(*),scat(*),image(*)
        integer(c_int) :: pix(3)
        integer(c_int), value :: nfreq,inu0,inu1,nsrc,len
@@ -73,7 +80,7 @@ function engine_image(circ,tau,inu0,inu1,pdx,pdy) result(done)
           nfreq,inu0,inu1,freq,i0,kappa_a,kappa_s,scat,nsrc,image,xyz,    &
           stats,msg,len) bind(c)
        import :: c_int, c_long_long, c_double, c_char
-       real(c_double) :: cam(17),zoom(39),freq(*),i0(*),kappa_a(*)
+       real(c_double) :: cam(17),zoom(41),freq(*),i0(*),kappa_a(*)
        real(c_double) :: kappa_s(*),scat(*),image(*),xyz(*)
        integer(c_int) :: pix(3)
        integer(c_int), value :: nfreq,inu0,inu1,nsrc,len
@@ -84,7 +91,7 @@ function engine_image(circ,tau,inu0,inu1,pdx,pdy) result(done)
           nfreq,inu0,inu1,freq,i0,kappa_a,kappa_s,scat,nsrc,image,stats, &
           msg,len) bind(c)
        import :: c_int, c_long_long, c_double, c_char
-       real(c_double) :: cam(17),pxy(*),zoom(39),freq(*),i0(*),kappa_a(*)
+       real(c_double) :: cam(17),pxy(*),zoom(41),freq(*),i0(*),kappa_a(*)
        real(c_double) :: kappa_s(*),scat(*),image(*)
        integer(c_int), value :: n,nfreq,inu0,inu1,nsrc,len
        integer(c_long_long) :: stats(8)
@@ -93,7 +100,10 @@ function engine_image(circ,tau,inu0,inu1,pdx,pdy) result(done)
   end interface
   character(len=256,kind=c_char) :: msg
   character(len=80) :: why
-  double precision :: cam(17),zoom(39),i0(camera_nrfreq,4),none(1)
+  double precision :: cam(17),zoom(41),i0(camera_nrfreq,4),none(1)
+  ! per cell: the Lorentz widths, the populations of the userdef hooks
+  double precision, allocatable :: lorentz(:), udpop(:,:,:)
+  logical :: devpop
   integer(c_long_long) :: stats(8)
   double precision, allocatable :: pxy(:,:),img(:,:,:,:),xyz(:,:,:,:)
   double precision, allocatable :: csrc(:,:,:),calp(:,:)
@@ -124,14 +134,14 @@ function engine_image(circ,tau,inu0,inu1,pdx,pdy) result(done)
      if((.not.tau).and.(camera_tracemode.eq.-1)) why = 'second-order tracecolumn'
   endif
   if(rt_incl_lines) then
-     if(lines_profile.ne.0) why = 'the Voigt profile'
      if(camera_secondorder) why = 'second-order images with lines'
      if(rt_incl_userdef_srcalp.or.(incl_stellarsrc.ne.0)) &
           why = 'lines with stellar sources or userdef_srcalp'
      ! stored populations (none for linelist species), or LTE or non-LTE
      ! on the fly
-     if((lines_mode.ne.-1).and.(lines_mode.ne.-3).and.(lines_mode.ne.-4)  &
-          .and.(lines_mode.lt.1)) why = 'this lines_mode'
+     if((lines_mode.ne.-1).and.(lines_mode.ne.-2).and.(lines_mode.ne.-3)  &
+          .and.(lines_mode.ne.-4).and.(lines_mode.ne.-10).and.            &
+          (lines_mode.lt.1)) why = 'this lines_mode'
      if((lines_mode.ge.1).and.(.not.allocated(lines_levelpop)).and.      &
           any(lines_species_fullmolec(1:lines_nr_species)))               &
           why = 'this lines_mode'
@@ -183,6 +193,8 @@ function engine_image(circ,tau,inu0,inu1,pdx,pdy) result(done)
   ! last: the populations, if the image is the engine's
   if(rt_incl_lines.and.(why.eq.'').and.((lines_mode.eq.-3).or.            &
        (lines_mode.eq.-4))) call engine_nlte_fly(why)
+  devpop = .false.
+  if(rt_incl_lines.and.(why.eq.'')) call userdef_tables()
   if(why.ne.'') then
      if(why.ne.'stop') write(stdo,*) 'compute_backend: ',trim(why), &
           '; the image is traced in Fortran'
@@ -253,10 +265,13 @@ function engine_image(circ,tau,inu0,inu1,pdx,pdy) result(done)
           merge(1.d0,0.d0,lines_mode.eq.-1),                             &
           merge(1.d0,0.d0,allocated(lines_microturb)),0.d0,              &
           merge(1.d0,0.d0,allocated(gas_chemspec_numberdens)),            &
-          merge(1.d0,0.d0,(lines_mode.eq.-3).or.(lines_mode.eq.-4))/)
+          merge(1.d0,0.d0,(lines_mode.eq.-3).or.(lines_mode.eq.-4)),      &
+          merge(1.d0,0.d0,rt_incl_lines.and.(lines_profile.eq.1)),        &
+          merge(1.d0,0.d0,devpop)/)
   if(rt_incl_lines.and.(lines_mode.ne.-1).and.allocated(lines_levelpop)) &
        zoom(37) = lines_nrlevels_subset_max
-  if(rt_incl_lines.and.((lines_mode.eq.-3).or.(lines_mode.eq.-4)))         &
+  if(rt_incl_lines.and.((lines_mode.eq.-3).or.(lines_mode.eq.-4).or.     &
+       (lines_mode.eq.-10).or.((lines_mode.eq.-2).and..not.devpop)))     &
        zoom(37) = lines_maxnrlevels
   if(amrray_spheres_nr.gt.0) then
      ! Stars as spheres, and their light at the camera's frequencies
@@ -367,6 +382,102 @@ function engine_image(circ,tau,inu0,inu1,pdx,pdy) result(done)
   camera_subpixeling_npixfine = camera_subpixeling_npixfine + stats(2)
   if(stats(4).ne.0) camera_warn_resolution = .true.
 contains
+  ! The userdef hooks' values per cell, as Fortran gets them per segment:
+  ! the Lorentz widths (Voigt profile) and the populations of lines_mode
+  ! -10 and -2 (-2 also at two points of every cell: if they differ, the
+  ! device hook, or Fortran). why: set if the image must go back.
+  subroutine userdef_tables()
+    double precision :: b1(lines_maxnrlevels),b2(lines_maxnrlevels),p1(3),p2(3)
+    integer :: keep,n
+    logical :: posdep
+    keep = ray_index
+    if(lines_profile.eq.1) then
+       allocate(lorentz(nrcells))
+       userdef_lorentz_is_default = .false.
+       do ic=1,nrcells
+          ray_index = ic
+          lines_ray_temp(1) = gastemp(ic)
+          lines_ray_turb(1) = 1.d-30
+          if(allocated(lines_microturb)) lines_ray_turb(1) = lines_microturb(ic)
+          if(allocated(lines_linelist_eup)) lines_ray_nrdens(:,1) = gas_chemspec_numberdens(:,ic)
+          call userdef_compute_lorentz_delta(ic)
+          lorentz(ic) = lines_ray_lorentz_delta(1)
+       enddo
+       if(userdef_lorentz_is_default) why = 'the Voigt profile without userdef_compute_lorentz_delta'
+       call engine_export_array(field_lorentz_delta,lorentz,1)
+    endif
+    if(lines_mode.eq.-10) then
+       allocate(udpop(lines_maxnrlevels,lines_nr_species,nrcells))
+       udpop = 0.d0
+       userdef_general_levelpop_is_default = .false.
+       do ic=1,nrcells
+          ray_index = ic
+          call userdef_general_compute_levelpop(ic,udpop(:,:,ic))
+       enddo
+       if(userdef_general_levelpop_is_default) why = 'the default userdef_general_compute_levelpop'
+       call engine_export_array(field_levelpop,udpop,lines_maxnrlevels*lines_nr_species)
+    endif
+    if(lines_mode.eq.-2) then
+       allocate(udpop(lines_maxnrlevels,lines_nr_species,nrcells))
+       udpop  = 0.d0
+       posdep = .false.
+       userdef_levelpop_is_default = .false.
+       do ic=1,nrcells
+          ray_index = ic
+          call cell_point(ic,0.3d0,p1)
+          call cell_point(ic,0.7d0,p2)
+          do ispec=1,lines_nr_species
+             if(.not.lines_species_fullmolec(ispec)) cycle
+             n  = lines_nrlevels(ispec)
+             b1 = 0.d0
+             b2 = -1.d0     ! levels the hook leaves alone differ too
+             call userdef_compute_levelpop(ispec,n,ic,p1(1),p1(2),p1(3),  &
+                  gas_chemspec_numberdens(ispec,ic),b1(1:n))
+             call userdef_compute_levelpop(ispec,n,ic,p2(1),p2(2),p2(3),  &
+                  gas_chemspec_numberdens(ispec,ic),b2(1:n))
+             if(any(b1(1:n).ne.b2(1:n))) posdep = .true.
+             udpop(1:n,ispec,ic) = b1(1:n)
+          enddo
+       enddo
+       if(userdef_levelpop_is_default) then
+          why = 'the default userdef_compute_levelpop'
+       elseif(posdep.and.(radmc_engine_has_userdef_levelpop().ne.0)) then
+          devpop = .true.
+       elseif(posdep) then
+          why = 'userdef_compute_levelpop depends on the position in a cell'
+       else
+          call engine_export_array(field_levelpop,udpop,lines_maxnrlevels*lines_nr_species)
+       endif
+    endif
+    ray_index = keep
+  end subroutine userdef_tables
+
+  ! The point at fraction f of cell ic's walls in each coordinate, in
+  ! Cartesian coordinates (as montecarlo_random_pos_in_cell's)
+  subroutine cell_point(ic,f,p)
+    integer :: ic,iddr,ix,iy,iz
+    double precision :: f,p(3),axi(2,3),c(3)
+    if(amr_tree_present) then
+       do iddr=1,3
+          axi(1,iddr) = amr_finegrid_xi(amr_theleafs(ic)%link%ixyzf(iddr),iddr,amr_theleafs(ic)%link%level)
+          axi(2,iddr) = amr_finegrid_xi(amr_theleafs(ic)%link%ixyzf(iddr)+1,iddr,amr_theleafs(ic)%link%level)
+       enddo
+    else
+       call amr_regular_get_ixyz(ic,ix,iy,iz)
+       axi(:,1) = amr_finegrid_xi(ix:ix+1,1,0)
+       axi(:,2) = amr_finegrid_xi(iy:iy+1,2,0)
+       axi(:,3) = amr_finegrid_xi(iz:iz+1,3,0)
+    endif
+    c = axi(1,:) + f*(axi(2,:)-axi(1,:))
+    if(igrid_coord.lt.100) then
+       p = c
+       if(igrid_coord.eq.10) p(1:2) = 0.d0
+       if(igrid_coord.eq.20) p(1) = 0.d0
+    else
+       p = (/c(1)*sin(c(2))*cos(c(3)),c(1)*sin(c(2))*sin(c(3)),c(1)*cos(c(2))/)
+    endif
+  end subroutine cell_point
+
   ! Where the population of level ilev is: its index in the stored subset
   ! (0-based; -1: not stored), or with lines_mode -1 the level
   integer function level(ilev)

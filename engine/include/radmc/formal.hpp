@@ -18,6 +18,10 @@
 #include <radmc/octree.hpp>
 #include <radmc/raytrace.hpp>
 #include <radmc/table.hpp>
+#ifdef RADMC_USERDEF_DEVICE_HEADER // radmc_userdef_levelpop
+                                   // (RADMC_USERDEF_DEVICE)
+#include RADMC_USERDEF_DEVICE_HEADER
+#endif
 
 namespace radmc {
 
@@ -92,7 +96,12 @@ struct Formal {
     TableView<double> llgdown{};
     TableView<int>    active{}, levelup{}, leveldown{};
     CellView<double>  levelpop{}, vel{}, turb{}, ndens{};
-    CellView<double>  maser{};     // lines_mode -3, -4: masers in the cell
+    CellView<double>  maser{}; // lines_mode -3, -4: masers in the cell
+    // the Voigt profile (lines_profile 1) with the cells' Lorentz widths
+    // (userdef_compute_lorentz_delta); populations from the device hook
+    // radmc_userdef_levelpop at each segment's midpoint (lines_mode -2)
+    bool              voigt = false, devpop = false;
+    CellView<double>  lorentz{};
     int               nsubmax = 0; // levelpop: (nsubmax, nspec) per cell
     int              *flags   = nullptr;
     RADMC_HD int      nspec() const { return rho.ncomp; }
@@ -108,7 +117,7 @@ constexpr int max_line_species = 16;
 // profile is exactly 0
 struct LineSeg {
     double temp, turb, dopp, pf[max_line_species], av[max_line_species],
-        far[max_line_species];
+        far[max_line_species], mid[3];
 };
 
 RADMC_HD LineSeg line_seg(const Formal &f,
@@ -135,7 +144,8 @@ RADMC_HD LineSeg line_seg(const Formal &f,
         const double vz = ct * v[0] - st * v[1];
         d               = vx * dir[0] + vy * dir[1] + vz * dir[2];
     }
-    g.dopp              = d / cc;
+    g.dopp = d / cc;
+    for (int k = 0; k < 3; ++k) g.mid[k] = 0.5 * (p1[k] + p0[k]);
     constexpr double kk = 1.3807e-16;
     for (int s = 0; s < f.ld.nspec(); ++s) {
         g.av[s]   = std::sqrt(g.turb * g.turb + 2 * kk * g.temp / f.umass(s));
@@ -173,13 +183,24 @@ RADMC_HD void add_lines(const Formal &f,
         const int    s = f.active(0, k), l = f.active(1, k);
         const double n0 = f.nu0(l, s), av = g.av[s];
         const double dnu = nu - n0 - g.dopp * n0;
-        if (std::fabs(dnu) > g.far[s] * n0) continue;
+        // the Gaussian's terms there are exactly 0; Voigt's wings are not
+        if (!f.voigt && std::fabs(dnu) > g.far[s] * n0) continue;
         const double x = cc * dnu / (n0 * av);
-        if (x * x > 746) continue;
+        if (!f.voigt && x * x > 746) continue;
         double nup, ndown, gratio;
         if (f.ld.fullmolec(s)) {
             const int u = f.levelup(l, s) - 1, w = f.leveldown(l, s) - 1;
             auto      pop = [&](int i, int lev) {
+#ifdef RADMC_USERDEF_DEVICE_HEADER
+                if (f.devpop) // 1-based, as userdef_compute_levelpop's
+                    return radmc_userdef_levelpop(s + 1,
+                        lev + 1,
+                        c + 1,
+                        g.mid[0],
+                        g.mid[1],
+                        g.mid[2],
+                        f.ndens(c, s));
+#endif
                 if (f.ltefly) {
                     const double dek =
                         hck * (f.ld.energy(lev, s) - f.ld.energy(0, s));
@@ -199,7 +220,12 @@ RADMC_HD void add_lines(const Formal &f,
                      f.llgdown(l, s);
             gratio = f.llgup(l, s) / f.llgdown(l, s);
         }
-        const double phi = std::exp(-(x * x)) * cc / (av * n0 * sqrtpi);
+        double phi;
+        if (f.voigt) { // Fortran's case(1)
+            const double alpha = cc / av / n0;
+            const double y     = alpha * f.lorentz(c);
+            phi = (alpha / sqrtpi) * voigt_humlicek(alpha * dnu, y);
+        } else phi = std::exp(-(x * x)) * cc / (av * n0 * sqrtpi);
         j                = j + const1 * n0 * phi * f.aud(l, s) * nup;
         const double bud = f.aud(l, s) * const2 / (n0 * n0 * n0);
         const double bdu = bud * gratio;

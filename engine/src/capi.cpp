@@ -113,6 +113,14 @@ extern "C" int radmc_engine_set_octree(int nnodes,
     } catch (const std::exception &) { return 1; }
 }
 
+extern "C" int radmc_engine_has_userdef_levelpop() {
+#ifdef RADMC_USERDEF_DEVICE_HEADER
+    return 1;
+#else
+    return 0;
+#endif
+}
+
 extern "C" int radmc_engine_set_field(int field,
     const double                         *a,
     long long                             ncells,
@@ -355,6 +363,8 @@ radmc::Formal on_device(radmc::Formal f,
             f.levelpop = md.field[RADMC_FIELD_LEVELPOP].device();
         if (f.ndens.data) f.ndens = md.field[RADMC_FIELD_N_MOLEC].device();
         if (f.maser.data) f.maser = md.field[RADMC_FIELD_NLTE_MASER].device();
+        if (f.lorentz.data)
+            f.lorentz = md.field[RADMC_FIELD_LORENTZ_DELTA].device();
     }
     return f;
 }
@@ -763,6 +773,12 @@ int render_image(const double *cam,
                 f.levelpop = fl(RADMC_FIELD_LEVELPOP);
             if (zoom[37] != 0) f.ndens = fl(RADMC_FIELD_N_MOLEC);
             if (zoom[38] != 0) f.maser = fl(RADMC_FIELD_NLTE_MASER);
+            if ((f.voigt = zoom[39] != 0))
+                f.lorentz = fl(RADMC_FIELD_LORENTZ_DELTA);
+            if ((f.devpop = zoom[40] != 0) &&
+                !radmc_engine_has_userdef_levelpop())
+                throw std::runtime_error(
+                    "no device hook radmc_userdef_levelpop");
             if (f.ld.nspec() > radmc::max_line_species)
                 throw std::runtime_error("too many line species");
             f.flags = lflags;

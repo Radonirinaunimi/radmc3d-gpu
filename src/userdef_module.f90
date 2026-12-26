@@ -162,6 +162,7 @@ end subroutine userdef_action
 subroutine userdef_compute_lorentz_delta(ray_index)
   implicit none
   integer :: ray_index
+  userdef_lorentz_is_default = .true.   ! remove this line in your own hook
 end subroutine userdef_compute_lorentz_delta
 
 
@@ -181,6 +182,7 @@ subroutine userdef_compute_levelpop(ispec,nlevels,index,x,y,z, &
   implicit none
   integer :: ispec,nlevels,index
   double precision :: x,y,z,numberdens,levelpop(nlevels)
+  userdef_levelpop_is_default = .true.   ! remove this line in your own hook
 end subroutine userdef_compute_levelpop
 
 !------------------------------------------------------------------------
@@ -192,6 +194,7 @@ subroutine userdef_general_compute_levelpop(ray_index, levelpop)
   implicit none
   integer :: ray_index
   double precision :: levelpop(1:lines_nrlevels_subset_max,1:lines_nr_species)
+  userdef_general_levelpop_is_default = .true.   ! remove this line in your own hook
 end subroutine userdef_general_compute_levelpop
 
 

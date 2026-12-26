@@ -3,12 +3,98 @@
 #pragma once
 
 #include <cmath>
+#include <complex>
 #include <radmc/field.hpp>
 #include <radmc/hunt.hpp>
 #include <radmc/launch.hpp>
 #include <radmc/table.hpp>
 
 namespace radmc {
+
+// Complex arithmetic as gfortran does it (-fcx-fortran-rules): products
+// without NaN recovery, quotients by Smith's range reduction, a real
+// operand without its zero imaginary part
+struct Cplx {
+    double re, im;
+};
+RADMC_HD Cplx operator*(Cplx a, Cplx b) {
+    return {a.re * b.re - a.im * b.im, a.re * b.im + a.im * b.re};
+}
+RADMC_HD Cplx operator*(Cplx a, double r) { return {a.re * r, a.im * r}; }
+RADMC_HD Cplx operator+(double r, Cplx a) { return {r + a.re, a.im}; }
+RADMC_HD Cplx operator-(double r, Cplx a) { return {r - a.re, -a.im}; }
+RADMC_HD Cplx operator/(Cplx a, Cplx b) {
+    if (std::fabs(b.re) < std::fabs(b.im)) {
+        const double t = b.re / b.im, d = b.re * t + b.im;
+        return {(a.re * t + a.im) / d, (a.im * t - a.re) / d};
+    }
+    const double t = b.im / b.re, d = b.im * t + b.re;
+    return {(a.im * t + a.re) / d, (a.im - a.re * t) / d};
+}
+RADMC_HD Cplx cexp(Cplx a) { // libm's cexp: exp(re) (cos im, sin im)
+#if defined(__CUDA_ARCH__)
+    const double e = std::exp(a.re);
+    return {e * std::cos(a.im), e * std::sin(a.im)};
+#else
+    const std::complex<double> z = std::exp(std::complex<double>(a.re, a.im));
+    return {z.real(), z.imag()};
+#endif
+}
+
+// voigt_humlicek of lines_module (Humlicek 1982). Its constants are
+// single precision (REAL literals), and so is its argument: cmplx(y,-x)
+// has no KIND.
+RADMC_HD double voigt_humlicek(double x, double y) {
+    if (y == 0) return std::exp(-(x * x));
+    auto       f  = [](float v) { return double(v); };
+    const Cplx t  = {f(float(y)), f(float(-x))};
+    auto       a1 = [&](Cplx t) { return t * f(.5641896f) / (.5 + t * t); };
+    auto       a2 = [&](Cplx t, Cplx u) {
+        return t * (f(1.410474f) + u * f(.5641896f)) / (.75 + u * (3. + u));
+    };
+    auto a3 = [&](Cplx t) {
+        return (f(16.4955f) +
+                   t * (f(20.20933f) +
+                           t * (f(11.96482f) +
+                                   t * (f(3.778987f) + t * f(0.5642236f))))) /
+               (f(16.4955f) +
+                   t * (f(38.82363f) +
+                           t * (f(39.27121f) +
+                                   t * (f(21.69274f) +
+                                           t * (f(6.699398f) + t)))));
+    };
+    auto a4 = [&](Cplx t, Cplx u) {
+        return t *
+               (f(36183.31f) -
+                   u * (f(3321.99f) -
+                           u * (f(1540.787f) -
+                                   u * (f(219.031f) -
+                                           u * (f(35.7668f) -
+                                                   u * (f(1.320522f) -
+                                                           u * f(.56419f))))))) /
+               (f(32066.6f) -
+                   u * (f(24322.8f) -
+                           u * (f(9022.23f) -
+                                   u * (f(2186.18f) -
+                                           u * (f(364.219f) -
+                                                   u * (f(61.5704f) -
+                                                           u * (f(1.84144f) -
+                                                                   u)))))));
+    };
+    const double s = std::fabs(x) + y;
+    Cplx         z;
+    if (y > 15) z = a1(t);
+    else if (y >= 5.5) z = s >= 15 ? a1(t) : a2(t, t * t);
+    else if (y > 0.75) z = s >= 15 ? a1(t) : s < 5.5 ? a3(t) : a2(t, t * t);
+    else if (s >= 15) z = a1(t);
+    else if (s >= 5.5) z = a2(t, t * t);
+    else if (y >= 0.195 * std::fabs(x) - 0.176) z = a3(t);
+    else {
+        const Cplx u = t * t, e = cexp(u), w = a4(t, u);
+        z = {e.re - w.re, e.im - w.im};
+    }
+    return z.re;
+}
 
 // bplanck of rtglobal_module
 RADMC_HD double bplanck(double temp, double nu) {

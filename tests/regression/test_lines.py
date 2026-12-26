@@ -1,8 +1,9 @@
 """Level populations on the engine == Fortran's (calcpop writepop)."""
 
+import conftest
 import numpy as np
 import pytest
-from conftest import BACKEND, prepare, run
+from conftest import BACKEND, prepare, run, userdef_build
 from test_image import compare
 from test_xcheck import OCTREES, SPHER, linelist, write_grid, write_octree
 
@@ -449,7 +450,15 @@ LINE_IMAGES = [
             "stops": "Temperature out of range",
         },
     ),
-    (R3, C, {"inp": {"lines_profile": 1}, "fortran": "the Voigt profile"}),
+    (
+        R3,
+        C,
+        {
+            "inp": {"lines_profile": 1},
+            "fortran": "the Voigt profile without "
+            "userdef_compute_lorentz_delta",
+        },
+    ),
     (R3, C + " doppcatch", {"fortran": "doppler catching"}),
     (R3, C + " secondorder", {"fortran": "second-order images with lines"}),
 ]
@@ -474,6 +483,12 @@ def fly(grid, mode, **kw):
 
 CN = "image iline 2 widthkms 2 linenlam 8 incl 50 phi 20 npix 12"
 LINE_IMAGES += [
+    # the default (empty) hooks: Fortran reads what nothing set
+    (
+        fly("cart", -2),
+        CN,
+        {"fortran": "the default userdef_compute_levelpop"},
+    ),
     (fly("cart", -3), CN, {"warns": "asering"}),
     # rays only through cells without masers (others have): no warning
     (
@@ -514,3 +529,93 @@ def test_line_image(model, command, keys, radmc3d, tmp_path):
     partition table (warning; Fortran stops). Handed back: the Voigt
     profile, doppcatch, second order."""
     compare(radmc3d, model, command, keys, tmp_path)
+
+
+# Hooks for lines: a Lorentz width per cell (Voigt's regions y < 0.75 to
+# > 15, with the temperature Fortran sets before the call), the
+# populations of lines_mode -10, and of -2: cell-local, or with the
+# command-line option examplecomlinopt depending on the position (then
+# the device hook below, the same formula)
+HOOKS = {
+    # lines_mode -10 reads no line data: the model does
+    "userdef_prep_model": """
+subroutine userdef_prep_model()
+  implicit none
+  if(lines_mode.eq.-10) call read_linedata(1)
+end subroutine userdef_prep_model""",
+    "userdef_compute_levelpop": """
+subroutine userdef_compute_levelpop(ispec,nlevels,index,x,y,z, &
+                                    numberdens,levelpop)
+  implicit none
+  integer :: ispec,nlevels,index,ilev
+  double precision :: x,y,z,numberdens,levelpop(nlevels),w
+  w = 1.d0
+  if(userdef_examplevariable.eq.1) w = 1.d0/(1.d0+(x*x+y*y+z*z)/1d28)
+  do ilev=1,nlevels
+     levelpop(ilev) = numberdens*w/dble(ilev*ilev)
+  enddo
+end subroutine userdef_compute_levelpop""",
+    "userdef_general_compute_levelpop": """
+subroutine userdef_general_compute_levelpop(ray_index, levelpop)
+  implicit none
+  integer :: ray_index,ilev
+  double precision :: &
+       levelpop(1:lines_nrlevels_subset_max,1:lines_nr_species)
+  do ilev=1,lines_nrlevels_subset_max
+     levelpop(ilev,1) = 1d-3*exp(-0.2d0*ilev)* &
+          (1.d0+gastemp(ray_index)/100.d0)
+  enddo
+end subroutine userdef_general_compute_levelpop""",
+    "userdef_compute_lorentz_delta": """
+subroutine userdef_compute_lorentz_delta(ray_index)
+  implicit none
+  integer :: ray_index
+  lines_ray_lorentz_delta(1) = 1d4*3.d0**mod(ray_index,7)* &
+       (1.d0+lines_ray_temp(1)/300.d0)
+end subroutine userdef_compute_lorentz_delta""",
+}
+DEVICE = """
+RADMC_HD double radmc_userdef_levelpop(int, int ilevel, int, double x,
+    double y, double z, double numberdens) {
+    const double w = 1.0 / (1.0 + (x * x + y * y + z * z) / 1e28);
+    return numberdens * w / double(ilevel * ilevel);
+}
+"""
+CW = "image iline 2 widthkms 8 linenlam 16 incl 50 phi 20 npix 12"
+
+
+@pytest.mark.userdef
+def test_userdef_lines(tmp_path):
+    """The hooks of line images, from a model's userdef_module.f90: the
+    Voigt profile (userdef_compute_lorentz_delta per cell; stored and
+    on-the-fly LTE populations, LVG), lines_mode -10
+    (userdef_general_compute_levelpop per cell), -2 (userdef_compute_
+    levelpop: per cell if it does not depend on the position, else the
+    C++ device hook radmc_userdef_levelpop per segment). Bitwise on cpu."""
+    m = (conftest.ROOT / "src" / "userdef_module.f90").read_text()
+    for name, code in HOOKS.items():
+        i = m.index(f"subroutine {name}(")
+        code = code.lstrip("\n")
+        j = m.index(f"end subroutine {name}") + len(f"end subroutine {name}")
+        m = m[:i] + code + m[j:]
+    (tmp_path / "userdef_module.f90").write_text(m)
+    (tmp_path / "device.hpp").write_text(DEVICE)
+    radmc3d = userdef_build(
+        tmp_path / "userdef_module.f90",
+        tmp_path / "build",
+        tmp_path / "device.hpp",
+    )
+    sub = {"lines_autosubset": 0}
+    cases = [
+        (fly("cart", 1), CW, {"inp": {"lines_profile": 1}}),
+        (fly("cart", -1), CW, {"inp": {"lines_profile": 1}}),
+        (fly("cart", -3), CW, {"inp": {"lines_profile": 1}}),
+        (fly("cart3d", 1), CW, {"inp": {"lines_profile": 1}}),
+        (fly("cart", -10), CN, {"inp": sub}),
+        (fly("cart", -2), CN, {}),
+        (fly("cart", -2), CN + " examplecomlinopt", {}),
+        (fly("spher3dx", -2), CN + " examplecomlinopt", {}),
+    ]
+    for k, (model, cmd, keys) in enumerate(cases):
+        (tmp_path / str(k)).mkdir()
+        compare(radmc3d, model, cmd, keys, tmp_path / str(k))

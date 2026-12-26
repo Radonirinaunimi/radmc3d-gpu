@@ -35,11 +35,12 @@ def pytest_configure(config):
     if gpus[0] and worker.startswith("gw"):
         os.environ["CUDA_VISIBLE_DEVICES"] = gpus[int(worker[2:]) % len(gpus)]
     # Share the cores between the workers: thousands of OpenBLAS and OpenMP
-    # threads exhaust the process limit and crash programs at random
+    # threads exhaust the process limit and crash programs at random. The
+    # cores this process may use: a machine can show more (CPU quotas)
     if worker:
         n = int(os.environ.get("PYTEST_XDIST_WORKER_COUNT", "1"))
         os.environ["OPENBLAS_NUM_THREADS"] = "1"
-        os.environ["OMP_NUM_THREADS"] = str(max(1, os.cpu_count() // n))
+        os.environ["OMP_NUM_THREADS"] = str(max(1, PROCS // n))
     markers = (
         "fortran stats mctherm image sed lines scattering polarization "
         "multispecies spherical amr layers thermbc userdef"

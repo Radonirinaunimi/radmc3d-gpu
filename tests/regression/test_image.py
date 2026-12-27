@@ -533,6 +533,9 @@ def compare(radmc3d, model, command, keys, tmp_path):
     else:
         a, b = (np.array(out[k].split(), float) for k in ("fortran", engine))
         # Q and U cancel to ~1e-9 of I in places, where exp's rounding
-        # grows: there 1e-12 of the image's largest intensity (all < 1)
-        floor = 1e-12 * np.abs(a[np.abs(a) < 1]).max(initial=0)
+        # grows: there 1e-12 of the image's largest intensity (all < 1);
+        # (keys "cuda_floor": a case's own, see where it is set)
+        floor = keys.get("cuda_floor", 1e-12) * np.abs(a[np.abs(a) < 1]).max(
+            initial=0
+        )
         np.testing.assert_allclose(b, a, rtol=1e-12, atol=floor)

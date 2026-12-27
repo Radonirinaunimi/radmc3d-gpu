@@ -319,6 +319,7 @@ radmc::Formal on_device(radmc::Formal f,
              &f.apara,
              &f.vsnu,
              &f.vanu,
+             &f.vline,
              &f.spheres.s,
              &f.starlight})
         dc.copy(*t);
@@ -779,6 +780,11 @@ int render_image(const double *cam,
                 !radmc_engine_has_userdef_levelpop())
                 throw std::runtime_error(
                     "no device hook radmc_userdef_levelpop");
+            if ((f.dopp = zoom[41] != 0)) {
+                f.vline    = md.table[RADMC_TABLE_VERTEX_LINE].view();
+                f.dopp_res = zoom[42], f.widthmargin = zoom[43];
+                f.lorentz0 = zoom[44];
+            }
             if (f.ld.nspec() > radmc::max_line_species)
                 throw std::runtime_error("too many line species");
             f.flags = lflags;

@@ -398,6 +398,7 @@ def maser(d):
 
 
 R3 = "run_lines_lte_3d_1"
+DC = {"inp": {"catch_doppler_resolution": 0.02}}  # sub-steps (0.2: none in R3)
 C = "image iline 2 widthkms 3 linenlam 12 incl 60 phi 30 npix 16"
 LINE_IMAGES = [
     (R3, C, {}),
@@ -459,8 +460,36 @@ LINE_IMAGES = [
             "userdef_compute_lorentz_delta",
         },
     ),
-    (R3, C + " doppcatch", {"fortran": "doppler catching"}),
-    (R3, C + " secondorder", {"fortran": "second-order images with lines"}),
+    # Doppler catching (second order, sub-steps where a line shifts across
+    # a channel), and where Fortran stops on more than 10000 of them
+    (R3, C + " doppcatch", {}),
+    (R3, C + " doppcatch stokes", {}),
+    # nostar: Fortran's star rays would warn too
+    (
+        R3,
+        C + " doppcatch nostar",
+        {"inp": {"lines_mode": 50}, "setup": maser, "warns": "masering"},
+    ),
+    (R3, C + " doppcatch tracetau", DC),
+    (R3, "tausurf 1 iline 2 widthkms 3 linenlam 6 incl 60 npix 16 dcatch", DC),
+    (R3, C + " doppcatch", {"inp": {"lines_mode": -1}}),
+    # cuda: 5e-12 of the maximum; the second-order step's
+    # e1 = dtau - (1 - exp(-dtau)) cancels for small dtau, so the device's
+    # exp (its last bit) grows (one ulp of it on cpu: 1e-9)
+    (R3, C + " doppcatch", {"setup": with_linelist(), "cuda_floor": 1e-10}),
+    (R3, C + " doppcatch", DC),
+    (R3, C + " doppcatch stokes", DC),
+    (
+        R3,
+        C + " doppcatch",
+        {
+            "inp": {"catch_doppler_resolution": 1e-5},
+            "stops": "10000 refinement",
+        },
+    ),
+    # second order: the lines are in Fortran's values at the corners
+    (R3, C + " secondorder", {}),
+    (R3, C + " secondorder", {"inp": {"lines_mode": -1}}),
 ]
 
 
@@ -483,6 +512,12 @@ def fly(grid, mode, **kw):
 
 CN = "image iline 2 widthkms 2 linenlam 8 incl 50 phi 20 npix 12"
 LINE_IMAGES += [
+    (fly("cart3d", -3), CN + " secondorder", {}),
+    (fly("spher3dx", 1), CN + " secondorder", {}),
+    (fly("cart3d", -3), CN + " doppcatch", {}),
+    # a tau surface inside sub-steps (R3 is too thin)
+    (fly("cart3d", -3), "tausurf 0.1" + CN[5:] + " dcatch", {}),
+    (fly("spher3dx", 1), CN + " doppcatch", {}),
     # the default (empty) hooks: Fortran reads what nothing set
     (
         fly("cart", -2),
@@ -526,8 +561,9 @@ def test_line_image(model, command, keys, radmc3d, tmp_path):
     the fly (lines_mode -1), of linelist species (their partition function
     per segment; three overlapping lines), from a file that masers
     (Fortran's warning); temperatures below and beyond the linelist's
-    partition table (warning; Fortran stops). Handed back: the Voigt
-    profile, doppcatch, second order."""
+    partition table (warning; Fortran stops); second order and Doppler
+    catching (sub-steps, Fortran's stop on too many). Handed back: Voigt
+    without userdef_compute_lorentz_delta, the default -2 hook."""
     compare(radmc3d, model, command, keys, tmp_path)
 
 
@@ -610,6 +646,7 @@ def test_userdef_lines(tmp_path):
         (fly("cart", 1), CW, {"inp": {"lines_profile": 1}}),
         (fly("cart", -1), CW, {"inp": {"lines_profile": 1}}),
         (fly("cart", -3), CW, {"inp": {"lines_profile": 1}}),
+        (fly("cart3d", 1), CW + " doppcatch", {"inp": {"lines_profile": 1}}),
         (fly("cart3d", 1), CW, {"inp": {"lines_profile": 1}}),
         (fly("cart", -10), CN, {"inp": sub}),
         (fly("cart", -2), CN, {}),

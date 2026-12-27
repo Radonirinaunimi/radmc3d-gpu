@@ -69,7 +69,7 @@ function engine_image(circ,tau,inu0,inu1,pdx,pdy) result(done)
           inu0,inu1,freq,i0,kappa_a,kappa_s,scat,nsrc,image,stats,msg,len) &
           bind(c)
        import :: c_int, c_long_long, c_double, c_char
-       real(c_double) :: cam(17),zoom(41),freq(*),i0(*),kappa_a(*)
+       real(c_double) :: cam(17),zoom(45),freq(*),i0(*),kappa_a(*)
        real(c_double) :: kappa_s(*),scat(*),image(*)
        integer(c_int) :: pix(3)
        integer(c_int), value :: nfreq,inu0,inu1,nsrc,len
@@ -80,7 +80,7 @@ function engine_image(circ,tau,inu0,inu1,pdx,pdy) result(done)
           nfreq,inu0,inu1,freq,i0,kappa_a,kappa_s,scat,nsrc,image,xyz,    &
           stats,msg,len) bind(c)
        import :: c_int, c_long_long, c_double, c_char
-       real(c_double) :: cam(17),zoom(41),freq(*),i0(*),kappa_a(*)
+       real(c_double) :: cam(17),zoom(45),freq(*),i0(*),kappa_a(*)
        real(c_double) :: kappa_s(*),scat(*),image(*),xyz(*)
        integer(c_int) :: pix(3)
        integer(c_int), value :: nfreq,inu0,inu1,nsrc,len
@@ -91,7 +91,7 @@ function engine_image(circ,tau,inu0,inu1,pdx,pdy) result(done)
           nfreq,inu0,inu1,freq,i0,kappa_a,kappa_s,scat,nsrc,image,stats, &
           msg,len) bind(c)
        import :: c_int, c_long_long, c_double, c_char
-       real(c_double) :: cam(17),pxy(*),zoom(41),freq(*),i0(*),kappa_a(*)
+       real(c_double) :: cam(17),pxy(*),zoom(45),freq(*),i0(*),kappa_a(*)
        real(c_double) :: kappa_s(*),scat(*),image(*)
        integer(c_int), value :: n,nfreq,inu0,inu1,nsrc,len
        integer(c_long_long) :: stats(8)
@@ -100,7 +100,7 @@ function engine_image(circ,tau,inu0,inu1,pdx,pdy) result(done)
   end interface
   character(len=256,kind=c_char) :: msg
   character(len=80) :: why
-  double precision :: cam(17),zoom(41),i0(camera_nrfreq,4),none(1)
+  double precision :: cam(17),zoom(45),i0(camera_nrfreq,4),none(1)
   ! per cell: the Lorentz widths, the populations of the userdef hooks
   double precision, allocatable :: lorentz(:), udpop(:,:,:)
   logical :: devpop
@@ -114,6 +114,10 @@ function engine_image(circ,tau,inu0,inu1,pdx,pdy) result(done)
   integer, parameter :: t_vertex_snu=55, t_vertex_anu=56, it_cell_corners=4
   ! RADMC_TABLE_CAM_STARLIGHT
   integer, parameter :: t_cam_starlight=57
+  ! RADMC_TABLE_VERTEX_LINE
+  integer, parameter :: t_vertex_line=71
+  double precision, allocatable :: vline(:,:)
+  double precision :: lorentz0
   double precision, allocatable :: starlight(:,:)
   integer :: istar
   integer, allocatable :: act(:,:)
@@ -134,7 +138,6 @@ function engine_image(circ,tau,inu0,inu1,pdx,pdy) result(done)
      if((.not.tau).and.(camera_tracemode.eq.-1)) why = 'second-order tracecolumn'
   endif
   if(rt_incl_lines) then
-     if(camera_secondorder) why = 'second-order images with lines'
      if(rt_incl_userdef_srcalp.or.(incl_stellarsrc.ne.0)) &
           why = 'lines with stellar sources or userdef_srcalp'
      ! stored populations (none for linelist species), or LTE or non-LTE
@@ -147,7 +150,9 @@ function engine_image(circ,tau,inu0,inu1,pdx,pdy) result(done)
           why = 'this lines_mode'
      if(lines_nr_species.gt.16) why = 'more than 16 line species'
   endif
-  if(camera_catch_doppler_line) why = 'doppler catching'   ! (second order)
+  if(camera_catch_doppler_line) then
+     if(sources_vertex_lines_nractivetot.gt.8) why = 'doppler catching with more than 8 active lines'
+  endif
   if(incl_thermbc.ne.0) why = 'thermal boundaries'
   ! Fortran reads sources_dustdens, unallocated without dust
   if((.not.rt_incl_dust).and.(dust_nr_species.gt.0).and.(.not.tau).and. &
@@ -193,7 +198,9 @@ function engine_image(circ,tau,inu0,inu1,pdx,pdy) result(done)
   ! last: the populations, if the image is the engine's
   if(rt_incl_lines.and.(why.eq.'').and.((lines_mode.eq.-3).or.            &
        (lines_mode.eq.-4))) call engine_nlte_fly(why)
-  devpop = .false.
+  devpop   = .false.
+  lorentz0 = 0.d0
+  if(camera_catch_doppler_line.and.(lines_profile.eq.1)) lorentz0 = lines_ray_lorentz_delta(1)
   if(rt_incl_lines.and.(why.eq.'')) call userdef_tables()
   if(why.ne.'') then
      if(why.ne.'stop') write(stdo,*) 'compute_backend: ',trim(why), &
@@ -267,7 +274,9 @@ function engine_image(circ,tau,inu0,inu1,pdx,pdy) result(done)
           merge(1.d0,0.d0,allocated(gas_chemspec_numberdens)),            &
           merge(1.d0,0.d0,(lines_mode.eq.-3).or.(lines_mode.eq.-4)),      &
           merge(1.d0,0.d0,rt_incl_lines.and.(lines_profile.eq.1)),        &
-          merge(1.d0,0.d0,devpop)/)
+          merge(1.d0,0.d0,devpop),                                       &
+          merge(1.d0,0.d0,camera_catch_doppler_line),                    &
+          camera_catch_doppler_resolution,lines_widthmargin,lorentz0/)
   if(rt_incl_lines.and.(lines_mode.ne.-1).and.allocated(lines_levelpop)) &
        zoom(37) = lines_nrlevels_subset_max
   if(rt_incl_lines.and.((lines_mode.eq.-3).or.(lines_mode.eq.-4).or.     &
@@ -292,6 +301,17 @@ function engine_image(circ,tau,inu0,inu1,pdx,pdy) result(done)
           amr_nr_vertices_max,1)
      if(amr_tree_present) call engine_put_itable(it_cell_corners,          &
           amr_cell_corners,8,nrcells)
+  endif
+  if(camera_catch_doppler_line) then
+     ! and the line state there
+     nact = sources_vertex_lines_nractivetot
+     allocate(vline(amr_nr_vertices_max,3+2*nact))
+     vline(:,1) = sources_vertex_doppler
+     vline(:,2) = sources_vertex_turb
+     vline(:,3) = sources_vertex_temp
+     vline(:,4:3+nact) = transpose(sources_vertex_line_nup(1:nact,:))
+     vline(:,4+nact:3+2*nact) = transpose(sources_vertex_line_ndown(1:nact,:))
+     call engine_put_table(t_vertex_line,vline,amr_nr_vertices_max,3+2*nact)
   endif
   i0   = 0.d0
   if(incl_extlum.ne.0) then
@@ -372,7 +392,7 @@ function engine_image(circ,tau,inu0,inu1,pdx,pdy) result(done)
      ! A temperature beyond a partition table: Fortran stops, with its
      ! message
      write(stdo,*) 'compute_backend: a gas temperature beyond a partition', &
-          ' function; the image is traced in Fortran'
+          ' function or too many Doppler-catching steps; the image is traced in Fortran'
      done = .false.
      return
   endif
@@ -390,7 +410,9 @@ contains
     double precision :: b1(lines_maxnrlevels),b2(lines_maxnrlevels),p1(3),p2(3)
     integer :: keep,n
     logical :: posdep
+    double precision :: keepl
     keep = ray_index
+    if(lines_profile.eq.1) keepl = lines_ray_lorentz_delta(1)
     if(lines_profile.eq.1) then
        allocate(lorentz(nrcells))
        userdef_lorentz_is_default = .false.
@@ -450,6 +472,7 @@ contains
        endif
     endif
     ray_index = keep
+    if(lines_profile.eq.1) lines_ray_lorentz_delta(1) = keepl   ! Doppler catching reads it
   end subroutine userdef_tables
 
   ! The point at fraction f of cell ic's walls in each coordinate, in

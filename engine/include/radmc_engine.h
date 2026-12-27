@@ -209,6 +209,9 @@ enum {
                                    npartmax, nspec) */
     RADMC_TABLE_LINE_COLL_RATE, /* lines_collisions_rates(ntempmax,
                                    ntransmax, npartmax, nspec) */
+    /* Doppler catching (second order): sources_vertex_doppler, _turb,
+       _temp, then the active lines' sources_vertex_line_nup and _ndown */
+    RADMC_TABLE_VERTEX_LINE, /* (nvertices_max, 3 + 2 nactive) */
     RADMC_NTABLES
 };
 enum {
@@ -343,7 +346,9 @@ int radmc_engine_run_mono(int inu,
    a ray crosses a cell with masers), 1 for the Voigt profile (then
    LORENTZ_DELTA), 1 for populations from the device hook
    radmc_userdef_levelpop (lines_mode -2; see
-   radmc_engine_has_userdef_levelpop). freq;
+   radmc_engine_has_userdef_levelpop), then for Doppler catching 1 (then
+   VERTEX_LINE), camera_catch_doppler_resolution, lines_widthmargin and
+   lines_ray_lorentz_delta(1). freq;
    i0 (nfreq, ns) the initial
    intensity; kappa_a, kappa_s (nfreq, nspec) as
    sources_dustkappa_a, _s; scat (nsrc, nrcellsmax, ns): the scattering

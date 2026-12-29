@@ -71,7 +71,7 @@ mpirun -n 4 build-mpi/radmc3d mctherm
 
 Open MPI 4 also starts a helper process (`orted`) for each run, which counts against the process limits of shared machines and containers. So:
 
-- **Many separate models** (parameter studies, pipelines that call `radmc3d` once per model): use the build **without** MPI (the default, `RADMC_MPI=OFF`), and run the models side by side.
+- **Many separate models** (parameter studies, pipelines that call `radmc3d` once per model): use the build **without** MPI (the default, `RADMC_MPI=OFF`), and run the models side by side, best with `radmc3d farm` (see [Running many models](#running-many-models)).
 - **One large model** spread over several GPUs or nodes: use the MPI build under `mpirun` or `srun`.
 
 Install them under different prefixes, so that the two `radmc3d` executables do not overwrite each other:
@@ -84,6 +84,20 @@ cmake -S . -B build-mpi -G Ninja -DRADMC_MPI=ON && cmake --build build-mpi -j &&
 Then `~/radmc3d/bin/radmc3d` is the build without MPI, and `~/radmc3d-mpi/bin/radmc3d` the MPI build. The `RADMC_MPI` line of the summary that `cmake` prints when it configures (e.g. `RADMC_MPI : ON 3.1`) tells which one a build directory holds.
 
 If `mpirun` hangs before printing anything, even `mpirun -n 1 hostname`, the hardware probe of Open MPI (hwloc) may be waiting for an X display: a service on a TCP port 6000–6009 that does not answer. `export HWLOC_COMPONENTS=-gl` turns that probe off.
+
+### Running many models
+
+`radmc3d farm models.txt` runs a list of models in one process, so that the process, MPI and the GPU start once rather than once per model. Each line of `models.txt` is a model's directory (relative to where `radmc3d` starts) and its commands:
+
+```text
+# directory   commands
+model0001     image iline 2 widthkms 5 linenlam 100
+model0002     calcpop writepop
+```
+
+- Each model runs as `cd model0001; radmc3d image iline 2 ...` would and writes the same files. What it prints goes to `radmc3d.out` in its directory; the screen gets a line when a model starts and when it is done.
+- `radmc3d farm models.txt k n` is worker `k` of `n` (`k` = 0 to `n`−1): it takes the models `k`, `k+n`, `k+2n`, ... Start several workers per GPU, e.g. `CUDA_VISIBLE_DEVICES=0 radmc3d farm models.txt 0 4 &` up to `3 4`. Under `mpirun` (MPI build), each rank is such a worker on its own GPU.
+- A finished model gets a file `radmc3d_farm.done` and is skipped when the farm runs again. A model whose input makes `radmc3d` stop ends the farm: fix it and run the farm again.
 
 ### Checking a build
 

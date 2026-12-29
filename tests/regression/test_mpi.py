@@ -95,3 +95,20 @@ def test_child_mode_runs_on_one_rank(radmc3d, tmp_path):
     assert r.returncode != 0
     out = (d / "radmc3d.out").read_text()
     assert "child process runs on one MPI rank" in out
+
+
+def test_farm_on_ranks(radmc3d, tmp_path):
+    """mpirun -n 4 radmc3d farm: rank r runs the models r, r+4, ... alone;
+    each model's files are those of its own run (test_farm)"""
+    from test_farm import FARM, farm_lines, farm_models, same_model
+
+    cmd = mpirun(radmc3d)
+    d = tmp_path / "ranks"
+    pristine, printed = farm_models(radmc3d, tmp_path)
+    shutil.copytree(pristine, d)
+    (d / "models.txt").write_text(farm_lines(radmc3d, FARM))
+    out = run([*cmd, radmc3d, "farm", "models.txt"], d, check=True).stdout
+    assert out.count(" done\n") == len(FARM), out
+    assert "MPI ranks:" not in out
+    for n in FARM:
+        same_model(tmp_path / "own" / n, d / n, printed[n])

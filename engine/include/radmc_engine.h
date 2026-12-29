@@ -20,6 +20,13 @@ void radmc_engine_mpi_start(int *rank, int *size);
 /* Ends MPI, if it was started. */
 void radmc_engine_mpi_stop(void);
 
+/* Forgets the model (grid, fields, tables): before a farm's next model. */
+void radmc_engine_reset(void);
+
+/* Sends the process's standard output (Fortran's and the engine's) to the
+   file path, or with "" back to where it went at the first call. */
+int  radmc_engine_stdout(const char *path);
+
 /* Starts the engine with the given backend, for the rest of the process.
    Writes a one-line description of the backend, or the error, to msg (at
    most len bytes, null-terminated). Returns 0 on success. */

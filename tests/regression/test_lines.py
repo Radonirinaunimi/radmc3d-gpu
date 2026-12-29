@@ -367,6 +367,80 @@ def test_partner_names(mode, radmc3d, tmp_path):
         assert pop["both"] == pop["alone"], be
 
 
+def popvalues(f):
+    """The populations of a levelpop file (.dat, .udat or .bdat)"""
+    b = f.read_bytes()
+    if f.suffix == ".dat":
+        t = b.split()
+        return np.array(t[3 + int(t[2]) :], float)
+    if f.suffix == ".bdat":
+        h = np.frombuffer(b[:32], np.int64)  # 1, precision, cells, levels
+        dt = np.float32 if h[1] == 4 else np.float64
+        return np.frombuffer(b[32 + 8 * h[3] :], dt).astype(float)
+    recs, i = [], 0  # Fortran records: length, data, length
+    while i < len(b):
+        n = int(np.frombuffer(b[i : i + 4], np.int32)[0])
+        recs.append(b[i + 4 : i + 4 + n])
+        i += n + 8
+    return np.frombuffer(b"".join(recs[4:]), float)
+
+
+# populations, rto_style, rto_single, NLTE grid (None: LTE), command
+WRITEPOP = {
+    "lte-ascii": (1, 0, None, "calcpop"),
+    "lte-udat": (2, 0, None, "calcpop"),
+    "lte-single": (3, 1, None, "calcpop"),
+    "lvg-ascii": (1, 0, "cart", "calcpop"),
+    "lvg-udat": (2, 0, "cart", "calcpop"),
+    "lvg-single": (3, 1, "cart", "calcpop"),
+    "tree-ascii": (1, 0, "cart3d", "calcpop"),
+    "lte-image": (1, 0, None, "image iline 2 widthkms 3 linenlam 4 npix 8"),
+    "lvg-image": (3, 0, "cart", "image iline 2 widthkms 3 linenlam 4 npix 8"),
+}
+
+
+@pytest.mark.parametrize("case", WRITEPOP)
+def test_writepop(case, radmc3d, tmp_path):
+    """writepop's files == Fortran's in every format (text, Fortran records,
+    binary in single precision), for LTE and LVG populations, on an
+    oct-tree, and after an image (the populations it stored). Bitwise on
+    cpu; on cuda within what the file keeps (6 digits, a float), the LVG
+    cells whose iteration count differs counted (test_nltepop)."""
+    engine = "cpu" if BACKEND == "fortran" else BACKEND
+    style, single, grid, cmd = WRITEPOP[case]
+    keys = {"rto_style": style, "rto_single": single}
+    out = {}
+    for be in ("fortran", engine):
+        if grid:
+            d, _ = nlte_model(
+                tmp_path / be, grid, compute_backend=be, lines_mode=3, **keys
+            )
+        else:
+            d = prepare(
+                R3,
+                tmp_path / be,
+                compute_backend=be,
+                lines_mode=1,
+                tgas_eq_tdust=0,
+                **keys,
+            )
+        r = run([radmc3d, *cmd.split(), "writepop", "setthreads", "4"], d)
+        assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-3000:]
+        out[be] = next(d.glob("levelpop_co.*"))
+    if engine != "cuda":
+        assert out[engine].read_bytes() == out["fortran"].read_bytes()
+        return
+    a, b = (popvalues(out[k]) for k in ("fortran", engine))
+    rtol = 1e-5 if style == 1 else 2.4e-7 if single else 1e-12
+    rel = np.abs(b - a) / np.maximum(np.abs(a), 1e-300)
+    bad = rel > rtol
+    if not grid:
+        assert not bad.any(), rel.max()
+        return
+    assert bad.sum() <= max(41, 0.01 * a.size), bad.sum()
+    assert rel.max() < 0.1, rel.max()
+
+
 def autosubset_off(d):
     with open(d / "radmc3d.inp", "a") as f:
         f.write("lines_autosubset = 0\n")

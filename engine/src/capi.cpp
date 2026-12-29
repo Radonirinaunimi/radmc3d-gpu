@@ -3,11 +3,13 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <fcntl.h>
 #include <radmc/philox.hpp>
 #include <radmc_engine.h>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
+#include <unistd.h>
 #include <vector>
 
 #ifdef _OPENMP
@@ -227,6 +229,18 @@ extern "C" void radmc_engine_mpi_start(int *rank, int *size) {
     MPI_Comm_rank(node, &local_rank);
     MPI_Comm_free(&node);
 #endif
+}
+
+extern "C" void radmc_engine_reset() { radmc::model() = radmc::Model{}; }
+
+extern "C" int  radmc_engine_stdout(const char *path) {
+    static int screen = -1;
+    std::fflush(stdout);
+    if (screen < 0) screen = dup(1);
+    int fd = *path ? open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644) : screen;
+    if (screen < 0 || fd < 0 || dup2(fd, 1) < 0) return 1;
+    if (fd != screen) close(fd);
+    return 0;
 }
 
 extern "C" void radmc_engine_mpi_stop() {

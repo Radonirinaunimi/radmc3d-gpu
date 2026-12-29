@@ -1060,6 +1060,11 @@ subroutine ggetarg(iarg,buffer,fromstdi)
      ! Get the argument from standard input
      !
      read(ffli,*,end=103) buffer
+  elseif(farm_nargs.ge.0) then
+     !
+     ! Get the argument from the model's line of the farm
+     !
+     buffer = farm_args(iarg)
   else
      !
      ! Get the argument from the command line

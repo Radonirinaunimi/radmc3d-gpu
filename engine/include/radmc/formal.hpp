@@ -122,11 +122,86 @@ constexpr int max_line_species = 16;
 // partition function of each species where Fortran interpolates it per
 // segment (linelist species; with ltefly the others too); per species the
 // line width a and the |nu - nu0 (1 + dopp)| / nu0 beyond which a line's
-// profile is exactly 0
+// profile is exactly 0; ln (if set): the active lines' terms below
+
+// An active line's terms of lines_serial_addto_jnu_alpnu that do not depend
+// on frequency: n0, dopp n0, far n0; for the Gaussian n0 a and a n0
+// sqrt(pi), for Voigt its alpha and y; const1 n0, A_ud, n_up and
+// B_du n_down - B_ud n_up. Computed once per segment for up to
+// max_seg_lines active lines, else for each frequency.
+struct LineTerm {
+    double n0, dn0, far, w, den, cn0, aud, nup, q;
+};
+constexpr int max_seg_lines = 64;
+
 struct LineSeg {
     double temp, turb, dopp, pf[max_line_species], av[max_line_species],
         far[max_line_species], mid[3];
+    const LineTerm *ln = nullptr;
 };
+
+constexpr double line_hh = 6.6262000e-27, line_cc = 2.9979245800000e10;
+constexpr double line_sqrtpi = 1.772453850905515881919;
+
+// the terms of active line k that the profile's cut-off needs
+RADMC_HD void
+line_geo(const Formal &f, const LineSeg &g, int c, std::size_t k, LineTerm &t) {
+    const int    s = f.active(0, k), l = f.active(1, k);
+    const double n0 = f.nu0(l, s), av = g.av[s];
+    t.n0 = n0, t.dn0 = g.dopp * n0, t.far = g.far[s] * n0;
+    if (f.voigt) { // Fortran's case(1)
+        t.w   = line_cc / av / n0;
+        t.den = t.w * f.lorentz(c);
+    } else t.w = n0 * av, t.den = av * n0 * line_sqrtpi;
+}
+
+// the rest: the populations and the Einstein coefficients
+RADMC_HD void
+line_pop(const Formal &f, const LineSeg &g, int c, std::size_t k, LineTerm &t) {
+    constexpr double pi     = 3.14159265358979323846264338328;
+    constexpr double const1 = line_hh / (4 * pi);
+    constexpr double const2 = line_cc * line_cc / (2 * line_hh);
+    constexpr double hck    = double(1.4387519f); // lines_compute_ltepop's
+    const int        s = f.active(0, k), l = f.active(1, k);
+    const double     n0 = t.n0;
+    double           nup, ndown, gratio;
+    if (f.ld.fullmolec(s)) {
+        const int u = f.levelup(l, s) - 1, w = f.leveldown(l, s) - 1;
+        auto      pop = [&](int i, int lev) {
+#ifdef RADMC_USERDEF_DEVICE_HEADER
+            if (f.devpop) // 1-based, as userdef_compute_levelpop's
+                return radmc_userdef_levelpop(s + 1,
+                    lev + 1,
+                    c + 1,
+                    g.mid[0],
+                    g.mid[1],
+                    g.mid[2],
+                    f.ndens(c, s));
+#endif
+            if (f.ltefly) {
+                const double dek =
+                    hck * (f.ld.energy(lev, s) - f.ld.energy(0, s));
+                return f.ndens(c, s) / g.pf[s] * std::exp(-dek / g.temp) *
+                       f.ld.gdeg(lev, s);
+            }
+            return i < 0 ? 1e90 : f.levelpop(c, i + f.nsubmax * s);
+        };
+        nup    = pop(f.active(2, k), u);
+        ndown  = pop(f.active(3, k), w);
+        gratio = f.ld.gdeg(u, s) / f.ld.gdeg(w, s);
+    } else { // lines_linelist_compute_ltepop
+        const double dm = f.ndens(c, s) / g.pf[s];
+        nup             = dm * std::exp(-(1.4387519 * f.lleup(l, s)) / g.temp) *
+                          f.llgup(l, s);
+        ndown  = dm * std::exp(-(1.4387519 * f.lledown(l, s)) / g.temp) *
+                 f.llgdown(l, s);
+        gratio = f.llgup(l, s) / f.llgdown(l, s);
+    }
+    t.cn0 = const1 * n0, t.aud = f.aud(l, s), t.nup = nup;
+    const double bud = t.aud * const2 / (n0 * n0 * n0);
+    const double bdu = bud * gratio;
+    t.q              = bdu * ndown - bud * nup;
+}
 
 RADMC_HD LineSeg line_seg(const Formal &f,
     int                                 c,
@@ -181,63 +256,24 @@ RADMC_HD void add_lines(const Formal &f,
     double                            nu,
     double                           &j,
     double                           &a) {
-    constexpr double hh = 6.6262000e-27, cc = 2.9979245800000e10;
-    constexpr double pi     = 3.14159265358979323846264338328;
-    constexpr double sqrtpi = 1.772453850905515881919;
-    constexpr double const1 = hh / (4 * pi), const2 = cc * cc / (2 * hh);
-    constexpr double hck = double(1.4387519f); // lines_compute_ltepop's
+    constexpr double cc = line_cc, sqrtpi = line_sqrtpi;
     if (f.maser.data && f.maser(c) != 0) f.flags[0] = 1; // its populations
     for (std::size_t k = 0; k < f.active.n1; ++k) {
-        const int    s = f.active(0, k), l = f.active(1, k);
-        const double n0 = f.nu0(l, s), av = g.av[s];
-        const double dnu = nu - n0 - g.dopp * n0;
+        LineTerm        tk;
+        const LineTerm &t = g.ln ? g.ln[k] : tk;
+        if (!g.ln) line_geo(f, g, c, k, tk);
+        const double dnu = nu - t.n0 - t.dn0;
         // the Gaussian's terms there are exactly 0; Voigt's wings are not
-        if (!f.voigt && std::fabs(dnu) > g.far[s] * n0) continue;
-        const double x = cc * dnu / (n0 * av);
+        if (!f.voigt && std::fabs(dnu) > t.far) continue;
+        const double x = cc * dnu / t.w;
         if (!f.voigt && x * x > 746) continue;
-        double nup, ndown, gratio;
-        if (f.ld.fullmolec(s)) {
-            const int u = f.levelup(l, s) - 1, w = f.leveldown(l, s) - 1;
-            auto      pop = [&](int i, int lev) {
-#ifdef RADMC_USERDEF_DEVICE_HEADER
-                if (f.devpop) // 1-based, as userdef_compute_levelpop's
-                    return radmc_userdef_levelpop(s + 1,
-                        lev + 1,
-                        c + 1,
-                        g.mid[0],
-                        g.mid[1],
-                        g.mid[2],
-                        f.ndens(c, s));
-#endif
-                if (f.ltefly) {
-                    const double dek =
-                        hck * (f.ld.energy(lev, s) - f.ld.energy(0, s));
-                    return f.ndens(c, s) / g.pf[s] * std::exp(-dek / g.temp) *
-                           f.ld.gdeg(lev, s);
-                }
-                return i < 0 ? 1e90 : f.levelpop(c, i + f.nsubmax * s);
-            };
-            nup    = pop(f.active(2, k), u);
-            ndown  = pop(f.active(3, k), w);
-            gratio = f.ld.gdeg(u, s) / f.ld.gdeg(w, s);
-        } else { // lines_linelist_compute_ltepop
-            const double dm = f.ndens(c, s) / g.pf[s];
-            nup    = dm * std::exp(-(1.4387519 * f.lleup(l, s)) / g.temp) *
-                     f.llgup(l, s);
-            ndown  = dm * std::exp(-(1.4387519 * f.lledown(l, s)) / g.temp) *
-                     f.llgdown(l, s);
-            gratio = f.llgup(l, s) / f.llgdown(l, s);
-        }
+        if (!g.ln) line_pop(f, g, c, k, tk);
         double phi;
-        if (f.voigt) { // Fortran's case(1)
-            const double alpha = cc / av / n0;
-            const double y     = alpha * f.lorentz(c);
-            phi = (alpha / sqrtpi) * voigt_humlicek(alpha * dnu, y);
-        } else phi = std::exp(-(x * x)) * cc / (av * n0 * sqrtpi);
-        j                = j + const1 * n0 * phi * f.aud(l, s) * nup;
-        const double bud = f.aud(l, s) * const2 / (n0 * n0 * n0);
-        const double bdu = bud * gratio;
-        double       dum = const1 * n0 * phi * (bdu * ndown - bud * nup);
+        if (f.voigt) phi = (t.w / sqrtpi) * voigt_humlicek(t.w * dnu, t.den);
+        else phi = std::exp(-(x * x)) * cc / t.den;
+        const double cp = t.cn0 * phi;
+        j               = j + cp * t.aud * t.nup;
+        double dum      = cp * t.q;
         if (dum < 0) dum = 1e-60, f.flags[0] = 1;
         a = a + dum;
     }
@@ -723,6 +759,17 @@ RADMC_HD double formal_trace(const Formal &f,
     // and current (Fortran starts them at 0)
     double lp[2] = {0, 0}, lc[2] = {0, 0}, vp[dopp_state], vc[dopp_state];
     for (int k = 0; k < dopp_state; ++k) vp[k] = vc[k] = 0;
+    // the active lines' terms per segment: on the device those of the 32
+    // lanes of a warp that trace one ray (step 32), in the warp's part of
+    // the block's shared memory, each lane computing every 32nd line
+#ifdef __CUDA_ARCH__
+    __shared__ LineTerm lwarp[launch_block / 32][max_seg_lines];
+    LineTerm           *lt   = step == 32 ? lwarp[threadIdx.x / 32] : nullptr;
+    const int           lane = int(threadIdx.x % 32), nlane = 32;
+#else
+    LineTerm  lbuf[max_seg_lines], *lt = lbuf;
+    const int lane = 0, nlane = 1;
+#endif
     for (bool arrived = false; !arrived;) {
         const double  p[3] = {r.pos[0], r.pos[1], r.pos[2]};
         const int     c    = r.cell;
@@ -828,6 +875,17 @@ RADMC_HD double formal_trace(const Formal &f,
             LineSeg        lg;
             const LineSeg *g = nullptr;
             if (f.lines) lg = line_seg(f, c, p, r.pos, r.dir), g = &lg;
+            if (f.lines && lt && f.active.n1 <= max_seg_lines) {
+#ifdef __CUDA_ARCH__
+                __syncwarp(); // the lanes are done with the last segment's
+#endif
+                for (std::size_t k = lane; k < f.active.n1; k += nlane)
+                    line_geo(f, lg, c, k, lt[k]), line_pop(f, lg, c, k, lt[k]);
+#ifdef __CUDA_ARCH__
+                __syncwarp();
+#endif
+                lg.ln = lt;
+            }
             for (int inu = inu0; inu <= inu1; inu += step) {
                 if (f.mode == 1 && f.aligned)
                     aligned_step(f, c, inu, ds, intensity + inu, g);

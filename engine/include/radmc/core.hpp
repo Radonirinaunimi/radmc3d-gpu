@@ -14,6 +14,9 @@
 
 namespace radmc {
 
+// Threads per block of a GPU launch (whole warps)
+constexpr int launch_block = 256;
+
 // Floating-point types of the physics code. Geometry stays double; a float
 // profile for Phys and Acc is only added if it is measured to pay off.
 struct Prec {

@@ -20,6 +20,13 @@ void radmc_engine_mpi_start(int *rank, int *size);
 /* Ends MPI, if it was started. */
 void radmc_engine_mpi_stop(void);
 
+/* Forgets the model (grid, fields, tables): before a farm's next model. */
+void radmc_engine_reset(void);
+
+/* Sends the process's standard output (Fortran's and the engine's) to the
+   file path, or with "" back to where it went at the first call. */
+int  radmc_engine_stdout(const char *path);
+
 /* Starts the engine with the given backend, for the rest of the process.
    Writes a one-line description of the backend, or the error, to msg (at
    most len bytes, null-terminated). Returns 0 on success. */
@@ -67,6 +74,20 @@ enum {
        frequencies (stellar sources, userdef_srcalp) */
     RADMC_FIELD_CELL_SRC       = 8,
     RADMC_FIELD_CELL_ALP       = 9,
+    /* lines */
+    RADMC_FIELD_N_MOLEC        = 10, /* gas_chemspec_numberdens(ispec, icell) */
+    RADMC_FIELD_GAS_VELOCITY   = 11, /* gasvelocity(3, icell) */
+    RADMC_FIELD_MICROTURB      = 12, /* lines_microturb(icell) */
+    RADMC_FIELD_LEVELPOP       = 13, /* lines_levelpop(ilevsub, ispec, icell):
+                                        ncomp = nrlevels_subset_max * nspec */
+    /* non-LTE populations */
+    RADMC_FIELD_COLLPARTNER    = 14, /* collpartner_numberdens(ipartner,
+                                        icell): by partner name */
+    RADMC_FIELD_ESCPROB_LENGTH = 15, /* lines_escprob_lengthscale(icell) */
+    RADMC_FIELD_NLTE_MASER     = 16, /* 1 in cells with masers (lines_mode
+                                        -3, -4), else 0 */
+    RADMC_FIELD_LORENTZ_DELTA  = 17, /* the Lorentz width of each cell
+                                        (userdef_compute_lorentz_delta) */
     RADMC_NFIELDS
 };
 
@@ -177,15 +198,53 @@ enum {
     /* find_starlight_interpol at the camera's frequencies (stars as
        spheres) */
     RADMC_TABLE_CAM_STARLIGHT, /* (camera_nrfreq, nstars) */
+    /* line data (lines_module), per species ispec */
+    RADMC_TABLE_LINE_UMASS,     /* lines_umass(nspec) */
+    RADMC_TABLE_LINE_NU0,       /* lines_nu0(maxnrlines, nspec) */
+    RADMC_TABLE_LINE_AUD,       /* lines_aud(maxnrlines, nspec) */
+    RADMC_TABLE_LINE_ENERGY,    /* lines_level_energy_cminv(maxnrlevels,
+                                   nspec) */
+    RADMC_TABLE_LINE_GDEG,      /* lines_level_gdeg(maxnrlevels, nspec) */
+    RADMC_TABLE_LINE_LL_EUP,    /* lines_linelist_eup(maxnrlines, nspec) */
+    RADMC_TABLE_LINE_LL_EDOWN,  /* lines_linelist_edown, same */
+    RADMC_TABLE_LINE_LL_GUP,    /* lines_linelist_gup, same */
+    RADMC_TABLE_LINE_LL_GDOWN,  /* lines_linelist_gdown, same */
+    RADMC_TABLE_LINE_PART_TEMP, /* lines_partition_temperature(ntempmax,
+                                   nspec) */
+    RADMC_TABLE_LINE_PART_FUNC, /* lines_partition_function, same */
+    RADMC_TABLE_LINE_COLL_TEMP, /* lines_collisions_temperatures(ntempmax,
+                                   npartmax, nspec) */
+    RADMC_TABLE_LINE_COLL_RATE, /* lines_collisions_rates(ntempmax,
+                                   ntransmax, npartmax, nspec) */
+    /* Doppler catching (second order): sources_vertex_doppler, _turb,
+       _temp, then the active lines' sources_vertex_line_nup and _ndown */
+    RADMC_TABLE_VERTEX_LINE, /* (nvertices_max, 3 + 2 nactive) */
     RADMC_NTABLES
 };
 enum {
-    RADMC_ITABLE_CELLINDEX = 0, /* cellindex(ncells): icell -> cell index */
-    RADMC_ITABLE_STAR_CELL,     /* star_cellindex(nstars) */
-    RADMC_ITABLE_STAR_SPHERE,   /* star_sphere (0/1) */
-    RADMC_ITABLE_RAY_SPHIDX,    /* amrray_spheres_sphidx(nrleafs): spheres
-                                   in the cell, 0 none, isph one, -1 more */
-    RADMC_ITABLE_CELL_CORNERS,  /* amr_cell_corners(2, 2, 2, ncells) */
+    RADMC_ITABLE_CELLINDEX = 0,  /* cellindex(ncells): icell -> cell index */
+    RADMC_ITABLE_STAR_CELL,      /* star_cellindex(nstars) */
+    RADMC_ITABLE_STAR_SPHERE,    /* star_sphere (0/1) */
+    RADMC_ITABLE_RAY_SPHIDX,     /* amrray_spheres_sphidx(nrleafs): spheres
+                                    in the cell, 0 none, isph one, -1 more */
+    RADMC_ITABLE_CELL_CORNERS,   /* amr_cell_corners(2, 2, 2, ncells) */
+    RADMC_ITABLE_LINE_SPECIES,   /* (6, nspec): fullmolec (0/1), nrlevels,
+                                    nrlines, nrlevels_subset, nrlines_subset,
+                                    partition_ntemp */
+    RADMC_ITABLE_LINE_LEVELUP,   /* lines_levelup(maxnrlines, nspec) */
+    RADMC_ITABLE_LINE_LEVELDOWN, /* lines_leveldown, same */
+    RADMC_ITABLE_LINE_LEVSUB,    /* lines_levels_subset(maxnrlevels, nspec) */
+    RADMC_ITABLE_LINE_ACTIVE,    /* the image's active lines (4, nact):
+                                    ispec, iline (0-based), the populations
+                                    of the upper and lower level (Formal) */
+    RADMC_ITABLE_LINE_COLL,      /* (4, npartmax * nspec): ntemp, ntrans of
+                                    each partner; npartners_used (first
+                                    partner of each species); its partner
+                                    name (lines_collisions_partners: the
+                                    COLLPARTNER component, 1-based) */
+    RADMC_ITABLE_LINE_COLL_UP,   /* lines_collisions_levelup(ntransmax,
+                                    npartmax, nspec) */
+    RADMC_ITABLE_LINE_COLL_DOWN, /* lines_collisions_leveldown, same */
     RADMC_NITABLES
 };
 
@@ -287,7 +346,16 @@ int radmc_engine_run_mono(int inu,
    CELL_CORNERS), sources_interpol_jnu (0/1), amr_xdim, _ydim, _zdim,
    camera_maxdphi (spherical second order; 0: none), stars as spheres (0/1;
    then RAY_SPHERES, CAM_STARLIGHT), camera_incl_stars,
-   camera_starsphere_nrpix. freq;
+   camera_starsphere_nrpix, 1 with lines (rt_incl_lines; then the LINE
+   tables and fields, T_GAS, GAS_VELOCITY), 1 for lines_mode -1 (LTE on the
+   fly), 1 with MICROTURB, the subset size of LEVELPOP (0: none), 1 with
+   N_MOLEC, 1 with NLTE_MASER (lines_mode -3, -4: lines_maser_warning where
+   a ray crosses a cell with masers), 1 for the Voigt profile (then
+   LORENTZ_DELTA), 1 for populations from the device hook
+   radmc_userdef_levelpop (lines_mode -2; see
+   radmc_engine_has_userdef_levelpop), then for Doppler catching 1 (then
+   VERTEX_LINE), camera_catch_doppler_resolution, lines_widthmargin and
+   lines_ray_lorentz_delta(1). freq;
    i0 (nfreq, ns) the initial
    intensity; kappa_a, kappa_s (nfreq, nspec) as
    sources_dustkappa_a, _s; scat (nsrc, nrcellsmax, ns): the scattering
@@ -298,7 +366,10 @@ int radmc_engine_run_mono(int inu,
    (_npixfine), rays where Fortran would loop forever, 1 if a pixel needed
    more refinement than allowed (camera_warn_resolution), 1 if the optical
    depth exceeded 1e14 camera_tausurface (tausurf), rays where Fortran
-   stops finding the tau surface (STOP 9223). Needs the grid,
+   stops finding the tau surface (STOP 9223), 1 where Fortran sets
+   lines_maser_warning, 1 if a temperature is below a partition table
+   (lines_pfunc_outofrange) plus 2 if one is beyond it (Fortran stops).
+   Needs the grid,
    the fields RHO_DUST and T_DUST (with dust), T_GAS, N_ELECTRON and N_ION
    (with free-free), and for spherical grids the
    RADMC_TABLE_RAY_* tables. Returns 0 on success. */
@@ -363,6 +434,49 @@ int radmc_engine_render_points(const double *cam,
     long long                               *stats,
     char                                    *msg,
     int                                      len);
+
+/* LTE level populations (lines_mode 1) of every cell, into the Fortran
+   array pop = lines_levelpop(nsubmax, nspec, ncells), from the line tables
+   and the fields T_GAS and N_MOLEC: the stored levels of the species with
+   level data, the rest of pop as it was. *below: some temperature is at
+   or below a partition table (lines_pfunc_outofrange); *above: beyond one
+   (Fortran stops; pop is then incomplete). Returns 0, or 1 with msg. */
+int radmc_engine_lte_levelpop(double *pop,
+    int                               nsubmax,
+    int                              *below,
+    int                              *above,
+    char                             *msg,
+    int                               len);
+
+/* 1 if the engine was built with a device hook radmc_userdef_levelpop
+   (CMake RADMC_USERDEF_DEVICE: a header defining
+   RADMC_HD double radmc_userdef_levelpop(int ispec, int ilevel, int index,
+   double x, double y, double z, double numberdens), the population of
+   level ilevel of species ispec in cell index (all 1-based, as
+   userdef_compute_levelpop's) at the point x, y, z), else 0 */
+int radmc_engine_has_userdef_levelpop(void);
+
+/* lines_mode 3 (LVG) or 4 (optically thin) populations of every cell, as
+   lines_compute_and_store_local_populations computes them, into pop
+   (lines_levelpop(nsubmax, nspec, ncells)). ip: lines_mode, maxiter,
+   amr_xdim, _ydim, _zdim, maxnrlevels, maxnrlines, npartmax, ntransmax,
+   nsubmax, 1 for all levels (pop (nsubmax = maxnrlevels, nspec, ncells),
+   for lines_mode -3, -4) or 0 for the stored subset; dp: convcrit,
+   solving_speed, tbg. Needs the LINE and COLL tables, T_GAS, N_MOLEC,
+   COLLPARTNER, GAS_VELOCITY (mode 3), MICROTURB and ESCPROB_LENGTH (if
+   present), the grid. flags (per cell, out): 1 = Fortran must recompute it (it
+   would print), 2 = masers, 4 = beyond a collision table (Fortran stops). stats
+   (out): LVG iterations and solves of the cells not flagged 1 or 4; ilevmax
+   (nspec, in/out): the highest level populated above 1e-15, maximized over
+   those cells. */
+int radmc_engine_nlte_levelpop(const int *ip,
+    const double                         *dp,
+    double                               *pop,
+    int                                  *flags,
+    double                               *stats,
+    int                                  *ilevmax,
+    char                                 *msg,
+    int                                   len);
 
 #ifdef __cplusplus
 }

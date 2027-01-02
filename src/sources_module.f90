@@ -10,6 +10,7 @@ module sources_module
   use mathroutines_module
   use montecarlo_module
   use constants_module
+  use export_lines, only: engine_lte_levelpop, engine_nlte_levelpop
   !
   ! Basic variables
   !
@@ -373,6 +374,7 @@ subroutine lines_compute_and_store_local_populations(action)
   implicit none
   integer :: action,index,ierr,ilevsub,ilevel,ispec
   integer, allocatable :: ilevmax_15(:)
+  logical, allocatable :: redo(:)
   type(amr_branch), pointer :: a
   double precision, allocatable :: pop(:,:)
   double precision :: velgrad,xav,yav,zav,turb
@@ -472,12 +474,28 @@ subroutine lines_compute_and_store_local_populations(action)
   !
   ilevmax_15(:) = 1
   !
+  ! LTE populations on the engine (compute_backend), if it can
+  !
+  if(lines_mode.eq.1) then
+     if(engine_lte_levelpop()) then
+        deallocate(pop,ilevmax_15)
+        return
+     endif
+  endif
+  !
+  ! Non-LTE populations on the engine: Fortran redoes the cells it flags
+  !
+  allocate(redo(0:nrcells))
+  redo(:) = .true.
+  redo(0) = .false.
+  if((lines_mode.eq.3).or.(lines_mode.eq.4)) call engine_nlte_levelpop(redo,ilevmax_15)
+  !
   ! Now do the big loop over all cells
   !
   call amr_resetcount()
   call amr_nextcell(index)
   do while(index.ge.0)
-     if(index.gt.0) then
+     if((index.gt.0).and.redo(index)) then
         !
         ! Compute the local level populations
         !
@@ -569,7 +587,7 @@ subroutine lines_compute_and_store_local_populations(action)
                       lines_nrlines(ispec),lines_collisions_npartners_used(ispec), &
                       lines_collisions_npartmax,gastemp(index),                    &
                       gas_chemspec_numberdens(ispec,index),                        &
-                      collpartner_numberdens(:,index),velgrad,                     &
+                      lines_partner_numberdens(ispec,index),velgrad,               &
                       pop(:,ispec),lengthscale=lines_escprob_lengthscale(index),   &
                       turb=turb)
                  else
@@ -577,7 +595,7 @@ subroutine lines_compute_and_store_local_populations(action)
                       lines_nrlines(ispec),lines_collisions_npartners_used(ispec), &
                       lines_collisions_npartmax,gastemp(index),                    &
                       gas_chemspec_numberdens(ispec,index),                        &
-                      collpartner_numberdens(:,index),velgrad,                     &
+                      lines_partner_numberdens(ispec,index),velgrad,               &
                       pop(:,ispec))
                  endif
               endif
@@ -606,7 +624,7 @@ subroutine lines_compute_and_store_local_populations(action)
                       lines_nrlines(ispec),lines_collisions_npartners_used(ispec), &
                       lines_collisions_npartmax,gastemp(index),                    &
                       gas_chemspec_numberdens(ispec,index),                        &
-                      collpartner_numberdens(:,index),                             &
+                      lines_partner_numberdens(ispec,index),                       &
                       pop(:,ispec))
               endif
            enddo
@@ -693,6 +711,7 @@ subroutine lines_compute_and_store_local_populations(action)
   !
   deallocate(pop)
   deallocate(ilevmax_15)
+  deallocate(redo)
   !
 end subroutine lines_compute_and_store_local_populations
 
@@ -843,7 +862,7 @@ subroutine sources_get_src_alp(inu0,inu1,nf,src,alp,inclstokes)
                       lines_nrlines(ispec),lines_collisions_npartners_used(ispec), &
                       lines_collisions_npartmax,gastemp(ray_index),                &
                       gas_chemspec_numberdens(ispec,ray_index),                    &
-                      collpartner_numberdens(:,ray_index),                         &
+                      lines_partner_numberdens(ispec,ray_index),                   &
                       velgrad,lines_ray_levpop(:,ispec,1),                         &
                       lengthscale=lines_escprob_lengthscale(ray_index),            &
                       turb=turb)
@@ -852,7 +871,7 @@ subroutine sources_get_src_alp(inu0,inu1,nf,src,alp,inclstokes)
                       lines_nrlines(ispec),lines_collisions_npartners_used(ispec), &
                       lines_collisions_npartmax,gastemp(ray_index),                &
                       gas_chemspec_numberdens(ispec,ray_index),                    &
-                      collpartner_numberdens(:,ray_index),                         &
+                      lines_partner_numberdens(ispec,ray_index),                   &
                       velgrad,lines_ray_levpop(:,ispec,1))
                  endif
               endif
@@ -881,7 +900,7 @@ subroutine sources_get_src_alp(inu0,inu1,nf,src,alp,inclstokes)
                       lines_nrlines(ispec),lines_collisions_npartners_used(ispec), &
                       lines_collisions_npartmax,gastemp(ray_index),                &
                       gas_chemspec_numberdens(ispec,ray_index),                    &
-                      collpartner_numberdens(:,ray_index),                         &
+                      lines_partner_numberdens(ispec,ray_index),                   &
                       lines_ray_levpop(:,ispec,1))
               endif
            enddo

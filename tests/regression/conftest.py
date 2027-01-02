@@ -35,11 +35,12 @@ def pytest_configure(config):
     if gpus[0] and worker.startswith("gw"):
         os.environ["CUDA_VISIBLE_DEVICES"] = gpus[int(worker[2:]) % len(gpus)]
     # Share the cores between the workers: thousands of OpenBLAS and OpenMP
-    # threads exhaust the process limit and crash programs at random
+    # threads exhaust the process limit and crash programs at random. The
+    # cores this process may use: a machine can show more (CPU quotas)
     if worker:
         n = int(os.environ.get("PYTEST_XDIST_WORKER_COUNT", "1"))
         os.environ["OPENBLAS_NUM_THREADS"] = "1"
-        os.environ["OMP_NUM_THREADS"] = str(max(1, os.cpu_count() // n))
+        os.environ["OMP_NUM_THREADS"] = str(max(1, PROCS // n))
     markers = (
         "fortran stats mctherm image sed lines scattering polarization "
         "multispecies spherical amr layers thermbc userdef"
@@ -108,13 +109,16 @@ def prepare(model, d, **inp):
     return d
 
 
-def userdef_build(src, build):
+def userdef_build(src, build, device=None):
     """radmc3d with the model's own userdef_module.f90 compiled in, without
-    FMA (as the test builds, so its images are Fortran's bytes)."""
+    FMA (as the test builds, so its images are Fortran's bytes), and with
+    the C++ device hooks of the header device"""
     cuda = f"-DRADMC_CUDA={'ON' if BACKEND == 'cuda' else 'OFF'}"
-    u = f"-DRADMC_USERDEF_FILE={src}"
+    u = [f"-DRADMC_USERDEF_FILE={src}"]
+    if device:
+        u.append(f"-DRADMC_USERDEF_DEVICE={device}")
     run(
-        ["cmake", "-S", ROOT, "-B", build, u, cuda, "-DRADMC_FMA=OFF"],
+        ["cmake", "-S", ROOT, "-B", build, *u, cuda, "-DRADMC_FMA=OFF"],
         ROOT,
         check=True,
     )

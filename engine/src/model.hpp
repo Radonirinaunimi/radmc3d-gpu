@@ -8,7 +8,9 @@
 #include <radmc/emission.hpp>
 #include <radmc/emit.hpp>
 #include <radmc/field.hpp>
+#include <radmc/lines.hpp>
 #include <radmc/mono.hpp>
+#include <radmc/nlte.hpp>
 #include <radmc/octree.hpp>
 #include <radmc/raytrace.hpp>
 #include <radmc/sample.hpp>
@@ -50,6 +52,16 @@ struct Model {
             t(RADMC_TABLE_RAY_COSP1),
             t(RADMC_TABLE_RAY_COSP2),
             t(RADMC_TABLE_RAY_EDGES)};
+    }
+
+    LineData lines() const {
+        auto t = [&](int id) { return table[id].view(); };
+        return {t(RADMC_TABLE_LINE_ENERGY),
+            t(RADMC_TABLE_LINE_GDEG),
+            t(RADMC_TABLE_LINE_PART_TEMP),
+            t(RADMC_TABLE_LINE_PART_FUNC),
+            itable[RADMC_ITABLE_LINE_SPECIES].view(),
+            itable[RADMC_ITABLE_LINE_LEVSUB].view()};
     }
 
     EmissionDb emission() const {

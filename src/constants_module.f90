@@ -18,5 +18,11 @@ module constants_module
 
   integer :: stdi, stdo, fflo, ffli
   logical :: radmc_as_child
+  !
+  ! Model farming (farm_module): the current model's commands, which the
+  ! command-line parser reads in place of the command line (-1: none)
+  !
+  integer :: farm_nargs = -1
+  character*100 :: farm_args(200)
 
 end module constants_module

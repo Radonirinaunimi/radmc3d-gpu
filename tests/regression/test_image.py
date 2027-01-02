@@ -477,7 +477,9 @@ def compare(radmc3d, model, command, keys, tmp_path):
     out, text = {}, {}
     for be in ("fortran", engine):
         d = tmp_path / be
-        if not model.startswith("run_"):
+        if callable(model):  # it writes the model
+            model(d, compute_backend=be, **keys.get("inp", {}))
+        elif not model.startswith("run_"):
             mc_grid(
                 d,
                 model,
@@ -495,6 +497,8 @@ def compare(radmc3d, model, command, keys, tmp_path):
             stars(d, keys["stars"])
         if "ff" in keys:
             ff(d, keys["ff"])
+        if "setup" in keys:
+            keys["setup"](d)
         r = run([radmc3d, *command.split(), "setthreads", "4"], d)
         if "stops" in keys:
             assert keys["stops"] in r.stderr + r.stdout
@@ -517,6 +521,8 @@ def compare(radmc3d, model, command, keys, tmp_path):
         return [x for x in t.splitlines() if any(k in x for k in keep)]
 
     assert diag(text[engine]) == diag(text["fortran"])
+    if "warns" in keys:
+        assert keys["warns"] in text["fortran"]
     note = "the image is traced in Fortran"
     if "fortran" in keys:
         assert f"{keys['fortran']}; {note}" in text[engine]
@@ -527,6 +533,9 @@ def compare(radmc3d, model, command, keys, tmp_path):
     else:
         a, b = (np.array(out[k].split(), float) for k in ("fortran", engine))
         # Q and U cancel to ~1e-9 of I in places, where exp's rounding
-        # grows: there 1e-12 of the image's largest intensity (all < 1)
-        floor = 1e-12 * np.abs(a[np.abs(a) < 1]).max(initial=0)
+        # grows: there 1e-12 of the image's largest intensity (all < 1);
+        # (keys "cuda_floor": a case's own, see where it is set)
+        floor = keys.get("cuda_floor", 1e-12) * np.abs(a[np.abs(a) < 1]).max(
+            initial=0
+        )
         np.testing.assert_allclose(b, a, rtol=1e-12, atol=floor)

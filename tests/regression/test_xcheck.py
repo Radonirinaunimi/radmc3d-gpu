@@ -966,3 +966,85 @@ def test_formal_stokes(model, args, radmc3d, tmp_path):
         radmc3d, d, "formal", "formal mismatches:            0", *args.split()
     )
     assert int(re.search(r"through the grid: +(\d+)", out)[1]) > 1000, out
+
+
+def linelist(d):
+    """A second species "xy" from a linelist (with its partition function
+    table), CO's first 10 levels only, CO's partition function from a file
+    and no microturbulence"""
+    (d / "lines.inp").write_text("2\n2\nco leiden 0 10 0\nxy linelist 0 0 0\n")
+    part = [
+        f"{t:.6g} {1 + 0.37 * t:.6g}" for t in (2.0, 10.0, 50.0, 300.0, 3000.0)
+    ]
+    rows = [
+        "1 1300.4095 7.2e-8 0.0 3.85 1.0 3.0",
+        "2 1300.41 6.9e-7 3.85 11.5 3.0 5.0",
+        "3 1300.4105 3.1e-7 11.5 20.0 5.0 7.0",
+    ]
+    (d / "linelist_xy.inp").write_text(
+        "\n".join(
+            [
+                "comment",
+                "comment",
+                "1",
+                "comment",
+                "XY",
+                "comment",
+                "comment",
+                "30.0",
+            ]
+            + ["comment", "1", "comment", "0", "comment", "5", "comment", *part]
+            + ["comment", "3", "comment", *rows]
+        )
+        + "\n"
+    )
+    (d / "partitionfunction_co.inp").write_text(
+        "1\n3\n5.0 2.2\n50.0 18.4\n500.0 181.0\n"
+    )
+    t = (d / "numberdens_co.inp").read_text().split("\n")
+    vals = " ".join(t[2:]).split()
+    (d / "numberdens_xy.inp").write_text(
+        "\n".join(t[:2] + [f"{1e-3 * float(v):.6e}" for v in vals]) + "\n"
+    )
+    (d / "microturbulence.inp").unlink()
+
+
+@pytest.mark.fortran
+@pytest.mark.parametrize(
+    "model,case",
+    [
+        ("run_lines_lte_3d_1", ""),
+        ("run_ppdisk_simple_1_line", ""),
+        ("run_lines_lte_3d_1", "linelist"),
+        ("run_lines_lte_3d_1", "levelpop"),
+    ],
+)
+def test_lines(model, case, radmc3d, tmp_path):
+    """The engine's line data == Fortran's: molecular data, partition
+    functions (computed from the levels, from a file or a linelist), level
+    subsets and the cell fields, with LTE populations stored as for images
+    or read from a file (lines_mode 50, written by calcpop writepop). The
+    disc gets a gas temperature (it has none before mctherm)."""
+    d = prepare(model, tmp_path / model, lines_mode=1)
+    n = int((d / "numberdens_co.inp").read_text().split()[1])
+    if model == "run_ppdisk_simple_1_line":
+        t = "\n".join(f"{20 + 0.01 * i:g}" for i in range(n))
+        (d / "gas_temperature.inp").write_text(f"1\n{n}\n{t}\n")
+    if case == "linelist":
+        linelist(d)
+    a = []
+    if case == "levelpop":
+        run([radmc3d, "calcpop", "writepop"], d, check=True)
+        a = ["50"]
+    out = xcheck(radmc3d, d, "lines", "line mismatches:            0", *a)
+    nspec = 2 if case == "linelist" else 1
+    assert f"species:            {nspec}" in out, out
+
+
+@pytest.mark.fortran
+def test_voigt(radmc3d, tmp_path):
+    """The engine's voigt_humlicek == Fortran's, bitwise, in all four of
+    its regions and on their boundaries."""
+    out = xcheck(radmc3d, tmp_path, "voigt", "voigt mismatches:")
+    m = re.search(r"checked +(\d+) +voigt mismatches: +(\d+)", out)
+    assert m and int(m[1]) > 20000 and int(m[2]) == 0, out

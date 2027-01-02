@@ -11,6 +11,7 @@ program radmc3d
   use mathroutines_module
   use montecarlo_module
   use userdef_module
+  use farm_module
   implicit none
   !
   ! Local variables for main program
@@ -30,6 +31,15 @@ program radmc3d
   ! Attila Juhasz  - vtkFieldName is the name of the scalar / vector field in
   ! the VTK file
   character*80 :: vtkFieldName
+  logical :: farm
+  !
+  ! radmc3d farm <file> [k n]: each model of the list in turn, from here
+  !
+  farm = farm_start()
+600 continue
+  if(farm) then
+     if(.not.farm_next()) goto 700
+  endif
   !
   ! Default safety settings
   ! 
@@ -318,7 +328,7 @@ program radmc3d
      stdo = 110
      open(unit=stdo,file='radmc3d.out')
      fflo = 6
-  elseif(engine_rank.eq.0) then
+  elseif((engine_rank.eq.0).and.(.not.farm)) then
      open(unit=1,file='radmc3d.out')
      write(1,*) 'Standard output went to screen...'
      close(1)
@@ -2236,6 +2246,10 @@ program radmc3d
   if(radmc_as_child) then
      close(stdo)
   endif
+  if(farm) then
+     call farm_done()
+     goto 600
+  endif
   !
 700 continue
   call engine_mpi_stop()
@@ -2593,6 +2607,8 @@ subroutine interpet_command_line_options(gotit,fromstdi,quit)
   truezoom = .false.
   if(fromstdi) then
      numarg   = 1000
+  elseif(farm_nargs.ge.0) then
+     numarg   = farm_nargs
   else
      numarg   = iargc()
   endif

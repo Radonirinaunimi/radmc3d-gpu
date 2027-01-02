@@ -310,6 +310,13 @@ module rtglobal_module
   logical :: rt_incl_gascont_freefree = .true.    ! Works only if rt_incl_gascont.eq..true.
   logical :: rt_incl_userdef_srcalp = .false.
   !
+  ! Set to .true. by the empty hooks of src/userdef_module.f90 when they are
+  ! called, so the GPU-port bridge can tell whether a model replaced them
+  !
+  logical :: userdef_lorentz_is_default = .false.
+  logical :: userdef_levelpop_is_default = .false.
+  logical :: userdef_general_levelpop_is_default = .false.
+  !
   ! The line transfer mode
   !   =1      LTE populations, computed beforehand and stored in a large array
   !   =-1     LTE populations, computed on-the-fly to save memory
@@ -1053,6 +1060,11 @@ subroutine ggetarg(iarg,buffer,fromstdi)
      ! Get the argument from standard input
      !
      read(ffli,*,end=103) buffer
+  elseif(farm_nargs.ge.0) then
+     !
+     ! Get the argument from the model's line of the farm
+     !
+     buffer = farm_args(iarg)
   else
      !
      ! Get the argument from the command line

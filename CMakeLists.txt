@@ -30,6 +30,10 @@
 #                              userdef_module.f90 to compile in. Point it to a
 #                              model directory's own file, e.g.
 #                              -DRADMC_USERDEF_FILE=$PWD/userdef_module.f90
+#     RADMC_USERDEF_DEVICE (none) A C++ header defining the device hook
+#                              radmc_userdef_levelpop (lines_mode -2 with
+#                              populations that depend on the position
+#                              inside a cell; see radmc_engine.h)
 #     BUILD_TESTING       OFF  Also build the C++ unit tests (downloads
 #                              Catch2); run them with ctest --test-dir build
 # =============================================================================
@@ -99,6 +103,15 @@ get_filename_component(_radmc_userdef "${RADMC_USERDEF_FILE}" ABSOLUTE
 if(NOT EXISTS "${_radmc_userdef}")
   message(FATAL_ERROR "RADMC_USERDEF_FILE does not exist: ${_radmc_userdef}")
 endif()
+set(RADMC_USERDEF_DEVICE "" CACHE FILEPATH
+    "C++ header with the device hook radmc_userdef_levelpop (empty: none)")
+if(RADMC_USERDEF_DEVICE)
+  get_filename_component(_radmc_userdef_device "${RADMC_USERDEF_DEVICE}"
+                         ABSOLUTE BASE_DIR "${CMAKE_CURRENT_BINARY_DIR}")
+  if(NOT EXISTS "${_radmc_userdef_device}")
+    message(FATAL_ERROR "RADMC_USERDEF_DEVICE does not exist: ${_radmc_userdef_device}")
+  endif()
+endif()
 
 # -----------------------------------------------------------------------------
 #  Sources: all of src/ except diffusion_module.f90 and lambdaoper_module.f90,
@@ -130,8 +143,10 @@ set(RADMC_FORTRAN_SOURCES
   src/bridge/export_align.f90
   src/bridge/export_scat.f90
   src/bridge/export_rays.f90
+  src/bridge/export_lines.f90
   src/bridge/engine_mono.f90
   src/bridge/engine_image.f90
+  src/bridge/farm.f90
 )
 
 # The modules are compiled once into radmc_fortran, which radmc3d (main.f90)
@@ -172,6 +187,10 @@ endif()
 add_library(radmc_engine STATIC engine/src/capi.cpp)
 target_include_directories(radmc_engine PUBLIC engine/include)
 target_compile_features(radmc_engine PUBLIC cxx_std_20)
+if(RADMC_USERDEF_DEVICE)
+  target_compile_definitions(radmc_engine PUBLIC
+    "RADMC_USERDEF_DEVICE_HEADER=\"${_radmc_userdef_device}\"")
+endif()
 target_link_libraries(radmc_fortran PUBLIC radmc_engine)
 if(RADMC_CUDA)
   # Ampere to Blackwell (A100, RTX 30xx/40xx, H100, B200, RTX 50xx)
@@ -232,7 +251,7 @@ if(BUILD_TESTING)
   add_test(NAME unit_tests COMMAND unit_tests)
   # Run in a model directory by tests/regression/test_xcheck.py
   foreach(x grid fields dust sources emission align rays sphere sample emit mono thermal
-          formal)
+          formal lines voigt)
     add_executable(xcheck_${x} tests/xcheck/xcheck_${x}.f90
                                tests/xcheck/xcheck.cpp)
     target_include_directories(xcheck_${x} PRIVATE engine/src)
@@ -268,3 +287,4 @@ message(STATUS "  RADMC_FMA           : ${RADMC_FMA}")
 message(STATUS "  RADMC_MPI           : ${RADMC_MPI} ${MPI_CXX_VERSION}")
 message(STATUS "  Engine host OpenMP  : ${OpenMP_CXX_FOUND}")
 message(STATUS "  RADMC_USERDEF_FILE  : ${_radmc_userdef}")
+message(STATUS "  RADMC_USERDEF_DEVICE: ${RADMC_USERDEF_DEVICE}")

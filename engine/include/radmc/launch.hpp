@@ -47,7 +47,8 @@ template <class F> __global__ void launch_kernel(std::size_t n, F f) {
 
 template <class F> void launch(Cuda, std::size_t n, F f) {
     if (n == 0) return;
-    launch_kernel<<<(n + 255) / 256, 256>>>(n, f);
+    launch_kernel<<<(n + launch_block - 1) / launch_block, launch_block>>>(n,
+        f);
     RADMC_CUDA_CHECK(cudaGetLastError());
     RADMC_CUDA_CHECK(cudaDeviceSynchronize());
 }

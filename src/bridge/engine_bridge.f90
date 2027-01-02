@@ -11,7 +11,7 @@
 !=======================================================================
 module engine_bridge
   use iso_c_binding
-  use constants_module, only: stdo, radmc_as_child
+  use constants_module, only: stdo, radmc_as_child, farm_nargs
   implicit none
   private
   public :: engine_rank, engine_ranks, engine_mpi_start, engine_mpi_stop
@@ -129,6 +129,7 @@ subroutine engine_mpi_start()
   use iso_fortran_env, only: output_unit
   implicit none
   integer(c_int) :: rank, size
+  if(farm_nargs.ge.0) return ! farm_start did it: each rank on its own
   call radmc_engine_mpi_start(rank,size)
   engine_rank  = rank
   engine_ranks = size
